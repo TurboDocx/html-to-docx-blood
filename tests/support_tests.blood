@@ -350,6 +350,16 @@ pub fn Docx.text(d: Docx, name: str) -> str fails { Problem } {
     std.text.from_utf8(d.bytes(name)?) catch { _ => fail problem("$name is not UTF-8") }
 }
 
+/// The package with one part's text replaced, as `zip.file(name, text)`.
+pub fn Docx.with_part(d: Docx, name: str, text: str) -> Docx fails { Problem } {
+    let out = zip.Archive.new()
+    for n in d.names() {
+        let bytes = if n == name { std.bytes.of_str(text).clone() } else { d.bytes(n)? }
+        out.put(n, bytes, .Deflated) catch { _ => fail problem("cannot zip $n") }
+    }
+    Docx.open(out.to_bytes())?
+}
+
 /// `word/document.xml`.
 pub fn Docx.document(d: Docx) -> str fails { Problem } { d.text("word/document.xml")? }
 

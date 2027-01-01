@@ -230,5 +230,17 @@
    "name": "rendering many values with one document object each value keeps its row spans, however many came before",
    "reason": "Passes a partial JavaScript document object to the renderer. The port has no such entry point."
   }
+ ],
+ "ooxml-structure": [
+  {
+   "line": 140,
+   "name": "the strict canonical form sees the order of run properties",
+   "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  },
+  {
+   "line": 144,
+   "name": "the strict canonical form forgives the order of attributes",
+   "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  }
  ]
 }

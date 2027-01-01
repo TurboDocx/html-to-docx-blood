@@ -44,7 +44,7 @@ priv fn usual(scopes: Vec<Scope>, prefix: str, local: str, is_attr: bool) -> str
             let uri = scopes[n].uri.clone()
             if uri.is_empty() { return local.clone() }
             for known in PREFIXES { if known.0 == uri { return "${known.1}:$local" } }
-            return "$uri:$local"
+            return "{$uri}$local"
         }
     }
     if prefix.is_empty() { return local.clone() }
