@@ -1,0 +1,192 @@
+/// Ported from reference/tests/horizontal-rule.test.js.
+namespace html_to_docx.horizontal_rule
+
+priv const SUITE: str = "horizontal-rule"
+priv const GRAY: str = "val=single sz=6 space=0 color=808080"
+priv const SMALL: str = "rPr{sz[val=2]}"
+
+/// `border(line)`.
+priv fn border(line: str) -> str { "pBdr{bottom[${line}] between[${line}]}" }
+
+/// `rule({ line = GRAY, before = 110, after = 110, indent = '' } = {})`.
+priv fn rule(line: str = GRAY, before: i64 = 110, after: i64 = 110, indent: str = "") -> str {
+    let drawn = if line.is_empty() { "" } else { "${border(line)} " }
+    "p{pPr{${drawn}spacing[before=${before} after=${after} lineRule=auto]${indent} ${SMALL}} r{${SMALL}}}"
+}
+
+/// `text(value)`.
+priv fn text_line(value: str) -> str { "p{pPr{spacing[lineRule=auto]} r{rPr t\"${value}\"}}" }
+
+/// `blocks(html, options = {})`.
+priv fn blocks_with(html: str, options: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(html, options)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    let body = d.body()?
+    let out: Vec<str> = []
+    for child in body.children {
+        if child.name != "w:sectPr" { out.push(child.brief()) }
+    }
+    out
+}
+
+priv fn blocks(html: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    blocks_with(html, r#"{"browserLayout": true}"#)?
+}
+
+test "horizontal-rule:24 is a gray line of 1px, half an em from what is around it" {
+    provide { std.sys.Host } {
+        let found = blocks("<p>a</p><hr><p>b</p>")?
+        assert found == [text_line("a"), rule(), text_line("b")]
+        html_to_docx.support.ran(SUITE, 24)
+    }
+}
+
+test "horizontal-rule:32 draws nothing without browserLayout" {
+    provide { std.sys.Host } {
+        let found = blocks_with("<p>a</p><hr><p>b</p>", r#"{"browserLayout": false}"#)?
+        assert found == [text_line("a"), text_line("b")]
+        html_to_docx.support.ran(SUITE, 32)
+    }
+}
+
+test "horizontal-rule:39 is left out when its style hides it" {
+    provide { std.sys.Host } {
+        let html = "<p>a</p><hr style=\"display: none\"><p>b</p>"
+        let found = blocks(html)?
+        assert found == [text_line("a"), text_line("b")]
+        html_to_docx.support.ran(SUITE, 39)
+    }
+}
+
+test "horizontal-rule:44 is drawn in the header and the footer" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_bands(
+            "<p></p>",
+            .Some("<hr>"),
+            r#"{"browserLayout": true, "header": true, "footer": true}"#,
+            .Some("<hr>"),
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        let header_part = d.part("word/header1.xml")?
+        let footer_part = d.part("word/footer1.xml")?
+        assert [header_part.briefs("w:pBdr"), footer_part.briefs("w:pBdr")] == [
+            [border(GRAY)],
+            [border(GRAY)],
+        ]
+        html_to_docx.support.ran(SUITE, 44)
+    }
+}
+
+test "horizontal-rule:76 takes its line from the styles: border: 3px solid #ff0000" {
+    provide { std.sys.Host } {
+        let rows: [(str, str); 15] = [
+            ("border: 3px solid #ff0000", "val=single sz=18 space=0 color=FF0000"),
+            ("border: 1px solid", GRAY),
+            ("border: 0; border-top: 2px dashed #f00", "val=dashed sz=12 space=0 color=FF0000"),
+            ("border: none; border-bottom: 1pt dotted red", "val=dotted sz=8 space=0 color=FF0000"),
+            ("border-top: 1px double rgb(1, 2, 3)", "val=double sz=6 space=0 color=010203"),
+            ("border-style: dotted; border-color: rgb(1, 2, 3)", "val=dotted sz=6 space=0 color=010203"),
+            ("border: solid red; border-width: 1px 0 0", "val=single sz=6 space=0 color=FF0000"),
+            ("border: solid red; border-width: 0 0 2px", "val=single sz=12 space=0 color=FF0000"),
+            ("border-top-width: 4px; border-top-color: blue", "val=single sz=24 space=0 color=0000FF"),
+            ("color: #ff0000", "val=single sz=6 space=0 color=FF0000"),
+            ("border: none; height: 3px; background-color: #336699", "val=single sz=18 space=0 color=336699"),
+            ("height: 2px; background: red", "val=single sz=12 space=0 color=FF0000"),
+            ("height: 5px", GRAY),
+            ("background: red", GRAY),
+            ("height: 5px; background: transparent", GRAY),
+        ]
+        for row in rows {
+            assert blocks("<hr style=\"${row.0}\">")? == [rule(row.1)]
+        }
+        html_to_docx.support.ran(SUITE, 76, rows.len())
+    }
+}
+
+test "horizontal-rule:80 keeps only its space with border: 0" {
+    provide { std.sys.Host } {
+        let rows: [str; 4] = ["border: 0", "border: none", "border-style: hidden", "border-width: 0"]
+        for style in rows {
+            assert blocks("<hr style=\"${style}\">")? == [rule("")]
+        }
+        html_to_docx.support.ran(SUITE, 80, rows.len())
+    }
+}
+
+test "horizontal-rule:93 takes its margins from the styles: margin: 20px 0" {
+    provide { std.sys.Host } {
+        let rows: [(str, str); 5] = [
+            ("margin: 20px 0", rule(GRAY, 300, 300, "")),
+            ("margin-top: 0", rule(GRAY, 0, 110, "")),
+            ("margin-bottom: 1in", rule(GRAY, 110, 1440, "")),
+            ("margin: 10px auto", rule(GRAY, 150, 150, "")),
+            ("margin: 0 10px 0 20px", rule(GRAY, 0, 0, " ind[left=300 right=150]")),
+        ]
+        for row in rows {
+            assert blocks("<hr style=\"${row.0}\">")? == [row.1.clone()]
+        }
+        html_to_docx.support.ran(SUITE, 93, rows.len())
+    }
+}
+
+test "horizontal-rule:97 can end the page" {
+    provide { std.sys.Host } {
+        let found = blocks("<hr style=\"border: 0; page-break-after: always\">")?
+        assert found[0].contains("r{br[type=page]}")
+        html_to_docx.support.ran(SUITE, 97)
+    }
+}
+
+test "horizontal-rule:104 has a border that differs from the one of a paragraph, which Word would join it with" {
+    provide { std.sys.Host } {
+        let found = blocks("<p style=\"border-bottom: 1px solid gray\">a</p><hr>")?
+        assert found[0].contains("bottom[val=single sz=6 space=1 color=808080]")
+        assert found[1] == rule()
+        html_to_docx.support.ran(SUITE, 104)
+    }
+}
+
+test "horizontal-rule:110 takes only the size of its margins from the text styles around it" {
+    provide { std.sys.Host } {
+        let found = blocks("<div style=\"color: red; font-size: 20pt; line-height: 30px; text-align: center\"><hr></div>")?
+        assert found == [rule(GRAY, 200, 200, "")]
+        html_to_docx.support.ran(SUITE, 110)
+    }
+}
+
+test "horizontal-rule:118 lines up with the text of its list item" {
+    provide { std.sys.Host } {
+        let found = blocks("<ul><li><p>a</p><hr><p>b</p></li></ul>")?
+        assert found[1] == rule(GRAY, 110, 110, " ind[left=1080 hanging=0]")
+        html_to_docx.support.ran(SUITE, 118)
+    }
+}
+
+test "horizontal-rule:123 leaves the marker of a list item that starts with it at its size" {
+    provide { std.sys.Host } {
+        let found = blocks("<ul><li><hr>a</li></ul>")?
+        assert found[0].contains("numPr")
+        assert !found[0].contains("sz[val=2]")
+        html_to_docx.support.ran(SUITE, 123)
+    }
+}
+
+test "horizontal-rule:129 is drawn in a table cell, no higher than elsewhere" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<table><tr><td style=\"line-height: 30px\">a<hr>b</td></tr></table>",
+            r#"{"browserLayout": true}"#,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        let body = d.body()?
+        let found = body.briefs("w:pPr")
+        assert found.len() >= 3
+        let first_three: Vec<str> = [found[0].clone(), found[1].clone(), found[2].clone()]
+        assert first_three == [
+            "pPr{spacing[line=450 lineRule=atLeast]}",
+            "pPr{${border(GRAY)} spacing[before=110 after=110 lineRule=auto] ${SMALL}}",
+            "pPr{spacing[line=450 lineRule=atLeast]}",
+        ]
+        html_to_docx.support.ran(SUITE, 129)
+    }
+}

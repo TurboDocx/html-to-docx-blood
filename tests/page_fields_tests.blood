@@ -1,0 +1,332 @@
+/// Ported from reference/tests/page-fields.test.js.
+namespace html_to_docx.page_fields
+
+priv const SUITE: str = "page-fields"
+priv const BROWSER_LAYOUT: str = r#"{"browserLayout": true}"#
+
+/// `findRuns(xml)`.
+priv fn find_runs(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(xml, r"<w:r>[\s\S]*?</w:r>|<w:r\s*/>")?
+}
+
+/// `findFieldRuns(xml, startIndex = 0)`.
+priv fn find_field_runs(xml: str, start_index: u64 = 0) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let runs = find_runs(xml)?
+    let begin: i64 = -1
+    for i in 0..runs.len() {
+        if i >= start_index && runs[i].contains("fldCharType=\"begin\"") {
+            begin = i.to_i64()
+            break
+        }
+    }
+    if begin == -1 { return [] }
+    let at = begin.to_u64()
+    let end: i64 = -1
+    for i in 0..runs.len() {
+        if i > at && runs[i].contains("fldCharType=\"end\"") {
+            end = i.to_i64()
+            break
+        }
+    }
+    // JavaScript's slice(begin, end + 1) is [] when end is -1.
+    if end == -1 { return [] }
+    let out: Vec<str> = []
+    for i in at..end.to_u64() + 1 { out.push(runs[i].clone()) }
+    out
+}
+
+/// JavaScript's `text.replace(/\s+/g, ' ')`.
+priv fn collapse_whitespace(text: str) -> str {
+    let out = std.text.Builder.new()
+    let raw = std.bytes.of_str(text)
+    let in_space = false
+    for i in 0..raw.len() {
+        let b = raw[i]
+        let is_space = b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
+        if is_space {
+            if !in_space {
+                out.push_ascii(32u8)
+                in_space = true
+            }
+        } else {
+            out.push_byte(b)
+            in_space = false
+        }
+    }
+    out.finish()
+}
+
+/// `runProperties(run)`.
+priv fn run_properties(run: str) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(run, r"<w:rPr\s*/>|<w:rPr>[\s\S]*?</w:rPr>", 0)? {
+        .Some(found) => collapse_whitespace(found),
+        .None => "",
+    }
+}
+
+/// `convertBody(html)`.
+priv fn convert_body(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(html, BROWSER_LAYOUT)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    let xml = d.document()?
+    assert html_to_docx.support.well_formed(xml)
+    xml
+}
+
+/// `new Set(values).size`.
+priv fn distinct_count(values: Vec<str>) -> u64 {
+    let seen: Vec<str> = []
+    for value in values {
+        if !seen.contains(value) { seen.push(value.clone()) }
+    }
+    seen.len()
+}
+
+/// `renderParts(...)`: body, header, options and footer as their JSON values.
+priv fn render_parts(body: str, header: std.json.Value, options: str, footer: std.json.Value) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: header.clone(),
+        options: html_to_docx.support.json(options)?,
+        footer: footer.clone(),
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+priv fn undefined() -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.json(r#"{"$undefined": true}"#)?
+}
+
+priv fn header_xml(d: html_to_docx.support.Docx) -> str fails { html_to_docx.support.Problem } {
+    d.text("word/header1.xml")?
+}
+
+priv fn footer_xml(d: html_to_docx.support.Docx) -> str fails { html_to_docx.support.Problem } {
+    d.text("word/footer1.xml")?
+}
+
+test "page-fields:51 should emit five runs in begin/instruction/separate/result/end order" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"page\">1</span></p>")?
+        let field_runs = find_field_runs(xml)?
+        assert field_runs.len() == 5
+        assert field_runs[0].contains("<w:fldChar w:fldCharType=\"begin\"/>")
+        assert field_runs[1].contains("<w:instrText xml:space=\"preserve\"> PAGE </w:instrText>")
+        assert field_runs[2].contains("<w:fldChar w:fldCharType=\"separate\"/>")
+        assert field_runs[3].contains("<w:t xml:space=\"preserve\">1</w:t>")
+        assert field_runs[4].contains("<w:fldChar w:fldCharType=\"end\"/>")
+        html_to_docx.support.ran(SUITE, 51)
+    }
+}
+
+test "page-fields:62 should emit the NUMPAGES instruction for data-field numpages" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"numpages\">12</span></p>")?
+        let field_runs = find_field_runs(xml)?
+        assert field_runs[1].contains("<w:instrText xml:space=\"preserve\"> NUMPAGES </w:instrText>")
+        assert field_runs[3].contains("<w:t xml:space=\"preserve\">12</w:t>")
+        html_to_docx.support.ran(SUITE, 62)
+    }
+}
+
+test "page-fields:69 should accept the field name case-insensitively" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"PAGE\">1</span></p>")?
+        assert find_field_runs(xml)?[1].contains(" PAGE ")
+        html_to_docx.support.ran(SUITE, 69)
+    }
+}
+
+test "page-fields:74 should use the element text as the cached result" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"page\">42</span></p>")?
+        assert find_field_runs(xml)?[3].contains("<w:t xml:space=\"preserve\">42</w:t>")
+        html_to_docx.support.ran(SUITE, 74)
+    }
+}
+
+test "page-fields:79 should fall back to 1 when the marker is empty" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"page\"></span></p>")?
+        assert find_field_runs(xml)?[3].contains("<w:t xml:space=\"preserve\">1</w:t>")
+        html_to_docx.support.ran(SUITE, 79)
+    }
+}
+
+test "page-fields:84 should emit no text run other than the cached result" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"page\">7</span></p>")?
+        assert html_to_docx.support.count(xml, r"<w:t\b")? == 1
+        html_to_docx.support.ran(SUITE, 84)
+    }
+}
+
+test "page-fields:91 should work as the only child of a paragraph" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"page\">1</span></p>")?
+        assert find_field_runs(xml)?.len() == 5
+        html_to_docx.support.ran(SUITE, 91)
+    }
+}
+
+test "page-fields:96 should work among other text" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>Page <span data-field=\"page\">1</span> of <span data-field=\"numpages\">9</span></p>")?
+        let runs = find_runs(xml)?
+        assert runs[0].contains("<w:t xml:space=\"preserve\">Page </w:t>")
+        assert find_field_runs(xml)?[1].contains(" PAGE ")
+        let second_field = find_field_runs(xml, 7)?
+        assert second_field.len() == 5
+        assert second_field[1].contains(" NUMPAGES ")
+        html_to_docx.support.ran(SUITE, 96)
+    }
+}
+
+test "page-fields:109 should work inside a table cell" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<table><tr><td><span data-field=\"page\">1</span></td></tr></table>")?
+        assert find_field_runs(xml)?.len() == 5
+        html_to_docx.support.ran(SUITE, 109)
+    }
+}
+
+test "page-fields:116 should work inside a heading" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<h1>Part <span data-field=\"page\">1</span></h1>")?
+        assert find_field_runs(xml)?.len() == 5
+        html_to_docx.support.ran(SUITE, 116)
+    }
+}
+
+test "page-fields:123 should carry the span own style on every run" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"page\" style=\"color: #ff0000; font-size: 20px\">1</span></p>")?
+        let field_runs = find_field_runs(xml)?
+        for run in field_runs {
+            let properties = run_properties(run)?
+            assert properties.contains("<w:color w:val=\"ff0000\"/>")
+            assert properties.contains("<w:sz w:val=\"30\"/>")
+        }
+        html_to_docx.support.ran(SUITE, 123)
+    }
+}
+
+test "page-fields:134 should carry bold from an enclosing <strong>" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><strong><span data-field=\"page\">1</span></strong></p>")?
+        for run in find_field_runs(xml)? {
+            assert run_properties(run)?.contains("<w:b/>")
+        }
+        html_to_docx.support.ran(SUITE, 134)
+    }
+}
+
+test "page-fields:141 should carry italic and underline from enclosing tags" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><em><u><span data-field=\"page\">1</span></u></em></p>")?
+        for run in find_field_runs(xml)? {
+            let properties = run_properties(run)?
+            assert properties.contains("<w:i/>")
+            assert properties.contains("<w:u ")
+        }
+        html_to_docx.support.ran(SUITE, 141)
+    }
+}
+
+test "page-fields:149 should carry the font and colour of an enclosing span" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span style=\"font-family: Arial; color: #0000ff\"><span data-field=\"page\">1</span></span></p>")?
+        for run in find_field_runs(xml)? {
+            let properties = run_properties(run)?
+            assert properties.contains("w:ascii=\"Arial\"")
+            assert properties.contains("<w:color w:val=\"0000ff\"/>")
+        }
+        html_to_docx.support.ran(SUITE, 149)
+    }
+}
+
+test "page-fields:160 should give every run of the field identical properties" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><strong><span data-field=\"page\" style=\"color: #ff0000\">1</span></strong></p>")?
+        let properties_per_run: Vec<str> = []
+        for run in find_field_runs(xml)? { properties_per_run.push(run_properties(run)?) }
+        assert distinct_count(properties_per_run) == 1
+        html_to_docx.support.ran(SUITE, 160)
+    }
+}
+
+test "page-fields:170 should render an unknown field name as ordinary text" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-field=\"author\">Anon</span></p>")?
+        assert !xml.contains("<w:fldChar")
+        assert xml.contains("<w:t xml:space=\"preserve\">Anon</w:t>")
+        html_to_docx.support.ran(SUITE, 170)
+    }
+}
+
+test "page-fields:176 should leave a plain span alone" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span>plain</span></p>")?
+        assert !xml.contains("<w:fldChar")
+        assert xml.contains("<w:t xml:space=\"preserve\">plain</w:t>")
+        html_to_docx.support.ran(SUITE, 176)
+    }
+}
+
+test "page-fields:182 should emit nothing field-shaped when no marker is present" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>ordinary paragraph</p>")?
+        assert !xml.contains("<w:fldChar")
+        assert !xml.contains("<w:instrText")
+        html_to_docx.support.ran(SUITE, 182)
+    }
+}
+
+test "page-fields:190 should emit a well-formed field in header1.xml and footer1.xml" {
+    provide { std.sys.Host } {
+        let d = render_parts(
+            "<p>body</p>",
+            html_to_docx.support.text_value("<p>Page <span data-field=\"page\">1</span></p>"),
+            r#"{"header": true, "footer": true, "browserLayout": true}"#,
+            html_to_docx.support.text_value("<p>of <span data-field=\"numpages\">9</span></p>"),
+        )?
+        let hx = header_xml(d)?
+        let fx = footer_xml(d)?
+        assert html_to_docx.support.well_formed(hx)
+        assert html_to_docx.support.well_formed(fx)
+        assert hx.contains("fldCharType=\"begin\"")
+        assert hx.contains(" PAGE ")
+        assert fx.contains(" NUMPAGES ")
+        html_to_docx.support.ran(SUITE, 190)
+    }
+}
+
+test "page-fields:207 should keep the legacy pageNumber option working" {
+    provide { std.sys.Host } {
+        let d = render_parts(
+            "<p>body</p>",
+            undefined()?,
+            r#"{"header": false, "footer": true, "pageNumber": true}"#,
+            html_to_docx.support.text_value("<p>foot</p>"),
+        )?
+        let fx = footer_xml(d)?
+        assert fx.contains("fldSimple")
+        assert html_to_docx.support.well_formed(fx)
+        html_to_docx.support.ran(SUITE, 207)
+    }
+}
+
+test "page-fields:217 should carry header run properties onto the field runs" {
+    provide { std.sys.Host } {
+        let d = render_parts(
+            "<p>body</p>",
+            html_to_docx.support.text_value("<p><strong><span data-field=\"page\" style=\"color: #112233\">1</span></strong></p>"),
+            r#"{"header": true, "footer": false, "browserLayout": true}"#,
+            undefined()?,
+        )?
+        let hx = header_xml(d)?
+        assert html_to_docx.support.count(hx, r"<w:b/>")? >= 5
+        assert hx.contains("val=\"112233\"")
+        html_to_docx.support.ran(SUITE, 217)
+    }
+}

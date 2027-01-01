@@ -1,0 +1,504 @@
+/// Ported from reference/tests/lengths.test.js.
+namespace html_to_docx.lengths
+
+priv const SUITE: str = "lengths"
+priv const DEFAULT: str = "{}"
+priv const BROWSER: str = r#"{"browserLayout": true}"#
+
+// The engine's TWIPS table from the JavaScript test.
+priv const TWIPS: [(str, u64); 6] = [
+    ("1cm", 560),
+    ("2.54cm", 1440),
+    ("0.5in", 720),
+    ("10pt", 200),
+    ("10px", 150),
+    ("7.5PX", 113),
+]
+
+priv struct Columns { pub width: str, pub columns: Vec<u64> }
+
+/// `paragraph({ css, options, name })`.
+priv fn paragraph(css: str, options: str, name: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with("<p style=\"${css}\">a</p>", options)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.body()?.briefs(name)
+}
+
+/// `table({ html, options, name })`.
+priv fn table(html: str, options: str, name: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(html, options)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.body()?.briefs(name)
+}
+
+/// `render({ html, options }).body`.
+priv fn body_of(html: str, options: str) -> html_to_docx.support.Node needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(html, options)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.body()?
+}
+
+priv fn parse_u64(s: str) -> u64 fails { html_to_docx.support.Problem } {
+    std.num.parse_u64(s) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $s" } }
+}
+
+/// Jest's `toBeCloseTo(expected, 6)`: |actual - expected| < 10^-6 / 2.
+priv fn close_6(actual: f64, expected: f64) -> bool {
+    let diff = actual - expected
+    let magnitude = if diff < 0.0 { -diff } else { diff }
+    magnitude < 0.0000005
+}
+
+/// `expect(new Set(values)).toStrictEqual(new Set([only]))`.
+priv fn is_only(values: Vec<str>, only: str) -> bool {
+    if values.len() == 0 { return false }
+    for value in values {
+        if value != only { return false }
+    }
+    true
+}
+
+test "lengths:46 line-height default layout: 1cm" {
+    provide { std.sys.Host } {
+        let layouts: [(str, str, str); 2] = [
+            ("default layout", DEFAULT, "auto"),
+            ("browserLayout", BROWSER, "atLeast"),
+        ]
+        let rows: u64 = 0
+        for layout in layouts {
+            for tw in TWIPS {
+                let found = paragraph("line-height: ${tw.0}", layout.1, "w:spacing")?
+                assert found == ["spacing[line=${tw.1} lineRule=${layout.2}]"]
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 46, rows)
+    }
+}
+
+test "lengths:58 line-height browserLayout: 1.5 is a multiple of a line" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64); 5] = [
+            ("1.5", 360),
+            ("150%", 360),
+            ("2em", 480),
+            ("normal", 240),
+            ("bogus", 240),
+        ]
+        for row in rows {
+            let found = paragraph("line-height: ${row.0}", BROWSER, "w:spacing")?
+            assert found == ["spacing[line=${row.1} lineRule=auto]"]
+        }
+        html_to_docx.support.ran(SUITE, 58, rows.len())
+    }
+}
+
+test "lengths:68 line-height browserLayout: rem is a height, from the font size of the document" {
+    provide { std.sys.Host } {
+        // 1.5 x 11pt (the default) is 16.5pt.
+        let found = paragraph("line-height: 1.5rem", BROWSER, "w:spacing")?
+        assert found == ["spacing[line=330 lineRule=atLeast]"]
+        html_to_docx.support.ran(SUITE, 68)
+    }
+}
+
+test "lengths:84 line-height default layout: line-height: 1.5, as 1.23.3 did" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64); 4] = [
+            ("line-height: 1.5", 360),
+            ("font-size: 20pt; line-height: 1.5", 600),
+            ("font-size: 20pt; line-height: 150%", 600),
+            ("line-height: 2em", 240),
+        ]
+        for row in rows {
+            let found = paragraph(row.0, DEFAULT, "w:spacing")?
+            assert found == ["spacing[line=${row.1} lineRule=auto]"]
+        }
+        html_to_docx.support.ran(SUITE, 84, rows.len())
+    }
+}
+
+test "lengths:100 font-size default layout: 1cm" {
+    provide { std.sys.Host } {
+        let layouts: [(str, str); 2] = [("default layout", DEFAULT), ("browserLayout", BROWSER)]
+        let sizes: [(str, u64); 5] = [
+            ("1cm", 57),
+            ("0.5in", 72),
+            ("10pt", 20),
+            ("10px", 15),
+            ("50%", 11),
+        ]
+        let rows: u64 = 0
+        for layout in layouts {
+            for size in sizes {
+                let found = paragraph("font-size: ${size.0}", layout.1, "w:sz")?
+                assert is_only(found, "sz[val=${size.1}]")
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 100, rows)
+    }
+}
+
+test "lengths:105 font-size browserLayout: keeps the size it had with bogus" {
+    provide { std.sys.Host } {
+        let rows: [str; 4] = ["bogus", "0", "-3em", "inherit"]
+        for size in rows {
+            let found = paragraph("font-size: ${size}", BROWSER, "w:sz")?
+            assert found == []
+        }
+        html_to_docx.support.ran(SUITE, 105, rows.len())
+    }
+}
+
+test "lengths:114 font-size default layout: 5pt with bogus, as 1.23.3 did" {
+    provide { std.sys.Host } {
+        let rows: [str; 3] = ["bogus", "2em", "large"]
+        for size in rows {
+            let found = paragraph("font-size: ${size}", DEFAULT, "w:sz")?
+            assert found == ["sz[val=10]"]
+        }
+        html_to_docx.support.ran(SUITE, 114, rows.len())
+    }
+}
+
+test "lengths:122 margin default layout: 1cm is the space after and the indents" {
+    provide { std.sys.Host } {
+        for tw in TWIPS {
+            let found = paragraph("margin: ${tw.0}", DEFAULT, "w:pPr")?
+            assert found == ["pPr{spacing[after=${tw.1} lineRule=auto] ind[left=${tw.1} right=${tw.1}]}"]
+        }
+        html_to_docx.support.ran(SUITE, 122, TWIPS.len())
+    }
+}
+
+test "lengths:130 margin browserLayout: 1cm is the space before too" {
+    provide { std.sys.Host } {
+        for tw in TWIPS {
+            let found = paragraph("margin: ${tw.0}", BROWSER, "w:pPr")?
+            assert found == ["pPr{spacing[before=${tw.1} after=${tw.1} lineRule=auto] ind[left=${tw.1} right=${tw.1}]}"]
+        }
+        html_to_docx.support.ran(SUITE, 130, TWIPS.len())
+    }
+}
+
+test "lengths:142 margin reads the shorthand 1cm 2cm" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64, u64, u64, u64); 3] = [
+            ("1cm 2cm", 560, 560, 1140, 1140),
+            ("1px 2px 3px", 15, 45, 30, 30),
+            ("1px 2px 3px 4px", 15, 45, 60, 30),
+        ]
+        for row in rows {
+            let browser = paragraph("margin: ${row.0}", BROWSER, "w:pPr")?
+            assert browser == ["pPr{spacing[before=${row.1} after=${row.2} lineRule=auto] ind[left=${row.3} right=${row.4}]}"]
+            let default = paragraph("margin: ${row.0}", DEFAULT, "w:pPr")?
+            assert default == ["pPr{spacing[after=${row.2} lineRule=auto] ind[left=${row.3} right=${row.4}]}"]
+        }
+        html_to_docx.support.ran(SUITE, 142, rows.len())
+    }
+}
+
+test "lengths:153 margin default layout: auto changes nothing" {
+    provide { std.sys.Host } {
+        let layouts: [(str, str); 2] = [("default layout", DEFAULT), ("browserLayout", BROWSER)]
+        let values: [str; 3] = ["auto", "2em", "bogus"]
+        let rows: u64 = 0
+        for layout in layouts {
+            for value in values {
+                let css = "margin: ${value}; margin-left: ${value}; margin-bottom: ${value}"
+                let found = paragraph(css, layout.1, "w:pPr")?
+                assert found == ["pPr{spacing[lineRule=auto]}"]
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 153, rows)
+    }
+}
+
+test "lengths:166 margin reads only the first and third of five values" {
+    provide { std.sys.Host } {
+        let css = "margin: 1px 2px 3px 4px 5px"
+        let default = paragraph(css, DEFAULT, "w:pPr")?
+        assert default == ["pPr{spacing[after=0 lineRule=auto] ind}"]
+        let browser = paragraph(css, BROWSER, "w:pPr")?
+        assert browser == ["pPr{spacing[before=15 after=45 lineRule=auto] ind}"]
+        html_to_docx.support.ran(SUITE, 166)
+    }
+}
+
+test "lengths:176 margin writes a percentage as that many twips" {
+    provide { std.sys.Host } {
+        let found = paragraph("margin: 50%", DEFAULT, "w:ind")?
+        assert found == ["ind[left=50 right=50]"]
+        html_to_docx.support.ran(SUITE, 176)
+    }
+}
+
+test "lengths:186 margin indents with margin-left: 10px" {
+    provide { std.sys.Host } {
+        let rows: [(str, str); 3] = [
+            ("margin-left: 10px", "ind[left=150]"),
+            ("margin-right: 10px", "ind[right=150]"),
+            ("margin-left: 10px; margin-right: 20px", "ind[left=150 right=300]"),
+        ]
+        for row in rows {
+            let found = paragraph(row.0, DEFAULT, "w:ind")?
+            assert found == [row.1.clone()]
+        }
+        html_to_docx.support.ran(SUITE, 186, rows.len())
+    }
+}
+
+test "lengths:194 margin browserLayout: 0 above and below" {
+    provide { std.sys.Host } {
+        let rows: [(str, str); 3] = [
+            ("0", "spacing[before=0 after=0 lineRule=auto]"),
+            ("-5px", "spacing[lineRule=auto]"),
+            ("10%", "spacing[lineRule=auto]"),
+        ]
+        for row in rows {
+            let css = "margin-top: ${row.0}; margin-bottom: ${row.0}"
+            let found = paragraph(css, BROWSER, "w:spacing")?
+            assert found == [row.1.clone()]
+        }
+        html_to_docx.support.ran(SUITE, 194, rows.len())
+    }
+}
+
+test "lengths:211 table lengths a row 1cm high, in a table 3000 twips high" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64); 7] = [
+            ("1cm", 560),
+            ("2.54cm", 1440),
+            ("0.5in", 720),
+            ("10pt", 200),
+            ("10px", 150),
+            ("7.5PX", 113),
+            ("50%", 1500),
+        ]
+        for row in rows {
+            let html = "<table style=\"height: 200px\"><tr style=\"height: ${row.0}\"><td>a</td></tr></table>"
+            let found = table(html, DEFAULT, "w:trHeight")?
+            assert found == ["trHeight[val=${row.1} hRule=atLeast]"]
+        }
+        html_to_docx.support.ran(SUITE, 211, rows.len())
+    }
+}
+
+test "lengths:223 table lengths takes the height of a row from its first cell" {
+    provide { std.sys.Host } {
+        let found = table(
+            "<table><tr><td style=\"height: 1cm\">a</td><td style=\"height: 9cm\">b</td></tr></table>",
+            DEFAULT,
+            "w:trHeight",
+        )?
+        assert found == ["trHeight[val=560 hRule=atLeast]"]
+        html_to_docx.support.ran(SUITE, 223)
+    }
+}
+
+test "lengths:232 table lengths a cell 1cm wide" {
+    provide { std.sys.Host } {
+        for tw in TWIPS {
+            let html = "<table><tr><td style=\"width: ${tw.0}\">a</td></tr></table>"
+            let found = table(html, DEFAULT, "w:tcW")?
+            assert found == ["tcW[w=${tw.1} type=dxa]"]
+        }
+        html_to_docx.support.ran(SUITE, 232, TWIPS.len())
+    }
+}
+
+test "lengths:254 table lengths a table of width: 400px" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64); 11] = [
+            ("width: 400px", 6000),
+            ("width: 50%", 4320),
+            ("width: 5000px", 8640),
+            ("min-width: 300px", 4500),
+            ("min-width: 50%", 4320),
+            ("width: 400px; max-width: 300px", 4500),
+            ("width: 400px; max-width: 50%", 4320),
+            ("width: 100px; max-width: 300px", 1500),
+            ("width: 100px; min-width: 200px", 3000),
+            ("width: 100px; min-width: 50%", 4320),
+            ("width: 300px; max-width: 100px; min-width: 200px", 3000),
+        ]
+        for row in rows {
+            let html = "<table style=\"${row.0}\"><tr><td>a</td></tr></table>"
+            let found = table(html, DEFAULT, "w:tblW")?
+            assert found == ["tblW[type=dxa w=${row.1}]"]
+        }
+        html_to_docx.support.ran(SUITE, 254, rows.len())
+    }
+}
+
+test "lengths:260 table lengths leaves the width of the table to Word with max-width: 100px" {
+    provide { std.sys.Host } {
+        let rows: [str; 3] = ["max-width: 100px", "width: auto", "min-width: 9in"]
+        for css in rows {
+            let html = "<table style=\"${css}\"><tr><td>a</td></tr></table>"
+            let found = table(html, DEFAULT, "w:tblW")?
+            assert found == []
+        }
+        html_to_docx.support.ran(SUITE, 260, rows.len())
+    }
+}
+
+test "lengths:278 table lengths a fixed table 500px wide with a first column of 1cm" {
+    provide { std.sys.Host } {
+        let rows: Vec<Columns> = [
+            Columns { width: "1cm", columns: [560, 6940] },
+            Columns { width: "1in", columns: [1440, 6060] },
+            Columns { width: "10pt", columns: [200, 7300] },
+            Columns { width: "100px", columns: [1500, 6000] },
+            Columns { width: "50%", columns: [3750, 3750] },
+            Columns { width: "auto", columns: [3750, 3750] },
+            Columns { width: "900px", columns: [13500, 0] },
+            Columns { width: "7500twips", columns: [3750, 3750] },
+        ]
+        for row in rows {
+            let html = "<table style=\"table-layout: fixed; width: 500px\"><colgroup><col style=\"width: ${row.width}\"><col></colgroup><tr><td>a</td><td>b</td></tr></table>"
+            let body = body_of(html, BROWSER)?
+            let got: Vec<u64> = []
+            for col in body.descendants("w:gridCol") {
+                got.push(parse_u64(col.attr("w:w") ?? "0")?)
+            }
+            assert got == row.columns
+        }
+        html_to_docx.support.ran(SUITE, 278, rows.len())
+    }
+}
+
+test "lengths:301 a <col> with a width attribute leaves the rest of 400px to the others" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64); 2] = [("400px", 3000), ("100px", 0)]
+        for row in rows {
+            let html = "<table style=\"table-layout: fixed; width: ${row.0}\"><colgroup><col width=\"100\"><col width=\"100px\"><col></colgroup><tr><td>a</td><td>b</td><td>c</td></tr></table>"
+            let found = table(html, BROWSER, "w:tblGrid")?
+            assert found == ["tblGrid{gridCol[w=1500] gridCol[w=1500] gridCol[w=${row.1}]}"]
+        }
+        html_to_docx.support.ran(SUITE, 301, rows.len())
+    }
+}
+
+test "lengths:307 a <col> with a width attribute gives what rounding leaves over to the last column" {
+    provide { std.sys.Host } {
+        let column = "<col style=\"width: 33.33%\">"
+        let html = "<table style=\"table-layout: fixed; width: 333.33px\"><colgroup>${column}${column}${column}</colgroup><tr><td>a</td><td>b</td><td>c</td></tr></table>"
+        let body = body_of(html, BROWSER)?
+        // 5000 twips, of which a third is 1666.5.
+        assert body.briefs("w:gridCol") == [
+            "gridCol[w=1667]",
+            "gridCol[w=1667]",
+            "gridCol[w=1666]",
+        ]
+        html_to_docx.support.ran(SUITE, 307)
+    }
+}
+
+test "lengths:323 a <col> with a width attribute keeps to the columns it was given when a row has more" {
+    provide { std.sys.Host } {
+        let html = "<table style=\"table-layout: fixed; width: 400px\"><colgroup><col width=\"100\"></colgroup><tr><td>a</td><td rowspan=\"2\" colspan=\"2\">b</td></tr><tr><td>c</td></tr></table>"
+        let body = body_of(html, BROWSER)?
+        assert body.clone().briefs("w:gridCol") == ["gridCol[w=1500]"]
+        assert body.briefs("w:tcPr") == [
+            "tcPr{tcW[w=1500 type=dxa]}",
+            // Half of the 8640 twips between the margins.
+            "tcPr{tcW[w=4320 type=dxa] gridSpan[val=2] vMerge[val=restart]}",
+            "tcPr{tcW[w=1500 type=dxa]}",
+            "tcPr{gridSpan[val=2] vMerge[val=continue]}",
+        ]
+        html_to_docx.support.ran(SUITE, 323)
+    }
+}
+
+test "lengths:352 colours hsl(0, 0%, 50%)" {
+    provide { std.sys.Host } {
+        let rows: [(str, str); 11] = [
+            ("hsl(0, 0%, 50%)", "808080"),
+            ("hsl(300, 100%, 50%)", "ff00ff"),
+            ("hsl(120, 100%, 25%)", "008000"),
+            ("hsl(200, 50%, 60%)", "66aacc"),
+            ("hsl(30, 80%, 40%)", "b86614"),
+            ("rgb(1, 2, 3)", "010203"),
+            ("rgb(255, 0, 128)", "ff0080"),
+            ("#ABC", "AABBCC"),
+            ("#a1b2c3", "a1b2c3"),
+            ("RebeccaPurple", "663399"),
+            ("nonsense", "000000"),
+        ]
+        for row in rows {
+            let found = paragraph("color: ${row.0}", DEFAULT, "w:color")?
+            assert found == ["color[val=${row.1}]"]
+        }
+        html_to_docx.support.ran(SUITE, 352, rows.len())
+    }
+}
+
+test "lengths:358 colours no colour for transparent" {
+    provide { std.sys.Host } {
+        let rows: [str; 2] = ["transparent", "auto"]
+        for color in rows {
+            let css = "color: ${color}; background-color: ${color}; background: ${color}; display: block"
+            let found = paragraph(css, DEFAULT, "w:rPr")?
+            assert found == ["rPr"]
+        }
+        html_to_docx.support.ran(SUITE, 358, rows.len())
+    }
+}
+
+test "lengths:367 colours keeps no colour of a row that is transparent" {
+    provide { std.sys.Host } {
+        let html = "<table><tr style=\"color: transparent; background-color: transparent; font-weight: normal; font-size: bogus\"><td>a</td></tr></table>"
+        let body = body_of(html, BROWSER)?
+        assert body.clone().briefs("w:shd") == []
+        assert is_only(body.briefs("w:rPr"), "rPr")
+        html_to_docx.support.ran(SUITE, 367)
+    }
+}
+
+test "lengths:391 unit conversions EMUToPixel(19050) is 2" {
+    provide { std.sys.Host } {
+        let rows: [(str, str, f64); 11] = [
+            ("utils/unit-conversion.EMUToPixel", "[19050]", 2.0),
+            ("utils/unit-conversion.TWIPToPoint", "[240]", 12.0),
+            ("utils/unit-conversion.TWIPToPixel", "[1440]", 96.0),
+            ("utils/unit-conversion.HIPToPixel", "[24]", 16.0),
+            ("utils/unit-conversion.pointToPixel", "[12]", 16.0),
+            ("utils/unit-conversion.EIPToPoint", "[24]", 3.0),
+            ("utils/unit-conversion.EIPToPixel", "[24]", 4.0),
+            ("utils/unit-conversion.cmToHIP", "[2.54]", 144.0),
+            ("utils/unit-conversion.HIPToCm", "[144]", 2.54),
+            ("utils/unit-conversion.inchToHIP", "[0.5]", 72.0),
+            ("utils/unit-conversion.HIPToInch", "[72]", 0.5),
+        ]
+        for row in rows {
+            let called = html_to_docx.support.call(SUITE, row.0, row.1)?
+            assert called.throws.is_none()
+            let actual = match called.out.as_f64() {
+                .Some(v) => v,
+                .None => fail html_to_docx.support.Problem { message: "not a number" },
+            }
+            assert close_6(actual, row.2)
+        }
+        html_to_docx.support.ran(SUITE, 391, rows.len())
+    }
+}
+
+test "lengths:395 unit conversions gives the fallback font for a missing font-family" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(
+            SUITE,
+            "utils/font-family-conversion.fontFamilyToTableObject",
+            r#"[{"$undefined":true},"Arial"]"#,
+        )?
+        assert called.throws.is_none()
+        assert called.out == html_to_docx.support.json(r#"{"fontName":"Arial","genericFontName":"Arial"}"#)?
+        // The suite imports the module, which also exports its quoted-name regex.
+        let quotes = html_to_docx.support.call(SUITE, "utils/font-family-conversion.removeSimpleOrDoubleQuotes", "[]")?
+        assert quotes.throws.is_none()
+        assert quotes.out == html_to_docx.support.json(r#"{"$regexp":"/([\"'])(.*?)\\1/"}"#)?
+        html_to_docx.support.ran(SUITE, 395)
+    }
+}

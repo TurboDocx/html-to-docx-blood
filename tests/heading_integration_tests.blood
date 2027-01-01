@@ -1,0 +1,321 @@
+/// Ported from reference/tests/heading-integration.test.js.
+namespace html_to_docx.heading_integration
+
+priv const SUITE: str = "heading-integration"
+
+/// The options object holding one heading1 configuration.
+priv fn heading1_options(h1: str) -> str { "{\"heading\":{\"heading1\":${h1}}}" }
+
+/// `HTMLtoDOCX(htmlString, options)`: the JavaScript tests pass the options as the second argument,
+/// which is the header parameter of HTMLtoDOCX.
+priv fn convert_with_second(html: str, second: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(html),
+        header: html_to_docx.support.json(second)?,
+        options: .Null,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index {
+        fail html_to_docx.support.Problem { message: "no paragraph $index" }
+    }
+    all[index].clone()
+}
+
+test "heading-integration:8 should generate document with default heading styles" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Main Heading</h1>\n        <p>Content under main heading</p>\n        <h2>Subheading</h2>\n        <p>Content under subheading</p>\n        <h3>Section Heading</h3>\n        <p>Content under section</p>\n      "
+        let parsed = convert_with_second(html, "{}")?
+        assert parsed.paragraphs()?.len() == 6
+        assert paragraph(parsed, 0)?.text()? == "Main Heading"
+        assert paragraph(parsed, 1)?.text()? == "Content under main heading"
+        assert paragraph(parsed, 2)?.text()? == "Subheading"
+        assert paragraph(parsed, 3)?.text()? == "Content under subheading"
+        assert paragraph(parsed, 4)?.text()? == "Section Heading"
+        assert paragraph(parsed, 5)?.text()? == "Content under section"
+        html_to_docx.support.ran(SUITE, 8)
+    }
+}
+
+test "heading-integration:32 should generate document with custom heading styles" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Custom Styled Heading</h1>\n        <p>This heading should use custom styles</p>\n      "
+        let options = r#"{"heading":{"heading1":{"font":"Arial","fontSize":60,"bold":true,"spacing":{"before":500,"after":100},"keepLines":true,"keepNext":true,"outlineLevel":0}}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Custom Styled Heading"
+        assert paragraph(parsed, 1)?.text()? == "This heading should use custom styles"
+        html_to_docx.support.ran(SUITE, 32)
+    }
+}
+
+test "heading-integration:61 should handle all heading levels H1-H6" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Heading 1</h1>\n        <h2>Heading 2</h2>\n        <h3>Heading 3</h3>\n        <h4>Heading 4</h4>\n        <h5>Heading 5</h5>\n        <h6>Heading 6</h6>\n      "
+        let parsed = convert_with_second(html, "{}")?
+        assert parsed.paragraphs()?.len() == 6
+        assert paragraph(parsed, 0)?.text()? == "Heading 1"
+        assert paragraph(parsed, 1)?.text()? == "Heading 2"
+        assert paragraph(parsed, 2)?.text()? == "Heading 3"
+        assert paragraph(parsed, 3)?.text()? == "Heading 4"
+        assert paragraph(parsed, 4)?.text()? == "Heading 5"
+        assert paragraph(parsed, 5)?.text()? == "Heading 6"
+        html_to_docx.support.ran(SUITE, 61)
+    }
+}
+
+test "heading-integration:84 should handle partial heading configuration" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Title with Custom Font</h1>\n        <h2>Subtitle with Default Styles</h2>\n        <h3>Section Header</h3>\n      "
+        let options = r#"{"heading":{"heading1":{"fontSize":72}}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 3
+        assert paragraph(parsed, 0)?.text()? == "Title with Custom Font"
+        assert paragraph(parsed, 1)?.text()? == "Subtitle with Default Styles"
+        assert paragraph(parsed, 2)?.text()? == "Section Header"
+        html_to_docx.support.ran(SUITE, 84)
+    }
+}
+
+test "heading-integration:112 should merge custom config with default config" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let options = r#"{"heading":{"heading1":{"fontSize":100}}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        assert paragraph(parsed, 1)?.text()? == "Content"
+        html_to_docx.support.ran(SUITE, 112)
+    }
+}
+
+test "heading-integration:132 should handle empty heading configuration object" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let options = r#"{"heading":{}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        assert paragraph(parsed, 1)?.text()? == "Content"
+        html_to_docx.support.ran(SUITE, 132)
+    }
+}
+
+test "heading-integration:150 should handle font names with ampersands" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times & New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        assert paragraph(parsed, 1)?.text()? == "Content"
+        assert paragraph(parsed, 0)?.runs()?.len() > 0
+        html_to_docx.support.ran(SUITE, 150)
+    }
+}
+
+test "heading-integration:174 should prevent XML injection in font names" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"<script>alert(\"xss\")</script>","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        assert paragraph(parsed, 1)?.text()? == "Content"
+        assert !parsed.document()?.contains("<script>")
+        html_to_docx.support.ran(SUITE, 174)
+    }
+}
+
+test "heading-integration:198 should handle special XML characters in font names" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Font<>Name\"'&","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        html_to_docx.support.ran(SUITE, 198)
+    }
+}
+
+test "heading-integration:223 should clamp outline level to valid range" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":99}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        html_to_docx.support.ran(SUITE, 223)
+    }
+}
+
+test "heading-integration:243 should handle negative outline level" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":-10}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        html_to_docx.support.ran(SUITE, 243)
+    }
+}
+
+test "heading-integration:263 should handle zero font size" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":0,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        html_to_docx.support.ran(SUITE, 263)
+    }
+}
+
+test "heading-integration:283 should handle negative font size" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":-20,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        html_to_docx.support.ran(SUITE, 283)
+    }
+}
+
+test "heading-integration:303 should handle spacing with zero values" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":0,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        html_to_docx.support.ran(SUITE, 303)
+    }
+}
+
+test "heading-integration:324 should handle undefined spacing properties" {
+    provide { std.sys.Host } {
+        let html = "<h1>Test Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":{"$undefined":true},"after":100},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Test Heading"
+        html_to_docx.support.ran(SUITE, 324)
+    }
+}
+
+test "heading-integration:346 should handle nested content with all heading levels" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Document Title</h1>\n        <p>Introduction paragraph</p>\n\n        <h2>Chapter 1</h2>\n        <p>Chapter content</p>\n\n        <h3>Section 1.1</h3>\n        <p>Section content</p>\n\n        <h4>Subsection 1.1.1</h4>\n        <p>Subsection content</p>\n\n        <h5>Detail 1.1.1.1</h5>\n        <p>Detail content</p>\n\n        <h6>Note 1.1.1.1.1</h6>\n        <p>Note content</p>\n\n        <h2>Chapter 2</h2>\n        <p>More content</p>\n      "
+        let parsed = convert_with_second(html, "{}")?
+        assert parsed.paragraphs()?.len() == 14
+        assert paragraph(parsed, 0)?.text()? == "Document Title"
+        assert paragraph(parsed, 2)?.text()? == "Chapter 1"
+        assert paragraph(parsed, 4)?.text()? == "Section 1.1"
+        assert paragraph(parsed, 6)?.text()? == "Subsection 1.1.1"
+        assert paragraph(parsed, 8)?.text()? == "Detail 1.1.1.1"
+        assert paragraph(parsed, 10)?.text()? == "Note 1.1.1.1.1"
+        assert paragraph(parsed, 12)?.text()? == "Chapter 2"
+        html_to_docx.support.ran(SUITE, 346)
+    }
+}
+
+test "heading-integration:384 should handle document with mixed custom heading styles" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Custom H1</h1>\n        <h2>Custom H2</h2>\n        <h3>Default H3</h3>\n        <h4>Default H4</h4>\n      "
+        let options = r#"{"heading":{"heading1":{"font":"Arial","fontSize":60,"bold":true,"spacing":{"before":600,"after":200}},"heading2":{"font":"Georgia","fontSize":40,"bold":false,"spacing":{"before":400,"after":150}}}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 4
+        assert paragraph(parsed, 0)?.text()? == "Custom H1"
+        assert paragraph(parsed, 1)?.text()? == "Custom H2"
+        assert paragraph(parsed, 2)?.text()? == "Default H3"
+        assert paragraph(parsed, 3)?.text()? == "Default H4"
+        html_to_docx.support.ran(SUITE, 384)
+    }
+}
+
+test "heading-integration:423 should work with custom document font and heading styles" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Heading with Custom Styles</h1>\n        <p>Paragraph with document font</p>\n      "
+        let options = r#"{"font":"Times New Roman","fontSize":24,"heading":{"heading1":{"font":"Arial","fontSize":48}}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Heading with Custom Styles"
+        assert paragraph(parsed, 1)?.text()? == "Paragraph with document font"
+        html_to_docx.support.ran(SUITE, 423)
+    }
+}
+
+test "heading-integration:449 should work with orientation and margins" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>Test Document</h1>\n        <h2>Subsection</h2>\n        <p>Content</p>\n      "
+        let options = r#"{"orientation":"landscape","margins":{"top":1440,"right":1440,"bottom":1440,"left":1440},"heading":{"heading1":{"fontSize":52},"heading2":{"fontSize":38}}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 3
+        assert paragraph(parsed, 0)?.text()? == "Test Document"
+        assert paragraph(parsed, 1)?.text()? == "Subsection"
+        assert paragraph(parsed, 2)?.text()? == "Content"
+        html_to_docx.support.ran(SUITE, 449)
+    }
+}
+
+test "heading-integration:475 should work with RTL direction" {
+    provide { std.sys.Host } {
+        let html = "\n        <h1>عنوان</h1>\n        <p>محتوى</p>\n      "
+        let options = r#"{"direction":"rtl","lang":"ar-SA","heading":{"heading1":{"font":"Arabic Typesetting","fontSize":52}}}"#
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "عنوان"
+        assert paragraph(parsed, 1)?.text()? == "محتوى"
+        html_to_docx.support.ran(SUITE, 475)
+    }
+}
+
+test "heading-integration:503 should respect bold: false" {
+    provide { std.sys.Host } {
+        let html = "<h1>Non-Bold Heading</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":48,"bold":false,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Non-Bold Heading"
+        html_to_docx.support.ran(SUITE, 503)
+    }
+}
+
+test "heading-integration:523 should respect keepLines: false" {
+    provide { std.sys.Host } {
+        let html = "<h1>Heading Without Keep Lines</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":false,"keepNext":true,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Heading Without Keep Lines"
+        html_to_docx.support.ran(SUITE, 523)
+    }
+}
+
+test "heading-integration:543 should respect keepNext: false" {
+    provide { std.sys.Host } {
+        let html = "<h1>Heading Without Keep Next</h1><p>Content</p>"
+        let h1 = r#"{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":false,"outlineLevel":0}"#
+        let options = heading1_options(h1)
+        let parsed = convert_with_second(html, options)?
+        assert parsed.paragraphs()?.len() == 2
+        assert paragraph(parsed, 0)?.text()? == "Heading Without Keep Next"
+        html_to_docx.support.ran(SUITE, 543)
+    }
+}

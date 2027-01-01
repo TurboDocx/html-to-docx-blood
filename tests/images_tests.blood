@@ -1,0 +1,657 @@
+// Ported from reference/tests/images.test.js.
+namespace html_to_docx.images
+
+priv const SUITE: str = "images"
+priv const BL: str = r#"{"browserLayout": true}"#
+priv const NATIVE: str = r#"{"imageProcessing":{"svgHandling":"native"}}"#
+
+// ---------------------------------------------------------------- helpers
+
+/// `render({ html, options })`, with the document.
+priv fn render(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `extentOf({ html, options })`.
+priv fn extent_of(body: str, options: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    render(body, options)?.body()?.briefs("wp:extent")
+}
+
+/// `written({ html, name })` in browserLayout.
+priv fn written(body: str, name: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    render(body, BL)?.body()?.briefs(name)
+}
+
+/// `inPixels(width, height)`.
+priv fn in_pixels(width: u64, height: u64) -> str {
+    let cx = width * 9525
+    let cy = height * 9525
+    "wp:extent[cx=$cx cy=$cy]"
+}
+
+/// `mediaOf(names)`.
+priv fn media_of(names: Vec<str>) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let out: Vec<str> = []
+    for name in names {
+        if html_to_docx.support.is_match(name, r"^word/media/.")? { out.push(name.clone()) }
+    }
+    out
+}
+
+/// The `level: message` lines the JavaScript `quiet()` collects.
+priv fn log_lines(d: html_to_docx.support.Docx) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in d.logs.clone() { out.push("${l.level}: ${l.message}") }
+    out
+}
+
+/// `logs.filter((line) => /^(warn|error): /.test(line)).length`.
+priv fn warn_error_count(d: html_to_docx.support.Docx) -> u64 fails { html_to_docx.support.Problem } {
+    let n: u64 = 0
+    for line in log_lines(d) { if html_to_docx.support.is_match(line, r"^(warn|error): ")? { n += 1 } }
+    n
+}
+
+/// `expect(console.warn).toHaveBeenCalledTimes(1)`.
+priv fn warn_count(d: html_to_docx.support.Docx) -> u64 {
+    let n: u64 = 0
+    for l in d.logs.clone() { if l.level == "warn" { n += 1 } }
+    n
+}
+
+/// `base64(bytes)` of four bytes.
+priv fn b64(a: u8, b: u8, c: u8, d: u8) -> str {
+    let bytes: Vec<u8> = []
+    bytes.push(a)
+    bytes.push(b)
+    bytes.push(c)
+    bytes.push(d)
+    std.enc.base64_str(bytes, .Standard)
+}
+
+/// `Buffer.from(content).toString('base64')`.
+priv fn b64_text(text: str) -> str {
+    std.enc.base64_str(std.bytes.of_str(text), .Standard)
+}
+
+/// `dataUrl({ type, content })` for a string.
+priv fn text_url(text: str, mime: str) -> str {
+    html_to_docx.support.data_url(std.bytes.of_str(text), mime)
+}
+
+/// `pngOfSize({}).subarray(0, 12)`.
+priv fn first_twelve() -> Vec<u8> {
+    let all = html_to_docx.support.png_of_size(0, 0)
+    let out: Vec<u8> = []
+    for i in 0..12 { out.push(all[i]) }
+    out
+}
+
+/// `svgUrl(size)`.
+priv fn svg_url(size: str) -> str {
+    text_url("<svg xmlns=\"http://www.w3.org/2000/svg\" ${size}></svg>", "image/svg+xml")
+}
+
+/// The browserLayout `image(attributes, url)` helper.
+priv fn image(attributes: str, url: str) -> str { "<p><img src=\"$url\" $attributes></p>" }
+
+/// The order of `PLACES`.
+priv fn places() -> Vec<str> {
+    [
+        "a paragraph",
+        "a span",
+        "a strong",
+        "a link",
+        "a table cell",
+        "a figure in a table cell",
+        "a figure",
+        "the body",
+        "a list item",
+    ]
+}
+
+/// `around(image)` of the named place.
+priv fn around(place: str, image: str) -> str fails { html_to_docx.support.Problem } {
+    match place {
+        "a paragraph" => "<p>before</p><p>$image</p><p>after</p>",
+        "a span" => "<p>before<span>$image</span>after</p>",
+        "a strong" => "<p>before</p><strong>$image</strong><p>after</p>",
+        "a link" => "<p>before<a href=\"#x\">$image</a>after</p>",
+        "a table cell" => "<table><tr><td>before${image}after</td></tr></table>",
+        "a figure in a table cell" => "<table><tr><td>before<figure>$image</figure>after</td></tr></table>",
+        "a figure" => "<p>before</p><figure>$image</figure><p>after</p>",
+        "the body" => "<p>before</p>$image<p>after</p>",
+        "a list item" => "<p>before</p><ul><li>$image</li></ul>after",
+        _ => fail html_to_docx.support.Problem { message: "unknown place $place" },
+    }
+}
+
+/// `mediaOf(names).every((name) => name.endsWith('.svg'))`.
+priv fn all_svg(names: Vec<str>) -> bool fails { html_to_docx.support.Problem } {
+    for name in media_of(names)? {
+        if !name.ends_with(".svg") { return false }
+    }
+    true
+}
+
+priv fn number_field(v: std.json.Value, name: str) -> u64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.field(v, name)?.as_u64() {
+        .Some(n) => n,
+        .None => fail html_to_docx.support.Problem { message: "$name is not a number" },
+    }
+}
+
+priv fn text_field(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.str_field(v, name)?
+}
+
+/// `expect(console.log).toHaveBeenLastCalledWith('[CACHE] Image processing statistics:', {...})`.
+priv fn assert_stats(
+    d: html_to_docx.support.Docx,
+    total: u64,
+    successful: u64,
+    failed: u64,
+    hit: str,
+    attempts: u64,
+    success_after: u64,
+    final_failures: u64,
+) fails { html_to_docx.support.Problem } {
+    let lines = d.logs.clone()
+    assert lines.len() > 0
+    let last = lines[lines.len() - 1].clone()
+    assert last.level == "log"
+    let prefix = "[CACHE] Image processing statistics: "
+    assert last.message.starts_with(prefix)
+    let stats = html_to_docx.support.json(last.message[prefix.len()..last.message.len()])?
+    assert number_field(stats.clone(), "totalImages")? == total
+    assert number_field(stats.clone(), "successful")? == successful
+    assert number_field(stats.clone(), "failed")? == failed
+    assert text_field(stats.clone(), "cacheHitRatio")? == hit
+    let retries = html_to_docx.support.field(stats, "retries")?
+    assert number_field(retries.clone(), "totalAttempts")? == attempts
+    assert number_field(retries.clone(), "successAfterRetry")? == success_after
+    assert number_field(retries, "finalFailures")? == final_failures
+}
+
+/// `parseSVGDimensions` through the recorded call.
+priv fn svg_dimensions(svg: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args = "[${std.json.encode(svg)}]"
+    let called = html_to_docx.support.call(SUITE, "utils/image.parseSVGDimensions", args)?
+    assert called.throws.is_none()
+    called.out
+}
+
+/// `measureImage(buffer)` through the recorded call.
+priv fn measure(content: Vec<u8>) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let keys: buf<str> = std.buf.one("$$bytes")
+    let values: buf<std.json.Value> = std.buf.one(.Str { value: std.enc.base64_str(content, .Standard) })
+    let arg = std.json.Value.Object { keys: keys, values: values }
+    let items: buf<std.json.Value> = std.buf.one(arg)
+    let args = std.json.Value.List { items: items }
+    html_to_docx.support.call_value(SUITE, "utils/image.measureImage", args)?
+}
+
+// ---------------------------------------------------------------- tests
+
+test "images:75 the size of a 400 x 200 picture default layout <img >" {
+    provide { std.sys.Host } {
+        let picture = html_to_docx.support.png_url(400, 200)
+        let rows: Vec<(str, str)> = [
+            ("", in_pixels(400, 200)),
+            ("width=\"200\"", in_pixels(200, 100)),
+            ("height=\"50\"", in_pixels(100, 50)),
+            ("width=\"200\" height=\"50\"", in_pixels(200, 50)),
+            ("width=\"50%\"", in_pixels(200, 100)),
+            ("width=\"2in\"", "wp:extent[cx=1828800 cy=914400]"),
+            ("width=\"5cm\"", "wp:extent[cx=1803400 cy=901700]"),
+            ("width=\"60pt\"", "wp:extent[cx=762000 cy=381000]"),
+            ("width=\"bogus\"", in_pixels(400, 200)),
+            ("style=\"width: 50%\"", in_pixels(200, 100)),
+            ("style=\"height: 50%\"", in_pixels(200, 100)),
+            ("style=\"width: 30pt\"", "wp:extent[cx=381000 cy=190500]"),
+            ("style=\"width: 1in; height: 2cm\"", "wp:extent[cx=914400 cy=723900]"),
+            ("style=\"width: auto\"", in_pixels(400, 200)),
+            ("style=\"height: auto\"", in_pixels(400, 200)),
+            ("style=\"width: auto; height: auto\"", in_pixels(400, 200)),
+            ("style=\"max-width: 100px\"", in_pixels(100, 50)),
+            ("style=\"width: 300px; max-width: 100px\"", in_pixels(100, 50)),
+            ("style=\"width: 50px; max-width: 100px\"", in_pixels(50, 25)),
+            ("style=\"max-height: 50px\"", in_pixels(100, 50)),
+            ("style=\"height: 150px; max-height: 50px\"", in_pixels(100, 50)),
+            ("style=\"height: 30px; max-height: 50px\"", in_pixels(60, 30)),
+            ("style=\"color: red\"", in_pixels(400, 200)),
+            ("width=\"x\" height=\"y\"", in_pixels(400, 200)),
+            ("style=\"width: x; height: auto\"", in_pixels(400, 200)),
+            ("style=\"width: 100px; height: 50%\"", in_pixels(100, 100)),
+            ("width=\"100\" style=\"height: auto\"", in_pixels(100, 200)),
+            ("width=\"100\" style=\"width: auto\"", in_pixels(400, 50)),
+        ]
+        let layouts: Vec<str> = ["{}", BL]
+        let ran: u64 = 0
+        for options in layouts {
+            for row in rows.clone() {
+                let html = "<p><img src=\"$picture\" ${row.0}></p>"
+                assert extent_of(html, options.clone())? == [row.1.clone()]
+                ran += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 75, ran)
+    }
+}
+
+test "images:83 the size of a 400 x 200 picture fits a wide picture between the margins" {
+    provide { std.sys.Host } {
+        let html = "<p><img src=\"${html_to_docx.support.png_url(1000, 500)}\"></p>"
+        assert extent_of(html.clone(), "{}")? == ["wp:extent[cx=5486400 cy=2743200]"]
+        assert extent_of(html, BL)? == ["wp:extent[cx=5486400 cy=2743200]"]
+        html_to_docx.support.ran(SUITE, 83)
+    }
+}
+
+test "images:91 the size of a 400 x 200 picture fits a tall picture on the page in browserLayout only" {
+    provide { std.sys.Host } {
+        let html = "<p><img src=\"${html_to_docx.support.png_url(100, 2000)}\"></p>"
+        assert extent_of(html.clone(), "{}")? == [in_pixels(100, 2000)]
+        assert extent_of(html, BL)? == ["wp:extent[cx=411480 cy=8229600]"]
+        html_to_docx.support.ran(SUITE, 91)
+    }
+}
+
+test "images:99 the size of a 400 x 200 picture fits a declared width between the margins in browserLayout only" {
+    provide { std.sys.Host } {
+        let html = "<p><img src=\"${html_to_docx.support.png_url(400, 200)}\" style=\"width: 2000px\"></p>"
+        assert extent_of(html.clone(), "{}")? == [in_pixels(2000, 1000)]
+        assert extent_of(html, BL)? == ["wp:extent[cx=5486400 cy=2743200]"]
+        html_to_docx.support.ran(SUITE, 99)
+    }
+}
+
+test "images:138 a picture that cannot be used, in a paragraph leaves out a web page, says so, and keeps the text around it" {
+    provide { std.sys.Host } {
+        let srcs: Vec<str> = [
+            text_url("<!DOCTYPE html><p>404</p>", "image/png"),
+            text_url("<html><p>404</p>", "image/png"),
+            text_url("this is not a picture", "image/png"),
+            html_to_docx.support.data_url(first_twelve(), "image/png"),
+            html_to_docx.support.png_url(0, 10),
+            "data:image/png;base64,=",
+        ]
+        let ran: u64 = 0
+        for place in places() {
+            for src in srcs.clone() {
+                let d = render(around(place.clone(), "<img src=\"$src\">")?, "{}")?
+                assert d.body()?.briefs("w:drawing") == []
+                assert d.body()?.briefs("w:t") == ["t\"before\"", "t\"after\""]
+                assert warn_error_count(d)? == 1
+                ran += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 138, ran)
+    }
+}
+
+test "images:146 a picture that cannot be used, in a paragraph leaves out one that cannot be downloaded, asking for it once" {
+    provide { std.sys.Host } {
+        let image = "<img src=\"https://example.com/a.png\">"
+        let ran: u64 = 0
+        for place in places() {
+            let html = "${around(place.clone(), image.clone())?}${around(place, image.clone())?}"
+            let d = render(html, r#"{"imageProcessing":{"maxRetries":1}}"#)?
+            assert d.body()?.briefs("w:drawing") == []
+            assert d.body()?.briefs("w:t") == ["t\"before\"", "t\"after\"", "t\"before\"", "t\"after\""]
+            assert media_of(d.names())? == []
+            assert d.requests.len() == 1
+            let joined = std.text.join(log_lines(d), "\n")
+            assert joined.contains("after 1 attempts: Network error: refused")
+            ran += 1
+        }
+        html_to_docx.support.ran(SUITE, 146, ran)
+    }
+}
+
+test "images:162 a picture that cannot be used, in a paragraph writes one that can be downloaded, once" {
+    provide { std.sys.Host } {
+        let image = "<img src=\"https://example.com/a.png\" alt=\"A dot\">"
+        let expected = in_pixels(40, 20)
+        let png = html_to_docx.support.png_of_size(40, 20)
+        let ran: u64 = 0
+        for place in places() {
+            let html = "${around(place.clone(), image.clone())?}${around(place, image.clone())?}"
+            let d = render(html, "{}")?
+            assert d.body()?.briefs("wp:extent") == [expected.clone(), expected.clone()]
+            assert d.body()?.briefs("w:t") == ["t\"before\"", "t\"after\"", "t\"before\"", "t\"after\""]
+            let files: Vec<Vec<u8>> = []
+            for name in media_of(d.names())? { files.push(d.bytes(name)?) }
+            assert files.len() != 0
+            for file in files { assert file == png.clone() }
+            assert d.requests.len() == 1
+            ran += 1
+        }
+        html_to_docx.support.ran(SUITE, 162, ran)
+    }
+}
+
+test "images:194 an SVG file of width 20 height 10" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("width=\"20\" height=\"10\"", "wp:extent[cx=190500 cy=95250]"),
+            ("height=\"10\" viewBox=\"0 0 20 10\"", "wp:extent[cx=190500 cy=95250]"),
+            ("width=\"10\" viewBox=\"0 0 20 10\"", "wp:extent[cx=95250 cy=47625]"),
+            ("width=\"10foo\" height=\"5\"", "wp:extent[cx=95250 cy=47625]"),
+        ]
+        for row in rows.clone() {
+            let d = render("<p><img src=\"${svg_url(row.0)}\"></p>", NATIVE)?
+            assert d.body()?.briefs("wp:extent") == [row.1.clone()]
+            assert all_svg(d.names())?
+        }
+        html_to_docx.support.ran(SUITE, 194, rows.len())
+    }
+}
+
+test "images:205 an SVG file of no size it can read (viewBox 1 2 3) is left out" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "viewBox=\"1 2 3\"",
+            "viewBox=\"a b c d\"",
+            "width=\"10\" viewBox=\"0 0 0 0\"",
+            "width=\"10\" height=\"x\" viewBox=\"0 0 5\"",
+        ]
+        for size in rows.clone() {
+            let d = render("<p><img src=\"${svg_url(size)}\"></p>", NATIVE)?
+            assert d.body()?.briefs("wp:extent") == []
+            assert warn_count(d) == 1
+        }
+        html_to_docx.support.ran(SUITE, 205, rows.len())
+    }
+}
+
+test "images:223 an SVG file is measured from its text: svg width 10foo height 5" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, u64, u64)> = [
+            ("width=\"10foo\" height=\"5\"", 10, 5),
+            ("width=\"1in\" height=\"72pt\"", 96, 96),
+            ("height=\"10\" viewBox=\"0 0 20 10\"", 20, 10),
+            ("width=\"10\" viewBox=\"0 0 20 10\"", 10, 5),
+            ("viewBox=\"0 0 20 10\"", 20, 10),
+            ("viewBox=\"1 2 3\"", 300, 150),
+            ("width=\"10\" viewBox=\"0 0 0 0\"", 10, 150),
+            ("", 300, 150),
+        ]
+        for row in rows.clone() {
+            let out = svg_dimensions("<svg ${row.0}></svg>")?
+            assert out.len() == 2
+            assert number_field(out.clone(), "width")? == row.1
+            assert number_field(out, "height")? == row.2
+        }
+        html_to_docx.support.ran(SUITE, 223, rows.len())
+    }
+}
+
+test "images:240 a picture in browserLayout is cropped by a fraction below 1: data-crop-left 1" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("data-crop-left=\"1\"", "0"),
+            ("data-crop-left=\"1.5\"", "0"),
+            ("data-crop-left=\"0.5\"", "50000"),
+        ]
+        let url = html_to_docx.support.png_url(20, 10)
+        for row in rows.clone() {
+            let expected = "a:srcRect[b=0 l=${row.1} r=0 t=0]"
+            assert written(image(row.0, url.clone()), "a:srcRect")? == [expected]
+        }
+        html_to_docx.support.ran(SUITE, 240, rows.len())
+    }
+}
+
+test "images:246 a picture in browserLayout fits on the page together with its border" {
+    provide { std.sys.Host } {
+        let html = image(
+            "data-border-width=\"10\" data-border-color=\"#666666\"",
+            html_to_docx.support.png_url(20, 2000)
+        )
+        assert written(html, "wp:extent")? == ["wp:extent[cx=80391 cy=8039100]"]
+        html_to_docx.support.ran(SUITE, 246)
+    }
+}
+
+test "images:254 a picture in browserLayout has its size, at no offset, when it is behind the text" {
+    provide { std.sys.Host } {
+        let html = image("data-wrap=\"behind\"", html_to_docx.support.png_url(20, 10))
+        assert written(html.clone(), "wp:extent")? == ["wp:extent[cx=190500 cy=95250]"]
+        assert written(html, "wp:posOffset")? == ["wp:posOffset\"0\"", "wp:posOffset\"0\""]
+        html_to_docx.support.ran(SUITE, 254)
+    }
+}
+
+test "images:265 a picture in browserLayout is as transparent as it says, down to 1%" {
+    provide { std.sys.Host } {
+        let url = html_to_docx.support.png_url(20, 10)
+        let html = "${image("data-transparency=\"1\"", url.clone())}${image("data-transparency=\"0\"", url)}"
+        assert written(html, "a:alphaModFix")? == ["a:alphaModFix[amt=99000]"]
+        html_to_docx.support.ran(SUITE, 265)
+    }
+}
+
+test "images:272 a picture in browserLayout leaves its paragraph the margins that are given, and no others" {
+    provide { std.sys.Host } {
+        let url = html_to_docx.support.png_url(20, 10)
+        let html = "${image("", url.clone())}<p style=\"margin: 10px 0\"><img src=\"$url\"></p>"
+        assert written(html, "w:spacing")? == [
+            "spacing[line=240 before=0 after=0 lineRule=auto]",
+            "spacing[line=240 before=150 after=150 lineRule=auto]",
+        ]
+        html_to_docx.support.ran(SUITE, 272)
+    }
+}
+
+test "images:282 the name of the file is a .png for the type application/octet-stream" {
+    provide { std.sys.Host } {
+        let types: Vec<str> = ["application/octet-stream", "png"]
+        let png = html_to_docx.support.png_of_size(4, 2)
+        for kind in types.clone() {
+            let src = html_to_docx.support.data_url(png.clone(), kind)
+            let d = render("<p><img src=\"$src\"></p>", "{}")?
+            let media = media_of(d.names())?
+            assert media.len() == 1
+            assert html_to_docx.support.is_match(media[0], r"\.png$")?
+        }
+        html_to_docx.support.ran(SUITE, 282, types.len())
+    }
+}
+
+test "images:303 downloads asks for bytes, within the limits, and takes only a 200" {
+    provide { std.sys.Host } {
+        let d = render(
+            "<p><img src=\"https://example.com/a.png\"></p>",
+            r#"{"imageProcessing":{"downloadTimeout":3000,"maxImageSize":5000000}}"#
+        )?
+        let requests = d.requests.clone()
+        assert requests.len() == 1
+        assert requests[0].url == "https://example.com/a.png"
+        assert requests[0].timeout_ms == 3000
+        assert requests[0].max_bytes == 5000000
+        html_to_docx.support.ran(SUITE, 303)
+    }
+}
+
+test "images:328 downloads takes the default limits when imageProcessing is false" {
+    provide { std.sys.Host } {
+        let html = ""
+        let index: u64 = 0
+        for place in places() {
+            html.push(around(place, "<img src=\"https://example.com/${index}.png\">")?)
+            index += 1
+        }
+        let d = render(html, r#"{"imageProcessing":false}"#)?
+        assert d.body()?.briefs("wp:extent").len() == places().len()
+        let requests = d.requests.clone()
+        assert requests.len() == places().len()
+        for request in requests {
+            assert request.timeout_ms == 5000
+            assert request.max_bytes == 10 * 1024 * 1024
+        }
+        html_to_docx.support.ran(SUITE, 328)
+    }
+}
+
+test "images:343 downloads leaves out favicon.ico in a paragraph: its type is not one it reads" {
+    provide { std.sys.Host } {
+        let files: Vec<str> = ["favicon.ico", "drawing.psd", "film.mp4"]
+        for file in files.clone() {
+            let d = render("<p><img src=\"https://example.com/${file}\">a</p>", "{}")?
+            assert d.body()?.briefs("w:drawing") == []
+            assert d.body()?.briefs("w:t") == ["t\"a\""]
+            let lines = log_lines(d)
+            assert lines.len() == 1
+            assert html_to_docx.support.is_match(lines[0], r"^warn: \[BUILDPARAGRAPH\] Invalid cached data URL: data:")?
+        }
+        html_to_docx.support.ran(SUITE, 343, files.len())
+    }
+}
+
+test "images:358 downloads tries again with a longer timeout, and reports the figures when asked to" {
+    provide { std.sys.Host } {
+        let html = "<p><img src=\"https://example.com/a.png\"></p><p><img src=\"https://example.com/a.png\"></p><p><img src=\"https://example.com/b.png\"></p>"
+        let d = render(html, r#"{"imageProcessing":{"maxRetries":2,"downloadTimeout":1000,"verboseLogging":true}}"#)?
+        assert d.body()?.briefs("wp:extent").len() == 3
+        let actual: Vec<(str, u64)> = []
+        for request in d.requests.clone() { actual.push((request.url.clone(), request.timeout_ms)) }
+        assert actual == [
+            ("https://example.com/a.png".clone(), 1000u64),
+            ("https://example.com/a.png".clone(), 2000u64),
+            ("https://example.com/b.png".clone(), 1000u64),
+        ]
+        let lines = log_lines(d.clone())
+        let expected: Vec<str> = [
+            "log: [RETRY] Attempt 1/2 failed for https://example.com/a.png: Network error: refused",
+            "log: [RETRY] Waiting 500ms before retry...",
+            "log: [RETRY] Success on attempt 2 for: https://example.com/a.png",
+            "log: [CACHE] Using cached image data for: https://example.com/a.png",
+        ]
+        for line in expected { assert lines.contains(line) }
+        assert_stats(d, 2, 2, 0, "Cache prevented duplicate downloads", 3, 1, 0)?
+        html_to_docx.support.ran(SUITE, 358)
+    }
+}
+
+test "images:391 downloads reports a failure and the pictures it skipped for it" {
+    provide { std.sys.Host } {
+        let html = "<p><img src=\"https://example.com/a.png\"></p><p><img src=\"https://example.com/a.png\"></p>"
+        let d = render(html, r#"{"imageProcessing":{"maxRetries":1,"verboseLogging":true}}"#)?
+        assert log_lines(d.clone()).contains(
+            "log: [CACHE] Skipping previously failed image in this document: https://example.com/a.png"
+        )
+        assert_stats(d, 1, 0, 1, "No duplicates found", 1, 0, 1)?
+        html_to_docx.support.ran(SUITE, 391)
+    }
+}
+
+test "images:419 downloads says why: Request timeout after 5000ms" {
+    provide { std.sys.Host } {
+        let messages: Vec<str> = [
+            "Request timeout after 5000ms",
+            "HTTP 404: Not Found",
+            "Network error: refused",
+            "refused",
+        ]
+        let input = html_to_docx.support.html_with(
+            "<p><img src=\"https://example.com/a.png\"></p>",
+            r#"{"imageProcessing":{"maxRetries":1}}"#
+        )?
+        let ran: u64 = 0
+        for message in messages.clone() {
+            let d = html_to_docx.support.convert(SUITE, input.clone(), ran)?
+            let expected = "error: [ERROR] downloadAndCacheImage: Failed to convert URL to base64 after 1 attempts: $message - will skip duplicates in this document"
+            assert log_lines(d).contains(expected)
+            ran += 1
+        }
+        html_to_docx.support.ran(SUITE, 419, ran)
+    }
+}
+
+test "images:441 what an image is [66, 77, 0, 0] is image/bmp" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, Option<str>)> = [
+            (b64(0x42, 0x4d, 0, 0), .Some("image/bmp")),
+            (b64(0x49, 0x49, 0x2a, 0), .Some("image/tiff")),
+            (b64(0x4d, 0x4d, 0, 0x2a), .Some("image/tiff")),
+            (b64(0x42, 0x4e, 0, 0), .None),
+            (b64(0x49, 0x49, 0x2b, 0), .None),
+            (b64(0x49, 0x49, 0x2a, 0x01), .None),
+            (b64(0x4d, 0x4d, 0x01, 0x2a), .None),
+            (b64(0x4d, 0x4d, 0, 0x2b), .None),
+        ]
+        for row in rows.clone() {
+            let args = "[${std.json.encode(row.0)}]"
+            let called = html_to_docx.support.call(SUITE, "utils/image.guessMimeTypeFromBase64", args)?
+            assert called.throws.is_none()
+            match row.1 {
+                .Some(kind) => assert called.out.as_str() == .Some(kind.clone()),
+                .None => assert called.out.as_bool() == .Some(false),
+            }
+        }
+        html_to_docx.support.ran(SUITE, 441, rows.len())
+    }
+}
+
+test "images:450 what an image is does not take 136 80 78 71 for a PNG" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            b64(0x88, 0x50, 0x4e, 0x47),
+            b64(0x89, 0x51, 0x4e, 0x47),
+            b64(0x89, 0x50, 0x4f, 0x47),
+            b64(0x89, 0x50, 0x4e, 0x48),
+        ]
+        for bytes in rows.clone() {
+            let args = "[${std.json.encode(bytes)}]"
+            let called = html_to_docx.support.call(SUITE, "utils/image.guessMimeTypeFromBase64", args)?
+            assert called.throws.is_none()
+            assert called.out.as_bool() == .Some(false)
+        }
+        html_to_docx.support.ran(SUITE, 450, rows.len())
+    }
+}
+
+test "images:454 what an image is reads the type off the address first, then off the bytes" {
+    provide { std.sys.Host } {
+        let bytes = b64(0x42, 0x4d, 0, 0)
+        let first = html_to_docx.support.call(
+            SUITE,
+            "utils/image.getMimeType",
+            "[${std.json.encode("https://example.com/a.gif")},${std.json.encode(bytes.clone())}]"
+        )?
+        assert first.out.as_str() == .Some("image/gif")
+        let second = html_to_docx.support.call(
+            SUITE,
+            "utils/image.getMimeType",
+            "[${std.json.encode("https://example.com/a")},${std.json.encode(bytes)}]"
+        )?
+        assert second.out.as_str() == .Some("image/bmp")
+        html_to_docx.support.ran(SUITE, 454)
+    }
+}
+
+test "images:463 what an image is measures an SVG of width 72pt height 1in in pixels" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, u64, u64)> = [
+            ("width=\"72pt\" height=\"1in\"", 96, 96),
+            ("width=\"2.54cm\" height=\"25.4mm\"", 96, 96),
+            ("width=\"30px\" height=\"20\"", 30, 20),
+        ]
+        for row in rows.clone() {
+            let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" ${row.0}></svg>"
+            let measured = measure(std.bytes.of_str(svg))?
+            assert number_field(measured.out.clone(), "width")? == row.1
+            assert number_field(measured.out, "height")? == row.2
+        }
+        html_to_docx.support.ran(SUITE, 463, rows.len())
+    }
+}
+
+test "images:469 what an image is measures nothing in something that is not a picture" {
+    provide { std.sys.Host } {
+        let measured = measure(std.bytes.of_str("not a picture"))?
+        assert measured.out == .Null
+        html_to_docx.support.ran(SUITE, 469)
+    }
+}

@@ -1,0 +1,335 @@
+/// Ported from reference/tests/alignment.test.js.
+namespace html_to_docx.alignment
+
+priv const SUITE: str = "alignment"
+
+/// `HTMLtoDOCX(htmlString, {})`: the second argument is an empty header object, not options.
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: html_to_docx.support.json("{}")?,
+        options: .Null,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `parsed.paragraphs[index]`.
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index { fail html_to_docx.support.Problem { message: "no paragraph $index" } }
+    all[index].clone()
+}
+
+/// `assertParagraphCount(parsed, expectedCount)`.
+priv fn assert_paragraph_count(d: html_to_docx.support.Docx, expected: u64) fails { html_to_docx.support.Problem } {
+    assert d.paragraphs()?.len() == expected
+}
+
+/// `assertParagraphText(parsed, paragraphIndex, expectedText)`.
+priv fn assert_paragraph_text(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    assert paragraph(d, index)?.text()? == expected
+}
+
+/// `assertParagraphAlignment(parsed, paragraphIndex, expectedAlignment)`.
+priv fn assert_paragraph_alignment(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    assert paragraph(d, index)?.alignment()? == .Some(expected.clone())
+}
+
+/// `findTables(xmlString)`.
+priv fn find_tables(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(xml, r"<w:tbl\b[^>]*>[\s\S]*?</w:tbl>")?
+}
+
+/// `extractTableAlignment(tableXml)`.
+priv fn extract_table_alignment(table_xml: str) -> Option<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.capture(table_xml, r#"<w:tblPr>[\s\S]*?<w:jc w:val="([^"]+)"[\s\S]*?</w:tblPr>"#)?
+}
+
+/// `const pPr = firstParaXml.match(/<w:pPr>[\s\S]*?<\/w:pPr>/); if (pPr) { ... }`.
+priv fn paragraph_properties(d: html_to_docx.support.Docx) -> Option<str> fails { html_to_docx.support.Problem } {
+    let first = html_to_docx.support.capture(d.document()?, r"<w:p\b[\s\S]*?</w:p>", 0)? ?? ""
+    html_to_docx.support.capture(first, r"<w:pPr>[\s\S]*?</w:pPr>", 0)?
+}
+
+test "alignment:40 should apply left alignment with align=left" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"left\">Left aligned text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Left aligned text")?
+        assert_paragraph_alignment(parsed, 0, "left")?
+        html_to_docx.support.ran(SUITE, 40)
+    }
+}
+
+test "alignment:51 should apply center alignment with align=center" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"center\">Center aligned text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Center aligned text")?
+        assert_paragraph_alignment(parsed, 0, "center")?
+        html_to_docx.support.ran(SUITE, 51)
+    }
+}
+
+test "alignment:62 should apply right alignment with align=right" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"right\">Right aligned text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Right aligned text")?
+        assert_paragraph_alignment(parsed, 0, "right")?
+        html_to_docx.support.ran(SUITE, 62)
+    }
+}
+
+test "alignment:73 should apply justify alignment with align=justify" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"justify\">Justified text that should span the full width of the page.</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Justified text that should span the full width of the page.")?
+        assert_paragraph_alignment(parsed, 0, "both")?
+        html_to_docx.support.ran(SUITE, 73)
+    }
+}
+
+test "alignment:85 should handle uppercase align attribute value" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"CENTER\">Center aligned text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_alignment(parsed, 0, "center")?
+        html_to_docx.support.ran(SUITE, 85)
+    }
+}
+
+test "alignment:97 should apply left alignment with text-align: left" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"text-align: left\">Left aligned text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_alignment(parsed, 0, "left")?
+        html_to_docx.support.ran(SUITE, 97)
+    }
+}
+
+test "alignment:107 should apply center alignment with text-align: center" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"text-align: center\">Center aligned text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_alignment(parsed, 0, "center")?
+        html_to_docx.support.ran(SUITE, 107)
+    }
+}
+
+test "alignment:117 should apply right alignment with text-align: right" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"text-align: right\">Right aligned text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_alignment(parsed, 0, "right")?
+        html_to_docx.support.ran(SUITE, 117)
+    }
+}
+
+test "alignment:127 should apply justify alignment with text-align: justify" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"text-align: justify\">Justified text</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_alignment(parsed, 0, "both")?
+        html_to_docx.support.ran(SUITE, 127)
+    }
+}
+
+test "alignment:140 should use CSS text-align when both are present" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"left\" style=\"text-align: right\">Should be right aligned</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Should be right aligned")?
+        assert_paragraph_alignment(parsed, 0, "right")?
+        html_to_docx.support.ran(SUITE, 140)
+    }
+}
+
+test "alignment:151 should use CSS text-align center over align=right" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"right\" style=\"text-align: center\">Should be center aligned</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_alignment(parsed, 0, "center")?
+        html_to_docx.support.ran(SUITE, 151)
+    }
+}
+
+test "alignment:163 should not include alignment when neither align nor text-align is specified" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>No alignment specified</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "No alignment specified")?
+        assert paragraph(parsed, 0)?.alignment()? == .None
+        html_to_docx.support.ran(SUITE, 163)
+    }
+}
+
+test "alignment:178 paragraph inside div with its own align attribute should be aligned" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<div><p align=\"center\">Centered paragraph in div</p></div>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Centered paragraph in div")?
+        assert_paragraph_alignment(parsed, 0, "center")?
+        html_to_docx.support.ran(SUITE, 178)
+    }
+}
+
+test "alignment:192 should apply center alignment to table with align=center" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table align=\"center\" border=\"1\">\n          <tr><td>Cell 1</td><td>Cell 2</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("center")
+        html_to_docx.support.ran(SUITE, 192)
+    }
+}
+
+test "alignment:207 should apply left alignment to table with align=left" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table align=\"left\" border=\"1\">\n          <tr><td>Cell 1</td><td>Cell 2</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("left")
+        html_to_docx.support.ran(SUITE, 207)
+    }
+}
+
+test "alignment:222 should apply right alignment to table with align=right" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table align=\"right\" border=\"1\">\n          <tr><td>Cell 1</td><td>Cell 2</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("right")
+        html_to_docx.support.ran(SUITE, 222)
+    }
+}
+
+test "alignment:237 should handle uppercase align attribute value on table" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table align=\"CENTER\" border=\"1\">\n          <tr><td>Cell 1</td><td>Cell 2</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("center")
+        html_to_docx.support.ran(SUITE, 237)
+    }
+}
+
+test "alignment:254 should default to center alignment when no align attribute is specified" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table border=\"1\">\n          <tr><td>Cell 1</td><td>Cell 2</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("center")
+        html_to_docx.support.ran(SUITE, 254)
+    }
+}
+
+test "alignment:271 should pass text-align to cells for content alignment, not affect table position" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table style=\"text-align: center\" border=\"1\">\n          <tr><td>Cell 1</td><td>Cell 2</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("center")
+        html_to_docx.support.ran(SUITE, 271)
+    }
+}
+
+test "alignment:287 should handle both align attribute and text-align style on table" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table align=\"right\" style=\"text-align: center\" border=\"1\">\n          <tr><td>Cell 1</td><td>Cell 2</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("right")
+        html_to_docx.support.ran(SUITE, 287)
+    }
+}
+
+test "alignment:305 should handle multiple tables with different alignments" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table align=\"left\" border=\"1\">\n          <tr><td>Left table</td></tr>\n        </table>\n        <table align=\"center\" border=\"1\">\n          <tr><td>Center table</td></tr>\n        </table>\n        <table align=\"right\" border=\"1\">\n          <tr><td>Right table</td></tr>\n        </table>\n      ")?
+        let tables = find_tables(parsed.document()?)?
+        assert tables.len() == 3
+        assert extract_table_alignment(tables[0].clone())? == .Some("left")
+        assert extract_table_alignment(tables[1].clone())? == .Some("center")
+        assert extract_table_alignment(tables[2].clone())? == .Some("right")
+        html_to_docx.support.ran(SUITE, 305)
+    }
+}
+
+test "alignment:331 should handle paragraphs and tables with different alignments" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n      <p align=\"center\">Centered paragraph</p>\n      <table align=\"right\" border=\"1\">\n        <tr><td>Right aligned table</td></tr>\n      </table>\n      <p align=\"left\">Left aligned paragraph</p>\n    ")?
+        let xml = parsed.document()?
+        let tables = find_tables(xml.clone())?
+        assert tables.len() == 1
+        assert extract_table_alignment(tables[0].clone())? == .Some("right")
+        assert xml.contains("w:jc")
+        html_to_docx.support.ran(SUITE, 331)
+    }
+}
+
+test "alignment:354 align value is case-insensitive" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"CENTER\">Caps align</p>")?
+        assert_paragraph_alignment(parsed, 0, "center")?
+        html_to_docx.support.ran(SUITE, 354)
+    }
+}
+
+test "alignment:361 unknown align value is ignored (no jc emitted via this path)" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"weird\">Unknown align value</p>")?
+        if paragraph_properties(parsed)? is .Some(p_pr) {
+            assert !p_pr.contains("w:val=\"weird\"")
+        }
+        html_to_docx.support.ran(SUITE, 361)
+    }
+}
+
+test "alignment:373 headings honor the align attribute" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<h2 align=\"right\">Heading aligned right</h2>")?
+        assert_paragraph_alignment(parsed, 0, "right")?
+        html_to_docx.support.ran(SUITE, 373)
+    }
+}
+
+test "alignment:380 current limitation: align on a wrapper div does NOT propagate to inner paragraphs" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<div align=\"right\"><p>Inner paragraph</p></div>")?
+        assert !parsed.document()?.contains("w:jc w:val=\"right\"")
+        html_to_docx.support.ran(SUITE, 380)
+    }
+}
+
+test "alignment:389 empty align value is ignored" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\"\">Empty align</p>")?
+        if paragraph_properties(parsed)? is .Some(p_pr) {
+            assert !html_to_docx.support.is_match(p_pr, r"<w:jc ")?
+        }
+        html_to_docx.support.ran(SUITE, 389)
+    }
+}
+
+test "alignment:401 whitespace around align value is tolerated and stripped" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p align=\" center \">Padded align</p>")?
+        if paragraph_properties(parsed)? is .Some(p_pr) {
+            assert !p_pr.contains("w:val=\" center \"")
+        }
+        html_to_docx.support.ran(SUITE, 401)
+    }
+}
+
+test "alignment:417 outer right + inner left alignments both appear in the document" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n      <table align=\"right\" border=\"1\">\n        <tr>\n          <td>\n            <table align=\"left\" border=\"1\">\n              <tr><td>Inner</td></tr>\n            </table>\n          </td>\n        </tr>\n      </table>\n    ")?
+        let xml = parsed.document()?
+        assert xml.contains("w:jc w:val=\"right\"")
+        assert xml.contains("w:jc w:val=\"left\"")
+        html_to_docx.support.ran(SUITE, 417)
+    }
+}

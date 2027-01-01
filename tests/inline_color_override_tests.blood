@@ -1,0 +1,110 @@
+/// Ported from reference/tests/inline-color-override.test.js.
+namespace html_to_docx.inline_color_override
+
+priv const SUITE: str = "inline-color-override"
+
+/// `HTMLtoDOCX(html, null, { deterministicIds: true })` and `parseDOCX(buf).xml`.
+priv fn convert_xml(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(html, r#"{"deterministicIds": true}"#)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+/// `findRunsWithText(xml, needle)`.
+priv fn find_runs_with_text(xml: str, needle: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let out: Vec<str> = []
+    for inner in html_to_docx.support.groups(xml, r"<w:r\b[^>]*>([\s\S]*?)</w:r>", 1)? {
+        if inner.contains(needle) { out.push(inner.clone()) }
+    }
+    out
+}
+
+/// The first run holding `needle`; the JavaScript test reads `[0]`.
+priv fn first_run_with_text(xml: str, needle: str) -> str fails { html_to_docx.support.Problem } {
+    let runs = find_runs_with_text(xml, needle)?
+    if runs.len() == 0 {
+        fail html_to_docx.support.Problem { message: "no run with text $needle" }
+    }
+    runs[0].clone()
+}
+
+/// `extractColor(runInner)`.
+priv fn extract_color(run_inner: str) -> Option<str> fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(run_inner, r#"<w:color w:val="([^"]+)""#, 1)? {
+        .Some(color) => .Some(color.lower()),
+        .None => .None,
+    }
+}
+
+test "inline-color-override:33 Inline color override on inline elements (issue #200) <strong style='color: #4477c6'> overrides ancestor <p style='color: #000000'>" {
+    provide { std.sys.Host } {
+        let html = "<p style=\"font-size: 14pt; color: #000000;\"><strong style=\"color: #4477c6;\">WHEREFORE, </strong>rest of paragraph.</p>"
+        let xml = convert_xml(html)?
+        let wherefore = first_run_with_text(xml, "WHEREFORE,")?
+        let rest = first_run_with_text(xml, "rest of paragraph")?
+        assert extract_color(wherefore.clone())? == .Some("4477c6")
+        assert extract_color(rest)? == .Some("000000")
+        // The strong's bold must still apply
+        assert wherefore.contains("<w:b/>")
+        html_to_docx.support.ran(SUITE, 33)
+    }
+}
+
+test "inline-color-override:52 Inline color override on inline elements (issue #200) <em style='color: red'> overrides ancestor color" {
+    provide { std.sys.Host } {
+        let html = "<p style=\"color: #000000;\"><em style=\"color: #ff0000;\">italicRed</em> trailing</p>"
+        let xml = convert_xml(html)?
+        let run = first_run_with_text(xml, "italicRed")?
+        assert extract_color(run.clone())? == .Some("ff0000")
+        assert run.contains("<w:i/>")
+        html_to_docx.support.ran(SUITE, 52)
+    }
+}
+
+test "inline-color-override:62 Inline color override on inline elements (issue #200) <u style='color: green'> overrides ancestor color" {
+    provide { std.sys.Host } {
+        let html = "<p style=\"color: #000000;\"><u style=\"color: #00aa00;\">undGreen</u> trailing</p>"
+        let xml = convert_xml(html)?
+        let run = first_run_with_text(xml, "undGreen")?
+        assert extract_color(run)? == .Some("00aa00")
+        html_to_docx.support.ran(SUITE, 62)
+    }
+}
+
+test "inline-color-override:71 Inline color override on inline elements (issue #200) <span style='color: blue'> nested directly in a colored paragraph overrides" {
+    provide { std.sys.Host } {
+        let html = "<p style=\"color: #000000;\"><span style=\"color: #0000ff;\">spanBlue</span> trailing</p>"
+        let xml = convert_xml(html)?
+        let run = first_run_with_text(xml, "spanBlue")?
+        assert extract_color(run)? == .Some("0000ff")
+        html_to_docx.support.ran(SUITE, 71)
+    }
+}
+
+test "inline-color-override:80 Inline color override on inline elements (issue #200) nested <strong style='color: orange'><em style='color: purple'> uses the innermost color" {
+    provide { std.sys.Host } {
+        let html = "<p style=\"color: #000000;\"><strong style=\"color: #ff8800;\"><em style=\"color: #aa00ff;\">innerPurple</em> boldOrange</strong></p>"
+        let xml = convert_xml(html)?
+        let inner_run = first_run_with_text(xml, "innerPurple")?
+        assert extract_color(inner_run.clone())? == .Some("aa00ff")
+        // Bold and italic both apply
+        assert inner_run.contains("<w:b/>")
+        assert inner_run.contains("<w:i/>")
+        let outer_run = first_run_with_text(xml, "boldOrange")?
+        assert extract_color(outer_run.clone())? == .Some("ff8800")
+        assert outer_run.contains("<w:b/>")
+        html_to_docx.support.ran(SUITE, 80)
+    }
+}
+
+test "inline-color-override:101 Inline color override on inline elements (issue #200) child element with no color inherits the parent color" {
+    provide { std.sys.Host } {
+        // Pin existing inheritance so the fix does not regress it.
+        let html = "<p style=\"color: #4477c6;\"><strong>BoldNoOwnColor</strong> trailing</p>"
+        let xml = convert_xml(html)?
+        let run = first_run_with_text(xml, "BoldNoOwnColor")?
+        assert extract_color(run.clone())? == .Some("4477c6")
+        assert run.contains("<w:b/>")
+        html_to_docx.support.ran(SUITE, 101)
+    }
+}

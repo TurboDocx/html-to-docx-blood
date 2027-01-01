@@ -1,0 +1,392 @@
+/// Ported from reference/tests/paragraph-borders.test.js.
+namespace html_to_docx.paragraph_borders
+
+priv const SUITE: str = "paragraph-borders"
+
+// ---------------------------------------------------------------- reading borders
+
+struct Attr { name: str, value: str }
+struct Border { attrs: Vec<Attr> }
+struct SideBorder { side: str, border: Border }
+struct Borders { sides: Vec<SideBorder> }
+
+/// Document XML is pretty-printed; compare an element without indentation.
+priv fn is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+/// `xml.replace(/>\s+</g, '><')`.
+priv fn collapse(text: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if text.byte(i) == 62u8 {
+            let j = i + 1
+            while j < n && is_space(text.byte(j)) { j += 1 }
+            if j > i + 1 && j < n && text.byte(j) == 60u8 {
+                out.push(text[start..i + 1].clone())
+                start = j
+                i = j
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(text[start..n].clone())
+    out
+}
+
+/// `pBdrOf(paragraph)`.
+priv fn p_bdr_of(p: html_to_docx.support.Paragraph) -> Option<str> fails { html_to_docx.support.Problem } {
+    let found = html_to_docx.support.matches(p.xml, r"<w:pBdr>[\s\S]*?</w:pBdr>")?
+    assert found.len() <= 1
+    if found.len() == 0 { return .None }
+    .Some(collapse(found[0].clone()))
+}
+
+priv fn attrs_of(elem: str) -> Vec<Attr> fails { html_to_docx.support.Problem } {
+    let pattern = r##"w:(\w+)="([^"]*)""##
+    let names = html_to_docx.support.groups(elem, pattern, 1)?
+    let values = html_to_docx.support.groups(elem, pattern, 2)?
+    let out: Vec<Attr> = []
+    for i in 0..names.len() {
+        out.push(Attr { name: names[i].clone(), value: values[i].clone() })
+    }
+    out
+}
+
+/// `bordersOf(paragraph)`.
+priv fn borders_of(p: html_to_docx.support.Paragraph) -> Option<Borders> fails { html_to_docx.support.Problem } {
+    let pbdr = match p_bdr_of(p)? {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    let elems = html_to_docx.support.matches(pbdr, r"<w:(?:top|left|bottom|right)\b[^>]*/>")?
+    let sides: Vec<SideBorder> = []
+    for elem in elems {
+        let side = html_to_docx.support.capture(elem, r"<w:(top|left|bottom|right)\b")? ?? ""
+        sides.push(SideBorder { side: side, border: Border { attrs: attrs_of(elem)? } })
+    }
+    .Some(Borders { sides: sides })
+}
+
+priv fn borders_or_empty(p: html_to_docx.support.Paragraph) -> Borders fails { html_to_docx.support.Problem } {
+    match borders_of(p)? {
+        .Some(b) => b,
+        .None => Borders { sides: [] },
+    }
+}
+
+// ---------------------------------------------------------------- comparing borders
+
+priv fn same_attr(a: Attr, b: Attr) -> bool {
+    a.name == b.name && a.value == b.value
+}
+
+priv fn same_border(a: Border, b: Border) -> bool {
+    if a.attrs.len() != b.attrs.len() { return false }
+    for e in b.attrs {
+        let found = false
+        for x in a.attrs { if same_attr(x, e) { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn has_border(borders: Borders, side: str, expected: Border) -> bool {
+    for s in borders.sides {
+        if s.side == side && same_border(s.border, expected) { return true }
+    }
+    false
+}
+
+priv fn attr_of(border: Border, name: str) -> Option<str> {
+    for a in border.attrs {
+        if a.name == name { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+priv fn border_attr(borders: Borders, side: str, name: str) -> Option<str> {
+    for s in borders.sides {
+        if s.side == side { return attr_of(s.border, name) }
+    }
+    .None
+}
+
+/// `border(val, sz, color)`, with `space: '1'`.
+priv fn border_with(val: str, sz: str, space: str, color: str) -> Border {
+    let attrs: Vec<Attr> = [
+        Attr { name: "val", value: val.clone() },
+        Attr { name: "sz", value: sz.clone() },
+        Attr { name: "space", value: space.clone() },
+        Attr { name: "color", value: color.clone() },
+    ]
+    Border { attrs: attrs }
+}
+
+priv fn border(val: str, sz: str, color: str) -> Border {
+    border_with(val, sz, "1", color)
+}
+
+// ---------------------------------------------------------------- converting
+
+/// `convert(html)`.
+priv fn convert(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?)?
+}
+
+priv fn paragraph_at(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index { fail html_to_docx.support.Problem { message: "no paragraph $index" } }
+    all[index].clone()
+}
+
+/// `parsed.paragraphs.find((p) => p.text === text)`.
+priv fn paragraph_with_text(d: html_to_docx.support.Docx, text: str) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    for i in 0..all.len() {
+        if all[i].text()? == text { return all[i].clone() }
+    }
+    fail html_to_docx.support.Problem { message: "no paragraph with text $text" }
+}
+
+// ---------------------------------------------------------------- Paragraph borders from CSS
+
+test "paragraph-borders:44 maps border-bottom on <p> to a single bottom border" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"border-bottom: 1px solid #ff0000\">Text</p>")?
+        let p = paragraph_at(d, 0)?
+        assert p_bdr_of(p)? == .Some("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"FF0000\"/></w:pBdr>")
+        html_to_docx.support.ran(SUITE, 44)
+    }
+}
+
+test "paragraph-borders:57 maps %s to <w:%s>" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str, str, str, str)> = [
+            ("border-top", "top", "2px dashed #00ff00", "dashed", "12", "00FF00"),
+            ("border-left", "left", "3px dotted #0000ff", "dotted", "18", "0000FF"),
+            ("border-right", "right", "1pt solid #123456", "single", "8", "123456"),
+            ("border-bottom", "bottom", "4px double #abcdef", "double", "24", "ABCDEF"),
+        ]
+        for row in rows {
+            let d = convert("<p style=\"${row.0}: ${row.2}\">Text</p>")?
+            let p = paragraph_at(d, 0)?
+            let borders = borders_or_empty(p)?
+            let expected = border(row.3.clone(), row.4.clone(), row.5.clone())
+            assert borders.sides.len() == 1
+            assert has_border(borders, row.1.clone(), expected)
+        }
+        html_to_docx.support.ran(SUITE, 57, rows.len())
+    }
+}
+
+test "paragraph-borders:63 border shorthand applies to all four sides in spec order" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"border: 2px solid #333333\">Text</p>")?
+        let p = paragraph_at(d, 0)?
+        let borders = borders_or_empty(p)?
+        let expected = border("single", "12", "333333")
+        assert borders.sides.len() == 4
+        assert has_border(borders, "top", expected)
+        assert has_border(borders, "left", expected)
+        assert has_border(borders, "bottom", expected)
+        assert has_border(borders, "right", expected)
+        match p_bdr_of(p)? {
+            .Some(x) => assert html_to_docx.support.is_match(x, r"<w:pBdr><w:top [^>]*/><w:left [^>]*/><w:bottom [^>]*/><w:right [^>]*/></w:pBdr>")?,
+            .None => assert false,
+        }
+        html_to_docx.support.ran(SUITE, 63)
+    }
+}
+
+test "paragraph-borders:78 a side declared after the shorthand overrides that side" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"border: 1px solid #000000; border-bottom: 3px dashed #ff0000\">Text</p>")?
+        let p = paragraph_at(d, 0)?
+        let borders = borders_or_empty(p)?
+        assert has_border(borders, "top", border("single", "6", "000000"))
+        assert has_border(borders, "bottom", border("dashed", "18", "FF0000"))
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "paragraph-borders:88 a shorthand declared after a side overrides that side" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"border-top: 3px dashed #ff0000; border: 1px solid #000000\">Text</p>")?
+        let p = paragraph_at(d, 0)?
+        let borders = borders_or_empty(p)?
+        assert has_border(borders, "top", border("single", "6", "000000"))
+        html_to_docx.support.ran(SUITE, 88)
+    }
+}
+
+test "paragraph-borders:96 border-<side>: none removes a side set by the shorthand" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"border: 1px solid #000000; border-left: none; border-right: 0\">Text</p>")?
+        let p = paragraph_at(d, 0)?
+        let borders = borders_or_empty(p)?
+        let keys: Vec<str> = []
+        for s in borders.sides { keys.push(s.side.clone()) }
+        keys.sort()
+        assert keys == ["bottom", "top"]
+        html_to_docx.support.ran(SUITE, 96)
+    }
+}
+
+test "paragraph-borders:104 emits no border for '%s'" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["none", "hidden", "0", "0px solid #000000", "1px #000000"]
+        for value in rows {
+            let d = convert("<p style=\"border-bottom: $value\">Text</p>")?
+            let p = paragraph_at(d, 0)?
+            assert p_bdr_of(p)? == .None
+        }
+        html_to_docx.support.ran(SUITE, 104, rows.len())
+    }
+}
+
+test "paragraph-borders:120 converts and clamps width in '%s' to w:sz=%s" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("0.25px solid #000000", "2"),
+            ("20px solid #000000", "96"),
+            ("thin solid #000000", "6"),
+            ("medium solid #000000", "18"),
+            ("thick solid #000000", "30"),
+            ("solid #000000", "18"),
+        ]
+        for row in rows {
+            let d = convert("<p style=\"border-top: ${row.0}\">Text</p>")?
+            let p = paragraph_at(d, 0)?
+            let borders = borders_or_empty(p)?
+            assert border_attr(borders, "top", "sz") == .Some(row.1.clone())
+        }
+        html_to_docx.support.ran(SUITE, 120, rows.len())
+    }
+}
+
+test "paragraph-borders:130 converts border color %s to %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("red", "FF0000"),
+            ("rgb(0, 128, 255)", "0080FF"),
+            ("#abc", "AABBCC"),
+        ]
+        for row in rows {
+            let d = convert("<p style=\"border-top: 1px solid ${row.0}\">Text</p>")?
+            let p = paragraph_at(d, 0)?
+            let borders = borders_or_empty(p)?
+            assert border_attr(borders, "top", "color") == .Some(row.1.clone())
+        }
+        html_to_docx.support.ran(SUITE, 130, rows.len())
+    }
+}
+
+test "paragraph-borders:136 uses w:color='auto' when the border has no color" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"border-top: 1px solid\">Text</p>")?
+        let p = paragraph_at(d, 0)?
+        let borders = borders_or_empty(p)?
+        assert border_attr(borders, "top", "color") == .Some("auto")
+        html_to_docx.support.ran(SUITE, 136)
+    }
+}
+
+test "paragraph-borders:142 maps borders on headings and keeps the heading style" {
+    provide { std.sys.Host } {
+        let d = convert("<h2 style=\"border-bottom: 2px solid #cccccc\">Title</h2>")?
+        let p = paragraph_at(d, 0)?
+        assert p.xml.contains("<w:pStyle w:val=\"Heading2\"/>")
+        let borders = borders_or_empty(p)?
+        assert borders.sides.len() == 1
+        assert has_border(borders, "bottom", border("single", "12", "CCCCCC"))
+        html_to_docx.support.ran(SUITE, 142)
+    }
+}
+
+test "paragraph-borders:150 maps borders declared on list items" {
+    provide { std.sys.Host } {
+        let d = convert("<ul><li style=\"border-left: 3px solid #00aa00\">Item</li></ul>")?
+        let p = paragraph_at(d, 0)?
+        assert p.xml.contains("<w:numPr>")
+        let borders = borders_or_empty(p)?
+        assert borders.sides.len() == 1
+        assert has_border(borders, "left", border("single", "18", "00AA00"))
+        html_to_docx.support.ran(SUITE, 150)
+    }
+}
+
+test "paragraph-borders:158 does not copy a <ul> border onto its items" {
+    provide { std.sys.Host } {
+        let d = convert("<ul style=\"border: 1px solid #000000\"><li>One</li><li><p>Two</p></li></ul>")?
+        assert d.paragraphs()?.len() == 2
+        for p in d.paragraphs()? {
+            assert p_bdr_of(p)? == .None
+        }
+        html_to_docx.support.ran(SUITE, 158)
+    }
+}
+
+test "paragraph-borders:167 ignores borders on inline elements" {
+    provide { std.sys.Host } {
+        let d = convert("<p><span style=\"border: 1px solid #000000\">Inline</span></p>")?
+        let p = paragraph_at(d, 0)?
+        assert p_bdr_of(p)? == .None
+        html_to_docx.support.ran(SUITE, 167)
+    }
+}
+
+test "paragraph-borders:173 does not turn a table cell border into paragraph borders" {
+    provide { std.sys.Host } {
+        let d = convert("<table><tr><td style=\"border: 1px solid #ff0000\"><p>Cell</p></td></tr></table>")?
+        let p = paragraph_with_text(d, "Cell")?
+        assert p_bdr_of(p)? == .None
+        html_to_docx.support.ran(SUITE, 173)
+    }
+}
+
+// ---------------------------------------------------------------- Paragraph borders backward compatibility
+
+test "paragraph-borders:186 a shaded block paragraph keeps its existing white padding borders" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"display: block; background-color: #eeeeee\">Shaded</p>")?
+        let p = paragraph_at(d, 0)?
+        let borders = borders_or_empty(p)?
+        let shaded = border_with("single", "0", "3", "FFFFFF")
+        assert borders.sides.len() == 4
+        assert has_border(borders, "top", shaded)
+        assert has_border(borders, "left", shaded)
+        assert has_border(borders, "bottom", shaded)
+        assert has_border(borders, "right", shaded)
+        assert p.xml.contains("<w:shd w:val=\"clear\" w:fill=\"eeeeee\"/>")
+        html_to_docx.support.ran(SUITE, 186)
+    }
+}
+
+test "paragraph-borders:198 a CSS border on a shaded block paragraph replaces only that side" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"display: block; background-color: #eeeeee; border-bottom: 1px solid #000000\">Shaded</p>")?
+        let p = paragraph_at(d, 0)?
+        let borders = borders_or_empty(p)?
+        let shaded = border_with("single", "0", "3", "FFFFFF")
+        assert borders.sides.len() == 4
+        assert has_border(borders, "top", shaded)
+        assert has_border(borders, "left", shaded)
+        assert has_border(borders, "bottom", border("single", "6", "000000"))
+        assert has_border(borders, "right", shaded)
+        html_to_docx.support.ran(SUITE, 198)
+    }
+}
+
+test "paragraph-borders:211 a paragraph without borders has no <w:pBdr>" {
+    provide { std.sys.Host } {
+        let d = convert("<p style=\"color: red\">Text</p>")?
+        let p = paragraph_at(d, 0)?
+        assert p_bdr_of(p)? == .None
+        html_to_docx.support.ran(SUITE, 211)
+    }
+}

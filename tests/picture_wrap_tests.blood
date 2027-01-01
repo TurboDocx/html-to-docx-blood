@@ -1,0 +1,136 @@
+/// Ported from reference/tests/picture-wrap.test.js.
+namespace html_to_docx.picture_wrap
+
+priv const SUITE: str = "picture-wrap"
+priv const PIXEL: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+priv const EMU_PER_PX: i64 = 9525
+
+/// `documentXml(html)`: converts with browserLayout and returns word/document.xml.
+priv fn document_xml(body: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+/// `anchorOf(xml)`: the first anchor, or "".
+priv fn anchor_of(xml: str) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.capture(xml, r"<wp:anchor[\s\S]*?</wp:anchor>", 0)? ?? ""
+}
+
+/// `new Set(values).size`.
+priv fn distinct_count(values: Vec<str>) -> u64 {
+    let count: u64 = 0
+    for i in 0..values.len() {
+        let seen = false
+        for j in 0..i { if values[j] == values[i] { seen = true } }
+        if !seen { count += 1 }
+    }
+    count
+}
+
+test "picture-wrap:29 writes a picture in line exactly as before" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p>Our <img src=\"$PIXEL\" width=\"40\" height=\"20\"> logo</p>")?
+        assert xml.contains("<wp:inline")
+        assert !xml.contains("<wp:anchor")
+        assert !xml.contains("alphaModFix")
+        html_to_docx.support.ran(SUITE, 29)
+    }
+}
+
+test "picture-wrap:37 wraps the text round a picture on the left, its distance on the text side and below" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"80\" height=\"40\" data-wrap=\"left\" data-wrap-gap=\"12\">Text beside it</p>")?
+        let anchor = anchor_of(xml)?
+        assert html_to_docx.support.is_match(anchor,
+            r#"<wp:positionH relativeFrom="column">\s*<wp:align>left</wp:align>\s*</wp:positionH>"#)?
+        assert html_to_docx.support.is_match(anchor,
+            r#"<wp:positionV relativeFrom="line">\s*<wp:posOffset>0</wp:posOffset>\s*</wp:positionV>"#)?
+        assert html_to_docx.support.is_match(anchor, r#"<wp:wrapSquare wrapText="bothSides""#)?
+        assert anchor.contains("distR=\"${12 * EMU_PER_PX}\"")
+        assert anchor.contains("distB=\"${12 * EMU_PER_PX}\"")
+        assert anchor.contains("distL=\"0\"")
+        assert anchor.contains("behindDoc=\"0\"")
+        html_to_docx.support.ran(SUITE, 37)
+    }
+}
+
+test "picture-wrap:57 wraps on the right, the distance on its left" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"80\" height=\"40\" data-wrap=\"right\" data-wrap-gap=\"20\">Text</p>")?
+        let anchor = anchor_of(xml)?
+        assert html_to_docx.support.is_match(anchor, r#"<wp:align>right</wp:align>"#)?
+        assert anchor.contains("distL=\"${20 * EMU_PER_PX}\"")
+        assert anchor.contains("distR=\"0\"")
+        html_to_docx.support.ran(SUITE, 57)
+    }
+}
+
+test "picture-wrap:69 puts a picture behind the text, moving with its line, at its offsets" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p>Signed <img src=\"$PIXEL\" width=\"120\" height=\"40\" data-wrap=\"behind\" data-position=\"text\" data-x=\"30\" data-y=\"-6\"></p>")?
+        let anchor = anchor_of(xml)?
+        assert anchor.contains("behindDoc=\"1\"")
+        assert anchor.contains("<wp:wrapNone/>")
+        assert html_to_docx.support.is_match(anchor,
+            "<wp:positionH relativeFrom=\"column\">\\s*<wp:posOffset>${30 * EMU_PER_PX}</wp:posOffset>")?
+        assert html_to_docx.support.is_match(anchor,
+            "<wp:positionV relativeFrom=\"line\">\\s*<wp:posOffset>${-6 * EMU_PER_PX}</wp:posOffset>")?
+        assert anchor.contains("allowOverlap=\"1\"")
+        html_to_docx.support.ran(SUITE, 69)
+    }
+}
+
+test "picture-wrap:91 fixes one in front of the text at its spot on the page" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p>Total <img src=\"$PIXEL\" width=\"60\" height=\"60\" data-wrap=\"front\" data-position=\"page\" data-x=\"500\" data-y=\"300\"></p>")?
+        let anchor = anchor_of(xml)?
+        assert anchor.contains("behindDoc=\"0\"")
+        assert html_to_docx.support.is_match(anchor,
+            r#"<wp:positionH relativeFrom="page">\s*<wp:posOffset>4762500</wp:posOffset>"#)?
+        assert html_to_docx.support.is_match(anchor,
+            r#"<wp:positionV relativeFrom="page">\s*<wp:posOffset>2857500</wp:posOffset>"#)?
+        html_to_docx.support.ran(SUITE, 91)
+    }
+}
+
+test "picture-wrap:114 sets a wrapped picture with a line its width below its line" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"80\" height=\"40\" data-wrap=\"right\" data-wrap-gap=\"12\" data-border-width=\"3\" data-border-color=\"#000000\">Text</p>")?
+        let anchor = anchor_of(xml)?
+        assert html_to_docx.support.is_match(anchor,
+            "<wp:positionV relativeFrom=\"line\">\\s*<wp:posOffset>${3 * EMU_PER_PX}</wp:posOffset>")?
+        html_to_docx.support.ran(SUITE, 114)
+    }
+}
+
+test "picture-wrap:128 moves a placed picture with a line its width in, both ways" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p>Signed <img src=\"$PIXEL\" width=\"120\" height=\"40\" data-wrap=\"behind\" data-position=\"text\" data-x=\"30\" data-y=\"-6\" data-border-width=\"2\" data-border-color=\"#000000\"></p>")?
+        let anchor = anchor_of(xml)?
+        assert html_to_docx.support.is_match(anchor,
+            "<wp:positionH relativeFrom=\"column\">\\s*<wp:posOffset>${32 * EMU_PER_PX}</wp:posOffset>")?
+        assert html_to_docx.support.is_match(anchor,
+            "<wp:positionV relativeFrom=\"line\">\\s*<wp:posOffset>${-4 * EMU_PER_PX}</wp:posOffset>")?
+        html_to_docx.support.ran(SUITE, 128)
+    }
+}
+
+test "picture-wrap:147 gives each anchored picture its own place in the stack" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"10\" height=\"10\" data-wrap=\"front\" data-position=\"text\" data-x=\"0\" data-y=\"0\"><img src=\"$PIXEL\" width=\"10\" height=\"10\" data-wrap=\"behind\" data-position=\"text\" data-x=\"0\" data-y=\"0\"></p>")?
+        let heights = html_to_docx.support.groups(xml, r#"relativeHeight="(\d+)""#, 1)?
+        assert heights.len() == 2
+        assert distinct_count(heights) == 2
+        html_to_docx.support.ran(SUITE, 147)
+    }
+}
+
+test "picture-wrap:157 fades a picture by its transparency, the picture's own in Word" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"40\" height=\"20\" data-transparency=\"85\"></p>")?
+        assert xml.contains("<wp:inline")
+        assert html_to_docx.support.is_match(xml, r#"<a:blip [^>]*>\s*<a:alphaModFix amt="15000"/>"#)?
+        html_to_docx.support.ran(SUITE, 157)
+    }
+}

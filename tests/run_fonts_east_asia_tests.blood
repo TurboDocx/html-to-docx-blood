@@ -1,0 +1,38 @@
+/// Ported from reference/tests/run-fonts-east-asia.test.js.
+namespace html_to_docx.run_fonts_east_asia
+
+priv const SUITE: str = "run-fonts-east-asia"
+priv const SPAN: str = r#"<p><span style="font-family: Consolas">x = 1 # 注释</span></p>"#
+
+priv fn document_xml(html: str, options: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(html, options)?)?
+    d.document()?
+}
+
+test "run-fonts-east-asia:26 %s sets w:eastAsia with browserLayout" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("font-family", SPAN, "Consolas"),
+            ("<pre>", "<pre><code>x = 1 # 注释</code></pre>", "Courier"),
+            (
+                "font-family on a table row",
+                r#"<table><tr style="font-family: Consolas"><td>注释</td></tr></table>"#,
+                "Consolas",
+            ),
+        ]
+        for row in rows {
+            let xml = document_xml(row.1.clone(), r#"{"browserLayout": true}"#)?
+            assert xml.contains("<w:rFonts w:ascii=\"${row.2}\" w:hAnsi=\"${row.2}\" w:eastAsia=\"${row.2}\"/>")
+        }
+        html_to_docx.support.ran(SUITE, 26, rows.len())
+    }
+}
+
+test "run-fonts-east-asia:32 keeps the document East Asian font without browserLayout" {
+    provide { std.sys.Host } {
+        let xml = document_xml(SPAN, "{}")?
+        assert xml.contains("<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/>")
+        assert !xml.contains("w:eastAsia")
+        html_to_docx.support.ran(SUITE, 32)
+    }
+}

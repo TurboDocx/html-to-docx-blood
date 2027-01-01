@@ -1,0 +1,96 @@
+/// Ported from reference/tests/table-cell-border-width.test.js.
+namespace html_to_docx.table_cell_border_width
+
+priv const SUITE: str = "table-cell-border-width"
+priv const OPTIONS: str = r#"{"browserLayout": true}"#
+
+/// `cellBorderSizes(xml)`.
+priv fn cell_border_sizes(xml: str) -> Vec<u64> fails { html_to_docx.support.Problem } {
+    let out: Vec<u64> = []
+    for block in html_to_docx.support.groups(xml, r"<w:tcBorders>([\s\S]*?)</w:tcBorders>", 1)? {
+        for size in html_to_docx.support.groups(block, r#"<w:(top|left|bottom|right)\b[^>]*w:sz="(\d+)""#, 2)? {
+            let n = std.num.parse_u64(size) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $size" } }
+            out.push(n)
+        }
+    }
+    out
+}
+
+priv fn undefined() -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.json(r#"{"$undefined": true}"#)?
+}
+
+/// `HTMLtoDOCX(html, undefined, { browserLayout: true })` and its document XML.
+priv fn convert_xml(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(html),
+        header: undefined()?,
+        options: html_to_docx.support.json(OPTIONS)?,
+        footer: .Null,
+    }
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+/// `sizesFor(border)`.
+priv fn sizes_for(border: str) -> Vec<u64> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let html = "<table style=\"border-collapse: collapse;\"><tr><td style=\"border-top: ${border}; border-bottom: ${border}; border-left: ${border}; border-right: ${border}\">A</td></tr></table>"
+    cell_border_sizes(convert_xml(html)?)?
+}
+
+/// `row(cell)`.
+priv fn row(cell: str) -> str { "<tr><td>a</td>${cell}<td>c</td></tr>" }
+
+/// The values with duplicates removed, in first-seen order.
+priv fn distinct(values: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for value in values {
+        if !out.contains(value) { out.push(value) }
+    }
+    out
+}
+
+/// `lastIndexOf(needle, position)`, searching backwards from `position` inclusive.
+priv fn last_index_of_before(text: str, needle: str, position: u64) -> i64 {
+    let found: i64 = -1
+    let from: u64 = 0
+    while from <= position {
+        let at = text.find_from(needle, from) catch { _ => return found }
+        if at > position { return found }
+        found = at.to_i64()
+        from = at + 1
+    }
+    found
+}
+
+test "table-cell-border-width:34 1px solid #666666 is 6 eighths of a point on every side" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64); 6] = [
+            ("1px solid #666666", 6),
+            ("2px dashed #666666", 12),
+            ("3px dotted #C0392B", 18),
+            ("1.5px solid #000000", 9),
+            ("1pt solid #000000", 8),
+            ("0.5pt solid #000000", 4),
+        ]
+        for row in rows {
+            let sizes = sizes_for(row.0)?
+            assert sizes.len() == 4
+            assert distinct(sizes.clone()) == [row.1]
+        }
+        html_to_docx.support.ran(SUITE, 34, rows.len())
+    }
+}
+
+test "table-cell-border-width:42 sizes the borders the cell already has, and keeps all four" {
+    provide { std.sys.Host } {
+        let html = "<table>${row("<td>b</td>")}${row("<td style=\"border: 1px solid #000000; border-width: 2px\">B</td>")}${row("<td>d</td>")}</table>"
+        let xml = convert_xml(html)?
+        let end = xml.find(">B<") catch { _ => fail html_to_docx.support.Problem { message: "no B cell" } }
+        let start = last_index_of_before(xml, "<w:tc>", end)
+        if start < 0 { fail html_to_docx.support.Problem { message: "no cell start" } }
+        let cell = xml[start.to_u64()..end].clone()
+        assert cell_border_sizes(cell)? == [12, 12, 12, 12]
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}

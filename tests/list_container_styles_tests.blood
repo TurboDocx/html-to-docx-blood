@@ -1,0 +1,45 @@
+/// Ported from reference/tests/list-container-styles.test.js.
+namespace html_to_docx.list_container_styles
+
+priv const SUITE: str = "list-container-styles"
+
+/// `styled(html, tag)`: `briefs(render({ html, options: { browserLayout: true } }).body, tag)`.
+priv fn styled(body_html: str, tag: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body_html, r#"{"browserLayout": true}"#)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.body()?.briefs(tag)
+}
+
+test "list-container-styles:24 the margins of a list are kept %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("with a colour", "<ul style=\"color: red; margin-left: 60px\"><li>a</li></ul>"),
+            (
+                "in a container that aligns its text",
+                "<div style=\"text-align: center\"><ul style=\"margin-left: 60px\"><li>a</li></ul></div>",
+            ),
+            (
+                "in a container with a line height",
+                "<div style=\"line-height: 2\"><ol style=\"margin-left: 60px\"><li>a</li></ol></div>",
+            ),
+        ]
+        for row in rows {
+            assert styled(row.1.clone(), "w:ind")? == ["ind[left=900]"]
+        }
+        html_to_docx.support.ran(SUITE, 24, rows.len())
+    }
+}
+
+test "list-container-styles:28 the margins of a list are not passed on to a list inside" {
+    provide { std.sys.Host } {
+        assert styled("<ul style=\"color: red; margin-left: 60px\"><li>a<ul><li>b</li></ul></li></ul>", "w:ind")? == ["ind[left=900]"]
+        html_to_docx.support.ran(SUITE, 28)
+    }
+}
+
+test "list-container-styles:39 the background of a list is kept when it inherits a style" {
+    provide { std.sys.Host } {
+        assert styled("<div style=\"line-height: 2\"><ul style=\"background-color: #ffff00\"><li>a</li></ul></div>", "w:shd")?.len() == 1
+        html_to_docx.support.ran(SUITE, 39)
+    }
+}

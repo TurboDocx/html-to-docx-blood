@@ -1,0 +1,85 @@
+/// Ported from reference/tests/table-header-rows.test.js.
+namespace html_to_docx.table_header_rows
+
+priv const SUITE: str = "table-header-rows"
+
+/// `documentXml(html)`: converts with browserLayout and returns word/document.xml.
+priv fn document_xml(body: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+/// `word/document.xml` of `HTMLtoDOCX(html)` with no options.
+priv fn document_xml_plain(body: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html(body))?
+    d.document()?
+}
+
+/// `rowsOf(xml)`: every `<w:tr>...</w:tr>`.
+priv fn rows_of(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(xml, r"<w:tr>[\s\S]*?</w:tr>")?
+}
+
+/// `[...xml.matchAll(/<w:(tblPr|tblGrid|tr)[\s>]/g)].map((m) => m[1])`.
+priv fn table_children(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r"<w:(tblPr|tblGrid|tr)[\s>]", 1)?
+}
+
+test "table-header-rows:21 marks every row of the <thead> as a header row Word repeats" {
+    provide { std.sys.Host } {
+        let html_input = "<table><thead><tr><th>Head 1</th></tr><tr><th>Head 2</th></tr></thead><tbody><tr><td>Body</td></tr></tbody></table>"
+        let xml = document_xml(html_input)?
+        let rows = rows_of(xml)?
+        if rows.len() < 3 { fail html_to_docx.support.Problem { message: "expected three rows" } }
+        let head1 = rows[0].clone()
+        let head2 = rows[1].clone()
+        let body = rows[2].clone()
+        assert html_to_docx.support.is_match(head1, r"<w:trPr>\s*<w:tblHeader/>")?
+        assert html_to_docx.support.is_match(head2, r"<w:trPr>\s*<w:tblHeader/>")?
+        assert !body.contains("tblHeader")
+        html_to_docx.support.ran(SUITE, 21)
+    }
+}
+
+test "table-header-rows:36 writes one <w:tblGrid>, before the rows, for a table with a <thead> and a <tbody>" {
+    provide { std.sys.Host } {
+        let html_input = "<table><thead><tr><th>Head</th><th>Head</th></tr></thead><tbody><tr><td>Body</td><td>Body</td></tr></tbody></table>"
+        let xml = document_xml(html_input)?
+        let children = table_children(xml)?
+        assert children == ["tblPr", "tblGrid", "tr", "tr"]
+        html_to_docx.support.ran(SUITE, 36)
+    }
+}
+
+test "table-header-rows:48 writes one <w:tblGrid> for a <thead> table without browserLayout too" {
+    provide { std.sys.Host } {
+        let html_input = "<table><thead><tr><th>Head</th><th>Head</th></tr></thead><tbody><tr><td>Body</td><td>Body</td></tr></tbody></table>"
+        let xml = document_xml_plain(html_input)?
+        let children = table_children(xml)?
+        assert children == ["tblPr", "tblGrid", "tr", "tr"]
+        html_to_docx.support.ran(SUITE, 48)
+    }
+}
+
+test "table-header-rows:60 writes one <w:tblGrid> when a bare <tr> comes before a <tbody>" {
+    provide { std.sys.Host } {
+        let sections = ["tbody", "thead"]
+        for section in sections {
+            let html_input = "<table><tr><td>1</td><td>2</td></tr><$section><tr><td>3</td><td>4</td></tr></$section></table>"
+            let xml = document_xml_plain(html_input)?
+            let children = table_children(xml)?
+            assert children == ["tblPr", "tblGrid", "tr", "tr"]
+        }
+        html_to_docx.support.ran(SUITE, 60, sections.len())
+    }
+}
+
+test "table-header-rows:74 marks no row of a table that has no <thead>" {
+    provide { std.sys.Host } {
+        let html_input = "<table><tr><th>Head</th></tr><tr><td>Body</td></tr></table>"
+        let xml = document_xml(html_input)?
+        assert !xml.contains("tblHeader")
+        html_to_docx.support.ran(SUITE, 74)
+    }
+}

@@ -1,0 +1,89 @@
+/// Ported from reference/tests/paragraph-mark.test.js.
+namespace html_to_docx.paragraph_mark
+
+priv const SUITE: str = "paragraph-mark"
+priv const OPTIONS: str = r#"{"browserLayout": true}"#
+
+/// `convert(html)`.
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, OPTIONS)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index {
+        fail html_to_docx.support.Problem { message: "no paragraph $index" }
+    }
+    all[index].clone()
+}
+
+/// `markOf(paragraph)`.
+priv fn mark_of(paragraph: html_to_docx.support.Paragraph) -> Option<str> fails { html_to_docx.support.Problem } {
+    let p_pr = html_to_docx.support.capture(paragraph.xml, r"<w:pPr>([\s\S]*?)</w:pPr>", 1)?
+    match p_pr {
+        .Some(inner) => html_to_docx.support.capture(inner, r"<w:rPr>([\s\S]*?)</w:rPr>", 1)?,
+        .None => .None,
+    }
+}
+
+/// The mark's text, failing where JavaScript would dereference null.
+priv fn mark_text(paragraph: html_to_docx.support.Paragraph) -> str fails { html_to_docx.support.Problem } {
+    match mark_of(paragraph)? {
+        .Some(mark) => mark,
+        .None => fail html_to_docx.support.Problem { message: "no paragraph mark" },
+    }
+}
+
+/// `text.indexOf(needle)`, as -1 when absent.
+priv fn index_in(text: str, needle: str) -> i64 {
+    text.find(needle).to_i64() catch { _ => return -1 }
+}
+
+test "paragraph-mark:23 takes the paragraph's own size and font" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"font-family: Georgia; font-size: 30px; line-height: 1.15\"><span>Big</span></p>")?
+        let mark = mark_text(paragraph(d, 0)?)?
+        assert mark.contains("<w:sz w:val=\"45\"/>")
+        assert html_to_docx.support.is_match(mark, r#"<w:rFonts [^>]*w:ascii="Georgia""#)?
+        html_to_docx.support.ran(SUITE, 23)
+    }
+}
+
+test "paragraph-mark:32 takes a heading's own size over its style's" {
+    provide { std.sys.Host } {
+        let d = convert_html("<h1 style=\"font-size: 30px\"><span>Title</span></h1>")?
+        let mark = mark_text(paragraph(d, 0)?)?
+        assert mark.contains("<w:sz w:val=\"45\"/>")
+        html_to_docx.support.ran(SUITE, 32)
+    }
+}
+
+test "paragraph-mark:37 is left to the style when the paragraph names no type of its own" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"line-height: 1.15\"><span style=\"font-size: 30px\">Big</span></p>")?
+        assert mark_of(paragraph(d, 0)?)? == .None
+        html_to_docx.support.ran(SUITE, 37)
+    }
+}
+
+test "paragraph-mark:46 lists its formatting in the order the schema gives it" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"font-size: 20px; color: #ff0000; text-decoration: line-through\">Struck</p>")?
+        let mark = mark_text(paragraph(d, 0)?)?
+        assert mark.contains("<w:strike")
+        assert index_in(mark, "<w:strike") < index_in(mark, "<w:color")
+        assert index_in(mark, "<w:color") < index_in(mark, "<w:sz")
+        html_to_docx.support.ran(SUITE, 46)
+    }
+}
+
+test "paragraph-mark:56 sits after the spacing and the alignment, as the schema orders them" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"font-size: 20px; line-height: 1.15; text-align: center\">x</p>")?
+        let p_pr = html_to_docx.support.capture(paragraph(d, 0)?.xml, r"<w:pPr>([\s\S]*?)</w:pPr>", 1)? ?? ""
+        assert index_in(p_pr, "<w:spacing") < index_in(p_pr, "<w:jc")
+        assert index_in(p_pr, "<w:jc") < index_in(p_pr, "<w:rPr>")
+        html_to_docx.support.ran(SUITE, 56)
+    }
+}

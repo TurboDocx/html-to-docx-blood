@@ -1,0 +1,283 @@
+/// Ported from reference/tests/page-break.test.js.
+namespace html_to_docx.page_break
+
+priv const SUITE: str = "page-break"
+
+/// `HTMLtoDOCX(htmlString, {})`: the second argument is an empty header object, not options.
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: html_to_docx.support.json("{}")?,
+        options: .Null,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `parsed.paragraphs[index]`.
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index { fail html_to_docx.support.Problem { message: "no paragraph $index" } }
+    all[index].clone()
+}
+
+/// `assertParagraphCount(parsed, expectedCount)`.
+priv fn assert_paragraph_count(d: html_to_docx.support.Docx, expected: u64) fails { html_to_docx.support.Problem } {
+    assert d.paragraphs()?.len() == expected
+}
+
+/// `assertParagraphText(parsed, paragraphIndex, expectedText)`.
+priv fn assert_paragraph_text(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    assert paragraph(d, index)?.text()? == expected
+}
+
+/// `assertParagraphHasPageBreakBefore(parsed, paragraphIndex)`.
+priv fn assert_has_page_break_before(d: html_to_docx.support.Docx, index: u64) fails { html_to_docx.support.Problem } {
+    assert html_to_docx.support.is_match(paragraph(d, index)?.xml.clone(), html_to_docx.support.PAGE_BREAK_BEFORE)?
+}
+
+/// `assertParagraphNoPageBreakBefore(parsed, paragraphIndex)`.
+priv fn assert_no_page_break_before(d: html_to_docx.support.Docx, index: u64) fails { html_to_docx.support.Problem } {
+    assert !html_to_docx.support.is_match(paragraph(d, index)?.xml.clone(), html_to_docx.support.PAGE_BREAK_BEFORE)?
+}
+
+/// `assertParagraphHasPageBreakRun(parsed, paragraphIndex)`.
+priv fn assert_has_page_break_run(d: html_to_docx.support.Docx, index: u64) fails { html_to_docx.support.Problem } {
+    assert html_to_docx.support.is_match(paragraph(d, index)?.xml.clone(), html_to_docx.support.PAGE_BREAK_RUN)?
+}
+
+test "page-break:22 should add pageBreakBefore on a <p> element" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>First paragraph</p><p style=\"page-break-before: always;\">Second paragraph</p>")?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "First paragraph")?
+        assert_no_page_break_before(parsed, 0)?
+        assert_paragraph_text(parsed, 1, "Second paragraph")?
+        assert_has_page_break_before(parsed, 1)?
+        html_to_docx.support.ran(SUITE, 22)
+    }
+}
+
+test "page-break:36 should add pageBreakBefore on heading elements" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Intro</p><h1 style=\"page-break-before: always;\">Chapter 2</h1>")?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 1, "Chapter 2")?
+        assert_has_page_break_before(parsed, 1)?
+        html_to_docx.support.ran(SUITE, 36)
+    }
+}
+
+test "page-break:48 should add pageBreakBefore on a <blockquote> element" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<blockquote style=\"page-break-before: always;\">Quote text</blockquote>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Quote text")?
+        assert_has_page_break_before(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 48)
+    }
+}
+
+test "page-break:60 should add pageBreakBefore on a <pre> element" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<pre style=\"page-break-before: always;\">Code text</pre>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Code text")?
+        assert_has_page_break_before(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 60)
+    }
+}
+
+test "page-break:72 should add pageBreakBefore on a <div> element" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before</p><div style=\"page-break-before: always;\"><p>After break</p></div>")?
+        assert_paragraph_count(parsed, 3)?
+        assert_paragraph_text(parsed, 0, "Before")?
+        assert_has_page_break_before(parsed, 1)?
+        assert parsed.document()?.contains("After break")
+        html_to_docx.support.ran(SUITE, 72)
+    }
+}
+
+test "page-break:88 should place pageBreakBefore inside w:pPr" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-before: always;\">Content</p>")?
+        let para_xml = paragraph(parsed, 0)?.xml.clone()
+        let inner = match html_to_docx.support.capture(para_xml, r"<w:pPr>([\s\S]*?)</w:pPr>")? {
+            .Some(v) => v,
+            .None => fail html_to_docx.support.Problem { message: "no pPr" },
+        }
+        assert html_to_docx.support.is_match(inner, html_to_docx.support.PAGE_BREAK_BEFORE)?
+        html_to_docx.support.ran(SUITE, 88)
+    }
+}
+
+test "page-break:104 should add page break run after a <p> element" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-after: always;\">First paragraph</p><p>Second paragraph</p>")?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "First paragraph")?
+        assert_has_page_break_run(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 104)
+    }
+}
+
+test "page-break:117 should add page break run after a heading" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<h2 style=\"page-break-after: always;\">Section End</h2><p>Next section</p>")?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "Section End")?
+        assert_has_page_break_run(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 117)
+    }
+}
+
+test "page-break:129 should produce w:br with type page inside w:r" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-after: always;\">Content</p>")?
+        let para_xml = paragraph(parsed, 0)?.xml.clone()
+        assert html_to_docx.support.is_match(para_xml.clone(), html_to_docx.support.PAGE_BREAK_RUN)?
+        assert html_to_docx.support.is_match(para_xml, html_to_docx.support.PAGE_BREAK_RUN_IN_R)?
+        html_to_docx.support.ran(SUITE, 129)
+    }
+}
+
+test "page-break:144 should preserve children of div with page-break-after" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<div style=\"page-break-after: always;\"><p>Child content</p></div><p>After</p>")?
+        let xml = parsed.document()?
+        assert xml.contains("Child content")
+        assert xml.contains("After")
+        assert html_to_docx.support.is_match(xml, html_to_docx.support.PAGE_BREAK_RUN)?
+        html_to_docx.support.ran(SUITE, 144)
+    }
+}
+
+test "page-break:158 should preserve children of div with page-break-before" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before</p><div style=\"page-break-before: always;\"><p>Child content</p></div>")?
+        let xml = parsed.document()?
+        assert xml.contains("Before")
+        assert xml.contains("Child content")
+        assert html_to_docx.support.is_match(xml, html_to_docx.support.PAGE_BREAK_BEFORE)?
+        html_to_docx.support.ran(SUITE, 158)
+    }
+}
+
+test "page-break:172 should support legacy <div class=page-break> pattern" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before</p><div class=\"page-break\"></div><p>After</p>")?
+        assert_paragraph_text(parsed, 0, "Before")?
+        assert_has_page_break_run(parsed, 1)?
+        assert_paragraph_text(parsed, 2, "After")?
+        html_to_docx.support.ran(SUITE, 172)
+    }
+}
+
+test "page-break:185 should prioritize class=page-break over style when both are present" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before</p><div class=\"page-break\" style=\"page-break-after: always;\"></div><p>After</p>")?
+        assert_paragraph_text(parsed, 0, "Before")?
+        assert_has_page_break_run(parsed, 1)?
+        assert_paragraph_text(parsed, 2, "After")?
+        html_to_docx.support.ran(SUITE, 185)
+    }
+}
+
+test "page-break:199 should handle page-break-after style on div without class=page-break" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before</p><div style=\"page-break-after: always;\"><p>Div content</p></div><p>After</p>")?
+        let xml = parsed.document()?
+        assert xml.contains("Div content")
+        assert xml.contains("After")
+        assert html_to_docx.support.is_match(xml, html_to_docx.support.PAGE_BREAK_RUN)?
+        html_to_docx.support.ran(SUITE, 199)
+    }
+}
+
+test "page-break:214 should NOT trigger break for page-break-before: auto" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-before: auto;\">No break</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "No break")?
+        assert_no_page_break_before(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 214)
+    }
+}
+
+test "page-break:226 should NOT trigger break for page-break-before: avoid" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-before: avoid;\">No break</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_no_page_break_before(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 226)
+    }
+}
+
+test "page-break:237 should trigger break for page-break-after: auto (backward compat)" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-after: auto;\">Break</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_has_page_break_run(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 237)
+    }
+}
+
+test "page-break:248 should trigger break for page-break-after: avoid (backward compat)" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-after: avoid;\">Break</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_has_page_break_run(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 248)
+    }
+}
+
+test "page-break:259 should trigger break for any truthy page-break-after value (backward compat)" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-after: left;\">Break</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_has_page_break_run(parsed, 0)?
+        html_to_docx.support.ran(SUITE, 259)
+    }
+}
+
+test "page-break:272 should handle both page-break-before and page-break-after on same element" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before</p><p style=\"page-break-before: always; page-break-after: always;\">Middle</p><p>After</p>")?
+        assert_paragraph_text(parsed, 0, "Before")?
+        let middle = paragraph(parsed, 1)?
+        assert html_to_docx.support.is_match(middle.xml.clone(), html_to_docx.support.PAGE_BREAK_BEFORE)?
+        assert html_to_docx.support.is_match(middle.xml.clone(), html_to_docx.support.PAGE_BREAK_RUN)?
+        assert middle.text()? == "Middle"
+        html_to_docx.support.ran(SUITE, 272)
+    }
+}
+
+test "page-break:287 should handle both breaks on a <div>" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before</p><div style=\"page-break-before: always; page-break-after: always;\"><p>Content</p></div><p>After</p>")?
+        let xml = parsed.document()?
+        assert xml.contains("Before")
+        assert xml.contains("Content")
+        assert xml.contains("After")
+        assert html_to_docx.support.is_match(xml.clone(), html_to_docx.support.PAGE_BREAK_BEFORE)?
+        assert html_to_docx.support.is_match(xml, html_to_docx.support.PAGE_BREAK_RUN)?
+        html_to_docx.support.ran(SUITE, 287)
+    }
+}
+
+test "page-break:303 should generate correct XML for page-break-before" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-before: always;\">Content</p>")?
+        assert parsed.document()?.contains("w:pageBreakBefore")
+        html_to_docx.support.ran(SUITE, 303)
+    }
+}
+
+test "page-break:314 should generate correct XML for page-break-after" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"page-break-after: always;\">Content</p>")?
+        assert html_to_docx.support.is_match(parsed.document()?, r#"<w:r>\s*<w:br[^>]*w:type="page"[^>]*/>\s*</w:r>"#)?
+        html_to_docx.support.ran(SUITE, 314)
+    }
+}

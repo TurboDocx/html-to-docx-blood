@@ -1,0 +1,666 @@
+/// Ported from reference/tests/svg-handling.test.js.
+namespace html_to_docx.svg_handling
+
+priv const SUITE: str = "svg-handling"
+
+// ---------------------------------------------------------------- values
+
+priv fn quoted(s: str) -> str { std.json.encode(s.clone()) }
+
+priv fn undefined_value() -> std.json.Value {
+    .Object {
+        keys: std.buf.one("$$undefined"),
+        values: std.buf.one(.Bool { value: true }),
+    }
+}
+
+priv fn bytes_value(data: Vec<u8>) -> std.json.Value {
+    .Object {
+        keys: std.buf.one("$$bytes"),
+        values: std.buf.one(.Str { value: std.enc.base64_str(data, .Standard) }),
+    }
+}
+
+priv fn as_list(items: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for item in items { std.buf.push(mut b, item.clone()) }
+    .List { items: b }
+}
+
+// ---------------------------------------------------------------- fixtures
+
+priv fn svg_fixture() -> str needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    std.sys.Fs.read_text("tests/fixtures/test-circle.svg") catch {
+        _ => fail html_to_docx.support.Problem { message: "no test-circle.svg" },
+    }
+}
+
+priv fn svg_base64() -> str needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.fixture_base64("test-circle.svg")?
+}
+
+priv fn svg_data_url() -> str needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    let b = svg_base64()?
+    "data:image/svg+xml;base64,$b"
+}
+
+priv fn png_base64() -> str needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.fixture_base64("test-1x1.png")?
+}
+
+// ---------------------------------------------------------------- calls
+
+priv fn call_image(name: str, args: str) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.call(SUITE, name, args)?
+}
+
+priv fn is_svg(value: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args = "[${std.json.encode(value)}]"
+    call_image("utils/image.isSVG", args)?.out
+}
+
+priv fn dimensions(svg: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args = "[${quoted(svg)}]"
+    call_image("utils/image.parseSVGDimensions", args)?.out
+}
+
+priv fn dimension(out: std.json.Value, name: str) -> u64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.field(out, name)?.as_u64() {
+        .Some(n) => n,
+        .None => fail html_to_docx.support.Problem { message: "$name is not a number" },
+    }
+}
+
+priv fn convert_png(args: str) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    call_image("utils/image.convertSVGtoPNG", args)?
+}
+
+priv fn convert_png_value(value: std.json.Value) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args = as_list([value.clone()])
+    html_to_docx.support.call_value(SUITE, "utils/image.convertSVGtoPNG", args)?
+}
+
+priv fn is_buffer(out: std.json.Value) -> bool {
+    out.get_view("$$bytes").is_some()
+}
+
+priv fn buffer_bytes(out: std.json.Value) -> Vec<u8> fails { html_to_docx.support.Problem } {
+    let b64 = html_to_docx.support.str_field(out, "$$bytes")?
+    std.enc.base64_decode_vec(std.bytes.of_str(b64), .Standard) catch {
+        _ => fail html_to_docx.support.Problem { message: "not base64" },
+    }
+}
+
+// ---------------------------------------------------------------- converting
+
+priv fn convert_default(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html(body))?
+}
+
+priv fn convert_options(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+priv fn paragraph_count(d: html_to_docx.support.Docx) -> u64 fails { html_to_docx.support.Problem } {
+    d.paragraphs()?.len()
+}
+
+priv fn complex_svg() -> str {
+    let out = "\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"500\">\n          "
+    let i: u64 = 0
+    while i < 100 {
+        let cx = (i % 10) * 50
+        let cy = (i / 10) * 50
+        let mixed = (i * 123456) % 16777215
+        let b = std.bytes.Bytes.new()
+        std.bytes.Bytes.push_hex(mut b, mixed, 6, .Lower)
+        let fill = b.to_str() catch { _ => "" }
+        out.push("<circle cx=\"$cx\" cy=\"$cy\" r=\"20\" fill=\"#$fill\" />")
+        if i < 99 { out.push("\n") }
+        i += 1
+    }
+    out.push("\n        </svg>\n      ")
+    out
+}
+
+// ---------------------------------------------------------------- isSVG utility
+
+test "svg-handling:65 should detect SVG from image/svg+xml MIME type" {
+    provide { std.sys.Host } {
+        assert is_svg(html_to_docx.support.text_value("image/svg+xml"))?.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "svg-handling:69 should detect SVG from image/svg MIME type" {
+    provide { std.sys.Host } {
+        assert is_svg(html_to_docx.support.text_value("image/svg"))?.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 69)
+    }
+}
+
+test "svg-handling:73 should detect SVG from .svg extension" {
+    provide { std.sys.Host } {
+        assert is_svg(html_to_docx.support.text_value(".svg"))?.as_bool() == .Some(true)
+        assert is_svg(html_to_docx.support.text_value("svg"))?.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 73)
+    }
+}
+
+test "svg-handling:78 should detect SVG from file path" {
+    provide { std.sys.Host } {
+        assert is_svg(html_to_docx.support.text_value("image.svg"))?.as_bool() == .Some(true)
+        assert is_svg(html_to_docx.support.text_value("/path/to/image.svg"))?.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "svg-handling:83 should not detect non-SVG formats" {
+    provide { std.sys.Host } {
+        assert is_svg(html_to_docx.support.text_value("image/png"))?.as_bool() == .Some(false)
+        assert is_svg(html_to_docx.support.text_value("image/jpeg"))?.as_bool() == .Some(false)
+        assert is_svg(html_to_docx.support.text_value(".png"))?.as_bool() == .Some(false)
+        assert is_svg(html_to_docx.support.text_value("png"))?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 83)
+    }
+}
+
+test "svg-handling:90 should handle null/undefined gracefully" {
+    provide { std.sys.Host } {
+        assert is_svg(.Null)?.as_bool() == .Some(false)
+        assert is_svg(undefined_value())?.as_bool() == .Some(false)
+        assert is_svg(html_to_docx.support.text_value(""))?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 90)
+    }
+}
+
+test "svg-handling:96 should be case insensitive" {
+    provide { std.sys.Host } {
+        assert is_svg(html_to_docx.support.text_value("IMAGE/SVG+XML"))?.as_bool() == .Some(true)
+        assert is_svg(html_to_docx.support.text_value("Image/Svg"))?.as_bool() == .Some(true)
+        assert is_svg(html_to_docx.support.text_value(".SVG"))?.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 96)
+    }
+}
+
+// ---------------------------------------------------------------- parseSVGDimensions utility
+
+test "svg-handling:104 should parse integer width and height" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"100\" height=\"200\"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 104)
+    }
+}
+
+test "svg-handling:112 should parse decimal width and height" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"100.5\" height=\"200.75\"></svg>")?
+        assert dimension(out, "width")? == 101
+        assert dimension(out, "height")? == 201
+        html_to_docx.support.ran(SUITE, 112)
+    }
+}
+
+test "svg-handling:120 should parse dimensions with px unit" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"100px\" height=\"200px\"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 120)
+    }
+}
+
+test "svg-handling:128 should parse dimensions with cm unit" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"10cm\" height=\"5cm\"></svg>")?
+        assert dimension(out, "width")? == 378
+        assert dimension(out, "height")? == 189
+        html_to_docx.support.ran(SUITE, 128)
+    }
+}
+
+test "svg-handling:137 should parse dimensions with mm unit" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"100mm\" height=\"50mm\"></svg>")?
+        assert dimension(out, "width")? == 378
+        assert dimension(out, "height")? == 189
+        html_to_docx.support.ran(SUITE, 137)
+    }
+}
+
+test "svg-handling:146 should parse dimensions with inch unit" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"2in\" height=\"1in\"></svg>")?
+        assert dimension(out, "width")? == 192
+        assert dimension(out, "height")? == 96
+        html_to_docx.support.ran(SUITE, 146)
+    }
+}
+
+test "svg-handling:155 should parse dimensions with pt unit" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"72pt\" height=\"36pt\"></svg>")?
+        assert dimension(out, "width")? == 96
+        assert dimension(out, "height")? == 48
+        html_to_docx.support.ran(SUITE, 155)
+    }
+}
+
+test "svg-handling:164 should use viewBox when width/height not present" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg viewBox=\"0 0 100 200\"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 164)
+    }
+}
+
+test "svg-handling:172 should calculate missing width from height and viewBox" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg height=\"200\" viewBox=\"0 0 100 200\"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 172)
+    }
+}
+
+test "svg-handling:180 should calculate missing height from width and viewBox" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=\"100\" viewBox=\"0 0 100 200\"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 180)
+    }
+}
+
+test "svg-handling:188 should handle viewBox with negative minX/minY" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg viewBox=\"-10 -20 100 200\"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 188)
+    }
+}
+
+test "svg-handling:196 should handle SVG without dimensions" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg><circle r=\"50\"/></svg>")?
+        assert dimension(out, "width")? == 300
+        assert dimension(out, "height")? == 150
+        html_to_docx.support.ran(SUITE, 196)
+    }
+}
+
+test "svg-handling:205 should handle attributes without quotes" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg width=100 height=200></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 205)
+    }
+}
+
+test "svg-handling:213 should be case insensitive for attributes" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg WIDTH=\"100\" HEIGHT=\"200\" VIEWBOX=\"0 0 50 100\"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 213)
+    }
+}
+
+test "svg-handling:221 should handle whitespace in viewBox" {
+    provide { std.sys.Host } {
+        let out = dimensions("<svg viewBox=\"  0   0   100   200  \"></svg>")?
+        assert dimension(out, "width")? == 100
+        assert dimension(out, "height")? == 200
+        html_to_docx.support.ran(SUITE, 221)
+    }
+}
+
+// ---------------------------------------------------------------- convertSVGtoPNG utility
+
+test "svg-handling:231 should convert SVG string to PNG buffer" {
+    provide { std.sys.Host } {
+        let svg = svg_fixture()?
+        let called = convert_png("[${quoted(svg)}]")?
+        assert is_buffer(called.out)
+        let png = buffer_bytes(called.out)?
+        assert png.len() > 0
+        assert png[0] == 0x89u8
+        assert png[1] == 0x50u8
+        assert png[2] == 0x4eu8
+        assert png[3] == 0x47u8
+        html_to_docx.support.ran(SUITE, 231)
+    }
+}
+
+test "svg-handling:244 should convert SVG base64 to PNG buffer" {
+    provide { std.sys.Host } {
+        let b64 = svg_base64()?
+        let called = convert_png("[${quoted(b64)}]")?
+        assert is_buffer(called.out)
+        let png = buffer_bytes(called.out)?
+        assert png.len() > 0
+        assert png[0] == 0x89u8
+        assert png[1] == 0x50u8
+        html_to_docx.support.ran(SUITE, 244)
+    }
+}
+
+test "svg-handling:255 should convert SVG buffer to PNG buffer" {
+    provide { std.sys.Host } {
+        let svg = svg_fixture()?
+        let called = convert_png_value(bytes_value(std.bytes.of_str(svg)))?
+        assert is_buffer(called.out)
+        let png = buffer_bytes(called.out)?
+        assert png.len() > 0
+        html_to_docx.support.ran(SUITE, 255)
+    }
+}
+
+test "svg-handling:263 should respect width option" {
+    provide { std.sys.Host } {
+        let svg = svg_fixture()?
+        let called = convert_png("[${quoted(svg)},{\"width\":200}]")?
+        assert is_buffer(called.out)
+        let png = buffer_bytes(called.out)?
+        assert png.len() > 0
+        html_to_docx.support.ran(SUITE, 263)
+    }
+}
+
+test "svg-handling:270 should respect height option" {
+    provide { std.sys.Host } {
+        let svg = svg_fixture()?
+        let called = convert_png("[${quoted(svg)},{\"height\":200}]")?
+        assert is_buffer(called.out)
+        let png = buffer_bytes(called.out)?
+        assert png.len() > 0
+        html_to_docx.support.ran(SUITE, 270)
+    }
+}
+
+test "svg-handling:277 should respect both width and height options" {
+    provide { std.sys.Host } {
+        let svg = svg_fixture()?
+        let called = convert_png("[${quoted(svg)},{\"width\":150,\"height\":150}]")?
+        assert is_buffer(called.out)
+        let png = buffer_bytes(called.out)?
+        assert png.len() > 0
+        html_to_docx.support.ran(SUITE, 277)
+    }
+}
+
+test "svg-handling:284 should respect density option" {
+    provide { std.sys.Host } {
+        let svg = svg_fixture()?
+        let called = convert_png("[${quoted(svg)},{\"density\":144}]")?
+        assert is_buffer(called.out)
+        let png = buffer_bytes(called.out)?
+        assert png.len() > 0
+        html_to_docx.support.ran(SUITE, 284)
+    }
+}
+
+test "svg-handling:291 should throw error for invalid SVG input" {
+    provide { std.sys.Host } {
+        let called = convert_png("[\"not valid svg\"]")?
+        assert called.throws.is_some()
+        html_to_docx.support.ran(SUITE, 291)
+    }
+}
+
+test "svg-handling:295 should throw error for unsupported input type" {
+    provide { std.sys.Host } {
+        let called = convert_png("[123]")?
+        match called.throws {
+            .Some(message) => assert message.contains("Invalid SVG input type"),
+            .None => assert false,
+        }
+        html_to_docx.support.ran(SUITE, 295)
+    }
+}
+
+// ---------------------------------------------------------------- SVG to PNG conversion (default behavior)
+
+test "svg-handling:301 should convert SVG data URL to PNG by default" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" />", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        assert html_to_docx.support.is_match(d.document()?, r"image-.*\.png")?
+        html_to_docx.support.ran(SUITE, 301)
+    }
+}
+
+test "svg-handling:320 should convert inline SVG to PNG by default" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_default("<p>Text with <img src=\"$url\" /> inline SVG</p>")?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 320)
+    }
+}
+
+test "svg-handling:330 should handle multiple SVGs and convert all to PNG" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let body = "\n        <img src=\"$url\" />\n        <img src=\"$url\" />\n        <img src=\"$url\" />\n      "
+        let d = convert_options(body, r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 3
+        html_to_docx.support.ran(SUITE, 330)
+    }
+}
+
+test "svg-handling:348 should handle mixed SVG and raster images" {
+    provide { std.sys.Host } {
+        let svg = svg_data_url()?
+        let png = png_base64()?
+        let body = "\n        <p>SVG Image:</p>\n        <img src=\"$svg\" />\n        <p>PNG Image:</p>\n        <img src=\"data:image/png;base64,$png\" />\n      "
+        let d = convert_options(body, r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 4
+        html_to_docx.support.ran(SUITE, 348)
+    }
+}
+
+test "svg-handling:369 should handle SVG with dimensions" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" width=\"200\" height=\"200\" />", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r#"cx=["'][0-9]+["']"#)?
+        assert html_to_docx.support.is_match(xml, r#"cy=["'][0-9]+["']"#)?
+        html_to_docx.support.ran(SUITE, 369)
+    }
+}
+
+test "svg-handling:387 should handle SVG with alt text" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" alt=\"Test SVG Description\" />", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 387)
+    }
+}
+
+// ---------------------------------------------------------------- Native SVG support (Office 2019+)
+
+test "svg-handling:403 should embed SVG natively when svgHandling is 'native'" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" />", r#"{"imageProcessing":{"svgHandling":"native"}}"#)?
+        assert paragraph_count(d)? >= 1
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r"image-.*\.svg")?
+        assert html_to_docx.support.is_match(xml, r"svgBlip")?
+        assert html_to_docx.support.is_match(xml, r"96DAC541-7B7A-43C3-8B79-37D633B846F1")?
+        html_to_docx.support.ran(SUITE, 403)
+    }
+}
+
+test "svg-handling:426 should register SVG content type in [Content_Types].xml" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" />", r#"{"imageProcessing":{"svgHandling":"native"}}"#)?
+        assert d.has("[Content_Types].xml")
+        let content_types = d.text("[Content_Types].xml")?
+        assert content_types.contains("<Default Extension=\"svg\"")
+        assert content_types.contains("ContentType=\"image/svg+xml\"")
+        html_to_docx.support.ran(SUITE, 426)
+    }
+}
+
+test "svg-handling:444 should handle multiple native SVGs" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let body = "\n        <img src=\"$url\" />\n        <img src=\"$url\" />\n      "
+        let d = convert_options(body, r#"{"imageProcessing":{"svgHandling":"native"}}"#)?
+        assert paragraph_count(d)? >= 2
+        let found = html_to_docx.support.matches(d.document()?, "svgBlip")?
+        assert found.len() >= 2
+        html_to_docx.support.ran(SUITE, 444)
+    }
+}
+
+test "svg-handling:466 should handle native SVG with dimensions" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" width=\"300\" height=\"300\" />", r#"{"imageProcessing":{"svgHandling":"native"}}"#)?
+        assert paragraph_count(d)? >= 1
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r#"cx=["'][0-9]+["']"#)?
+        assert html_to_docx.support.is_match(xml, r#"cy=["'][0-9]+["']"#)?
+        assert html_to_docx.support.is_match(xml, r"svgBlip")?
+        html_to_docx.support.ran(SUITE, 466)
+    }
+}
+
+// ---------------------------------------------------------------- SVG handling configuration
+
+test "svg-handling:487 should use 'convert' as default when svgHandling is not specified" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_default("<img src=\"$url\" />")?
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r"image-.*\.png")?
+        assert !html_to_docx.support.is_match(xml, r"svgBlip")?
+        html_to_docx.support.ran(SUITE, 487)
+    }
+}
+
+test "svg-handling:501 should respect svgHandling option from imageProcessing config" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let body = "<img src=\"$url\" />"
+        let native = convert_options(body, r#"{"imageProcessing":{"svgHandling":"native"}}"#)?
+        let native_xml = native.document()?
+        assert html_to_docx.support.is_match(native_xml, r"\.svg")?
+        assert html_to_docx.support.is_match(native_xml, r"svgBlip")?
+        let converted = convert_options(body, r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        let converted_xml = converted.document()?
+        assert html_to_docx.support.is_match(converted_xml, r"\.png")?
+        assert !html_to_docx.support.is_match(converted_xml, r"svgBlip")?
+        html_to_docx.support.ran(SUITE, 501)
+    }
+}
+
+test "svg-handling:526 should handle invalid svgHandling option gracefully" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" />", r#"{"imageProcessing":{"svgHandling":"invalid-option"}}"#)?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 526)
+    }
+}
+
+// ---------------------------------------------------------------- SVG error handling
+
+test "svg-handling:543 should handle invalid SVG data gracefully" {
+    provide { std.sys.Host } {
+        let d = convert_options("<p>Before</p><img src=\"data:image/svg+xml;base64,aW52YWxpZCBzdmc=\" /><p>After</p>", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 2
+        html_to_docx.support.ran(SUITE, 543)
+    }
+}
+
+test "svg-handling:559 should fall back to native SVG if conversion fails" {
+    provide { std.sys.Host } {
+        let d = convert_options("<img src=\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==\" />", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 0
+        html_to_docx.support.ran(SUITE, 559)
+    }
+}
+
+test "svg-handling:578 should handle empty SVG data URL" {
+    provide { std.sys.Host } {
+        let d = convert_default("<p>Before</p><img src=\"data:image/svg+xml;base64,\" /><p>After</p>")?
+        assert paragraph_count(d)? >= 2
+        html_to_docx.support.ran(SUITE, 578)
+    }
+}
+
+// ---------------------------------------------------------------- SVG with other features
+
+test "svg-handling:590 should handle SVG in figure elements" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let body = "\n        <figure>\n          <img src=\"$url\" alt=\"Figure SVG\" />\n        </figure>\n      "
+        let d = convert_options(body, r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 590)
+    }
+}
+
+test "svg-handling:608 should handle SVG in tables" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let body = "\n        <table>\n          <tr>\n            <td>Text</td>\n            <td><img src=\"$url\" /></td>\n          </tr>\n        </table>\n      "
+        let d = convert_options(body, r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 608)
+    }
+}
+
+test "svg-handling:629 should handle SVG with CSS styles" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<img src=\"$url\" style=\"width: 250px; height: 250px;\" />", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 629)
+    }
+}
+
+test "svg-handling:643 should handle SVG in links" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let d = convert_options("<a href=\"https://example.com\"><img src=\"$url\" /></a>", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 643)
+    }
+}
+
+// ---------------------------------------------------------------- Performance and caching with SVGs
+
+test "svg-handling:659 should cache converted SVG images" {
+    provide { std.sys.Host } {
+        let url = svg_data_url()?
+        let body = "\n        <img src=\"$url\" />\n        <img src=\"$url\" />\n        <img src=\"$url\" />\n      "
+        let d = convert_options(body, r#"{"imageProcessing":{"svgHandling":"convert","verboseLogging":false}}"#)?
+        assert paragraph_count(d)? >= 3
+        html_to_docx.support.ran(SUITE, 659)
+    }
+}
+
+test "svg-handling:680 should handle large SVG files efficiently" {
+    provide { std.sys.Host } {
+        let svg = complex_svg()
+        let b64 = std.enc.base64_str(std.bytes.of_str(svg), .Standard)
+        let d = convert_options("<img src=\"data:image/svg+xml;base64,$b64\" />", r#"{"imageProcessing":{"svgHandling":"convert"}}"#)?
+        assert paragraph_count(d)? >= 1
+        html_to_docx.support.ran(SUITE, 680)
+    }
+}
