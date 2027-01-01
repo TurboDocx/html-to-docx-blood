@@ -162,3 +162,15 @@ test "convert_html refuses the css text option and getVNodeKey" {
     }
     assert key_result == "not implemented"
 }
+
+test "two references can spell one character" {
+    assert html_to_docx.html_entities.decode("&#xD83D;&#xDE00;&#55357&#56832;") == "😀😀"
+    assert html_to_docx.html_entities.decode("&#xD83D;x&#xDE00;&#xD83D;&amp;") == "\u{fffd}x\u{fffd}\u{fffd}&"
+}
+
+test "tag names are lowered as toLowerCase does" {
+    let dom = html_to_docx.htmlparser2.parse_document("<aİ></aİ><xΑΣ></xΑΣ><xΣΑ>")?
+    assert dom.nodes[1].name == "ai\u{307}"
+    assert dom.nodes[2].name == "xας"
+    assert dom.nodes[3].name == "xσα"
+}

@@ -47,20 +47,14 @@ priv enum TokState {
     InSpecialTag,
 }
 
-@derive(Copy, Eq)
-priv enum QuoteType { NoValue, Unquoted, Single, Double }
-
 priv struct Tokenizer {
     state: TokState,
     buffer: str,
     section_start: i64,
     index: i64,
-    base_state: TokState,
     is_special: bool,
     sequence_index: u64,
     current_sequence: str,
-    offset: i64,
-    running: bool,
 }
 
 priv const SEQ_CDATA: str = "CDATA["
@@ -78,12 +72,9 @@ priv fn tokenizer_new(buffer: str) -> Tokenizer {
         buffer: buffer.clone(),
         section_start: 0,
         index: 0,
-        base_state: .Text,
         is_special: false,
         sequence_index: 0,
         current_sequence: "",
-        offset: 0,
-        running: true,
     }
 }
 
@@ -142,10 +133,10 @@ priv fn take(s: str, from: i64, to: i64) -> str {
 }
 
 priv fn fast_forward_to(mut t: Tokenizer, c: i64) -> bool {
-    let end = t.buffer.len().to_i64() + t.offset
+    let end = t.buffer.len().to_i64()
     t.index += 1
     while t.index < end {
-        if char_at(t.buffer, t.index - t.offset) == c { return true }
+        if char_at(t.buffer, t.index) == c { return true }
         t.index += 1
     }
     t.index = end - 1
@@ -240,7 +231,7 @@ priv fn tok_state_in_comment_like(mut t: Tokenizer, mut p: Parser, c: i64) {
             if t.current_sequence == SEQ_CDATA_END {
                 p_oncdata(mut p, take(t.buffer, t.section_start, t.index - 2))
             } else {
-                p_oncomment_event(mut p, take(t.buffer, t.section_start, t.index - 2))
+                p_oncomment(mut p, take(t.buffer, t.section_start, t.index - 2))
             }
             t.sequence_index = 0
             t.section_start = t.index + 1
@@ -361,12 +352,12 @@ priv fn tok_state_after_attribute_name(mut t: Tokenizer, mut p: Parser, c: i64) 
     if c == 61 {
         t.state = .BeforeAttributeValue
     } else if c == 47 || c == 62 {
-        p_onattribend(mut p, .NoValue)
+        p_onattribend(mut p)
         t.section_start = -1
         t.state = .BeforeAttributeName
         tok_state_before_attribute_name(mut t, mut p, c)
     } else if !is_whitespace(c) {
-        p_onattribend(mut p, .NoValue)
+        p_onattribend(mut p)
         t.state = .InAttributeName
         t.section_start = t.index
     }
@@ -390,7 +381,7 @@ priv fn handle_in_attribute_value(mut t: Tokenizer, mut p: Parser, c: i64, quote
     if c == quote || fast_forward_to(mut t, quote) {
         p_onattribdata(mut p, take(t.buffer, t.section_start, t.index))
         t.section_start = -1
-        p_onattribend(mut p, if quote == 34 { .Double } else { .Single })
+        p_onattribend(mut p)
         t.state = .BeforeAttributeName
     }
 }
@@ -407,7 +398,7 @@ priv fn tok_state_in_attribute_value_no_quotes(mut t: Tokenizer, mut p: Parser, 
     if is_whitespace(c) || c == 62 {
         p_onattribdata(mut p, take(t.buffer, t.section_start, t.index))
         t.section_start = -1
-        p_onattribend(mut p, .Unquoted)
+        p_onattribend(mut p)
         t.state = .BeforeAttributeName
         tok_state_before_attribute_name(mut t, mut p, c)
     }
@@ -453,7 +444,7 @@ priv fn tok_state_before_comment(mut t: Tokenizer, mut p: Parser, c: i64) {
 
 priv fn tok_state_in_special_comment(mut t: Tokenizer, mut p: Parser, c: i64) {
     if c == 62 || fast_forward_to(mut t, 62) {
-        p_oncomment_event(mut p, take(t.buffer, t.section_start, t.index))
+        p_oncomment(mut p, take(t.buffer, t.section_start, t.index))
         t.state = .Text
         t.section_start = t.index + 1
     }
@@ -486,7 +477,7 @@ priv fn tok_state_before_special_t(mut t: Tokenizer, mut p: Parser, c: i64) {
 }
 
 priv fn tokenizer_cleanup(mut t: Tokenizer, mut p: Parser) {
-    if t.running && t.section_start != t.index {
+    if t.section_start != t.index {
         if t.state == .Text || (t.state == .InSpecialTag && t.sequence_index == 0) {
             p_ontext(mut p, take(t.buffer, t.section_start, t.index))
             t.section_start = t.index
@@ -498,13 +489,13 @@ priv fn tokenizer_cleanup(mut t: Tokenizer, mut p: Parser) {
 }
 
 priv fn tokenizer_handle_trailing_data(mut t: Tokenizer, mut p: Parser) {
-    let end_index = t.buffer.len().to_i64() + t.offset
+    let end_index = t.buffer.len().to_i64()
     if t.section_start >= end_index { return }
     if t.state == .InCommentLike {
         if t.current_sequence == SEQ_CDATA_END {
             p_oncdata(mut p, take(t.buffer, t.section_start, end_index))
         } else {
-            p_oncomment_event(mut p, take(t.buffer, t.section_start, end_index))
+            p_oncomment(mut p, take(t.buffer, t.section_start, end_index))
         }
     } else if t.state == .InTagName
         || t.state == .BeforeAttributeName
@@ -522,9 +513,9 @@ priv fn tokenizer_handle_trailing_data(mut t: Tokenizer, mut p: Parser) {
 }
 
 priv fn tokenizer_parse(mut t: Tokenizer, mut p: Parser) {
-    let end = t.buffer.len().to_i64() + t.offset
-    while t.index < end && t.running && !p.failed {
-        let c = char_at(t.buffer, t.index - t.offset)
+    let end = t.buffer.len().to_i64()
+    while t.index < end && !p.failed {
+        let c = char_at(t.buffer, t.index)
         match t.state {
             .Text => tok_state_text(mut t, mut p, c),
             .SpecialStartSequence => tok_state_special_start_sequence(mut t, mut p, c),
@@ -576,11 +567,6 @@ priv struct Parser {
     name_stack: Vec<str>,
     foreign_context: Vec<bool>,
     failed: bool,
-    html_mode: bool,
-    lower_case_tag_names: bool,
-    lower_case_attribute_names: bool,
-    recognize_self_closing: bool,
-    recognize_cdata: bool,
 }
 
 priv fn parser_new() -> Parser {
@@ -610,11 +596,6 @@ priv fn parser_new() -> Parser {
         name_stack: name_stack,
         foreign_context: foreign_context,
         failed: false,
-        html_mode: true,
-        lower_case_tag_names: true,
-        lower_case_attribute_names: false,
-        recognize_self_closing: false,
-        recognize_cdata: false,
     }
 }
 
@@ -692,8 +673,8 @@ priv fn p_add_element(mut p: Parser, name: str, move attribs: std.OrderedMap<str
         p.failed = true
         return
     }
-    let kind: DomNodeKind = if p.html_mode && name == "script" { .Script }
-        else if p.html_mode && name == "style" { .Style }
+    let kind: DomNodeKind = if name == "script" { .Script }
+        else if name == "style" { .Style }
         else { .Tag }
     let id = add_new_node(mut p, kind, name, "", move attribs)
     p.tag_stack.push(id)
@@ -723,61 +704,14 @@ priv fn p_ontext(mut p: Parser, data: str) {
     p.last_node = .Some(id)
 }
 
-priv fn p_dom_oncomment(mut p: Parser, data: str) {
-    if p.last_node is .Some(id) {
-        if p.dom.nodes[id].kind == .Comment {
-            p.dom.nodes[id].data.push(data)
-            return
-        }
-    }
-    let id = add_new_node(mut p, .Comment, "", data, std.OrderedMap.new<str, str>())
-    p.last_node = .Some(id)
+priv fn p_oncomment(mut p: Parser, data: str) {
+    let _ = add_new_node(mut p, .Comment, "", data, std.OrderedMap.new<str, str>())
 }
 
-priv fn p_oncomment_event(mut p: Parser, data: str) {
-    p_dom_oncomment(mut p, data)
-    p.last_node = .None
-}
+/// Outside XML mode a CDATA section is a comment.
+priv fn p_oncdata(mut p: Parser, value: str) { p_oncomment(mut p, "[CDATA[$value]]") }
 
-priv fn p_dom_oncdatastart(mut p: Parser) {
-    let text_id = p.dom.nodes.len()
-    p.dom.nodes.push(DomNode {
-        kind: .Text,
-        name: "",
-        data: "",
-        attribs: std.OrderedMap.new<str, str>(),
-        parent: .None,
-        children: [],
-    })
-    let kids: Vec<u64> = []
-    kids.push(text_id)
-    let cdata_id = p.dom.nodes.len()
-    p.dom.nodes.push(DomNode {
-        kind: .CDATA,
-        name: "",
-        data: "",
-        attribs: std.OrderedMap.new<str, str>(),
-        parent: .None,
-        children: kids,
-    })
-    let parent = if p.tag_stack.is_empty() { 0 } else { p.tag_stack[p.tag_stack.len() - 1] }
-    p.dom.nodes[cdata_id].parent = .Some(parent)
-    p.dom.nodes[parent].children.push(cdata_id)
-    p.dom.nodes[text_id].parent = .Some(cdata_id)
-    p.last_node = .Some(text_id)
-}
-
-priv fn p_oncdata(mut p: Parser, value: str) {
-    if !p.html_mode || p.recognize_cdata {
-        p_dom_oncdatastart(mut p)
-        p_ontext(mut p, value)
-        p.last_node = .None
-    } else {
-        p_oncomment_event(mut p, "[CDATA[$value]]")
-    }
-}
-
-priv fn instruction_name(p: Parser, value: str) -> str {
+priv fn instruction_name(value: str) -> str {
     let end = value.len()
     let at: u64 = 0
     while at < end {
@@ -789,87 +723,61 @@ priv fn instruction_name(p: Parser, value: str) -> str {
         at += d.len
     }
     let name = if end == value.len() { value.clone() } else { value[0..end].clone() }
-    if p.lower_case_tag_names { std.text.lower(name) } else { name }
+    html_to_docx.js.lower(name)
 }
 
 priv fn p_ondeclaration(mut p: Parser, value: str) {
-    let name = instruction_name(p, value)
+    let name = instruction_name(value)
     let node_name = "!$name"
     let node_data = "!$value"
     let _ = add_new_node(mut p, .Directive, node_name, node_data, std.OrderedMap.new<str, str>())
 }
 
 priv fn p_onprocessinginstruction_value(mut p: Parser, value: str) {
-    let name = instruction_name(p, value)
+    let name = instruction_name(value)
     let node_name = "?$name"
     let node_data = "?$value"
     let _ = add_new_node(mut p, .Directive, node_name, node_data, std.OrderedMap.new<str, str>())
 }
 
-priv fn clone_attribs(p: Parser) -> std.OrderedMap<str, str> {
-    let out = std.OrderedMap.new<str, str>()
-    for key in p.attribs.keys() {
-        let value = p.attribs.get_cloned(key) ?? ""
-        out.insert(key.clone(), move value)
-    }
-    out
-}
-
 priv fn p_emit_open_tag(mut p: Parser, name: str) {
     p.tagname = name.clone()
-    if p.html_mode && implies_close_defined(name) {
-        while !p.name_stack.is_empty() && implies_close(name, p.name_stack[p.name_stack.len() - 1].clone()) {
-            let _ = p.name_stack.try_pop()
-            p_dom_close_top(mut p)
-        }
+    while !p.name_stack.is_empty() && implies_close(name, p.name_stack[p.name_stack.len() - 1]) {
+        let _ = p.name_stack.try_pop()
+        p_dom_close_top(mut p)
     }
-    if !p.html_mode || !is_void_element(name) {
+    if !is_void_element(name) {
         p.name_stack.push(name.clone())
-        if p.html_mode {
-            if is_foreign_element(name) {
-                p.foreign_context.push(true)
-            } else if is_html_integration(name) {
-                p.foreign_context.push(false)
-            }
+        if is_foreign_element(name) {
+            p.foreign_context.push(true)
+        } else if is_html_integration(name) {
+            p.foreign_context.push(false)
         }
     }
     p.attribs = std.OrderedMap.new<str, str>()
     p.has_attribs = true
 }
 
-priv fn implies_close_defined(name: str) -> bool {
-    match name {
-        "tr" | "th" | "td" | "body" | "li" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "select"
-        | "input" | "output" | "button" | "datalist" | "textarea" | "option" | "optgroup" | "dd" | "dt"
-        | "address" | "article" | "aside" | "blockquote" | "details" | "div" | "dl" | "fieldset"
-        | "figcaption" | "figure" | "footer" | "form" | "header" | "hr" | "main" | "nav" | "ol" | "pre"
-        | "section" | "table" | "ul" | "rt" | "rp" | "tbody" | "tfoot" => true,
-        _ => false,
-    }
-}
-
-priv fn p_end_open_tag(mut p: Parser, is_implied: bool) {
-    let _ = is_implied
+priv fn p_end_open_tag(mut p: Parser) {
     if p.has_attribs {
-        let attribs = clone_attribs(p)
+        let attribs = std.mem.take(mut p.attribs)
         let name = p.tagname.clone()
         p_add_element(mut p, name, move attribs)
         p.has_attribs = false
-        p.attribs = std.OrderedMap.new<str, str>()
         if p.failed {
             p.tagname = ""
             return
         }
     }
-    if p.html_mode && is_void_element(p.tagname) {
+    if is_void_element(p.tagname) {
         p_dom_close_top(mut p)
     }
     p.tagname = ""
 }
 
-priv fn p_close_current_tag(mut p: Parser, is_open_implied: bool) {
+priv fn p_close_current_tag(mut p: Parser) {
     let name = p.tagname.clone()
-    p_end_open_tag(mut p, is_open_implied)
+    p_end_open_tag(mut p)
     if p.failed { return }
     let count = p.name_stack.len()
     let same = count > 0 && p.name_stack[count - 1] == name
@@ -880,32 +788,31 @@ priv fn p_close_current_tag(mut p: Parser, is_open_implied: bool) {
 }
 
 priv fn p_onopentagname(mut p: Parser, raw: str) {
-    let name = if p.lower_case_tag_names { std.text.lower(raw) } else { raw.clone() }
+    let name = html_to_docx.js.lower(raw)
     p_emit_open_tag(mut p, name)
 }
 
 priv fn p_onopentagend(mut p: Parser) {
-    p_end_open_tag(mut p, false)
+    p_end_open_tag(mut p)
 }
 
 priv fn p_onselfclosingtag(mut p: Parser) {
-    if p.recognize_self_closing || is_foreign_context(p) {
-        p_close_current_tag(mut p, false)
+    if is_foreign_context(p) {
+        p_close_current_tag(mut p)
     } else {
-        p_end_open_tag(mut p, false)
+        p_end_open_tag(mut p)
     }
 }
 
 priv fn p_onattribname(mut p: Parser, raw: str) {
-    p.attribname = if p.lower_case_attribute_names { std.text.lower(raw) } else { raw.clone() }
+    p.attribname = raw.clone()
 }
 
 priv fn p_onattribdata(mut p: Parser, data: str) {
     p.attribvalue.push(data)
 }
 
-priv fn p_onattribend(mut p: Parser, quote: QuoteType) {
-    let _ = quote
+priv fn p_onattribend(mut p: Parser) {
     if p.has_attribs && !p.attribs.contains(p.attribname) && p.attribname != "__proto__" {
         p.attribs.insert(p.attribname.clone(), p.attribvalue.clone())
     }
@@ -913,11 +820,11 @@ priv fn p_onattribend(mut p: Parser, quote: QuoteType) {
 }
 
 priv fn p_onclosetag(mut p: Parser, raw: str) {
-    let name = if p.lower_case_tag_names { std.text.lower(raw) } else { raw.clone() }
-    if p.html_mode && (is_foreign_element(name) || is_html_integration(name)) {
+    let name = html_to_docx.js.lower(raw)
+    if (is_foreign_element(name) || is_html_integration(name)) {
         let _ = p.foreign_context.try_pop()
     }
-    if !p.html_mode || !is_void_element(name) {
+    if !is_void_element(name) {
         let found: Option<u64> = .None
         let count = p.name_stack.len()
         let i: u64 = count
@@ -933,11 +840,11 @@ priv fn p_onclosetag(mut p: Parser, raw: str) {
                 let _ = p.name_stack.try_pop()
                 p_dom_close_top(mut p)
             }
-        } else if p.html_mode && name == "p" {
+        } else if name == "p" {
             p_emit_open_tag(mut p, "p")
-            p_close_current_tag(mut p, true)
+            p_close_current_tag(mut p)
         }
-    } else if p.html_mode && name == "br" {
+    } else if name == "br" {
         let attribs = std.OrderedMap.new<str, str>()
         p_add_element(mut p, "br", move attribs)
         if !p.failed {

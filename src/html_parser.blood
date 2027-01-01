@@ -32,7 +32,7 @@ priv fn pi(attribute_name: str, property_name: str, mask: u64) -> PropInfo {
 
 /// `getPropertyInfo(attributeName)`: a known property, or a custom attribute.
 priv fn get_property_info(attribute_name: str) -> PropInfo {
-    let lower = std.text.lower(attribute_name)
+    let lower = html_to_docx.js.lower(attribute_name)
     match lower {
         "accept" => pi("accept", "accept", 0),
         "accept-charset" => pi("accept-charset", "acceptCharset", 0),
@@ -200,7 +200,7 @@ priv fn parse_styles(mut h: html_to_docx.js.Heap, input: str) -> html_to_docx.js
 priv fn property_is_true(info: PropInfo, value: html_to_docx.js.Val) -> bool {
     if info.has_boolean_value {
         if value is .Str(s) {
-            return s.is_empty() || std.text.lower(s) == info.attribute_name
+            return s.is_empty() || html_to_docx.js.lower(s) == info.attribute_name
         }
         return false
     }
@@ -232,7 +232,6 @@ priv fn set_vnode_attribute(
     info: PropInfo,
     value: str,
 ) {
-    let _ = properties
     let stored = if info.has_boolean_value { "" } else { value.clone() }
     let attributes = h.get(properties, "attributes")
     h.set(attributes, info.attribute_name.clone(), html_to_docx.js.str_val(stored))
@@ -256,28 +255,6 @@ priv fn set_vnode_property(
     h.set(properties, prop_name, move final_value)
 }
 
-/// `Object.keys` order for attribute names: whole numbers first, in number order.
-priv fn array_index(key: str) -> Option<u64> {
-    if key.len() == 0 || key.len() > 10 || (key.len() > 1 && key.byte(0) == 48) { return .None }
-    for i in 0..key.len() { if key.byte(i) < 48 || key.byte(i) > 57 { return .None } }
-    let n = std.num.parse_u64(key) catch { _ => return .None }
-    if n < 4294967295 { .Some(n) } else { .None }
-}
-
-priv fn attribute_keys(attribs: std.OrderedMap<str, str>) -> Vec<str> {
-    let indexes: Vec<u64> = []
-    let names: Vec<str> = []
-    for key in attribs.keys() {
-        if array_index(key) is .Some(n) { indexes.push(n) } else { names.push(key.clone()) }
-    }
-    if indexes.is_empty() { return names }
-    indexes.sort()
-    let out: Vec<str> = []
-    for n in indexes { out.push("$n") }
-    for name in names { out.push(name.clone()) }
-    out
-}
-
 /// `convertTagAttributes(tag)`.
 priv fn convert_tag_attributes(
     mut h: html_to_docx.js.Heap,
@@ -287,7 +264,7 @@ priv fn convert_tag_attributes(
     let properties = h.object()
     let attributes = h.object()
     h.set(properties, "attributes", attributes.clone())
-    let keys = attribute_keys(dom.nodes[id].attribs)
+    let keys = html_to_docx.js.key_order(dom.nodes[id].attribs.keys())
     for attribute_name in keys {
         let value = dom.nodes[id].attribs.get_cloned(attribute_name.clone()) ?? ""
         let info = get_property_info(attribute_name)

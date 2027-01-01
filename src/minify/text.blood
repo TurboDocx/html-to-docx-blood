@@ -6,8 +6,6 @@ pub fn is_ascii_letter(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <=
 
 pub fn ascii_lower_byte(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
 
-pub fn ascii_lower(s: str) -> str { std.text.ascii_lower_str(s) }
-
 /// True when every byte of `pattern` matches `source` from `at`, ignoring ASCII case.
 pub fn matches_ci_at(source: str, at: u64, pattern: str) -> bool {
     if at + pattern.len() > source.len() { return false }
@@ -37,22 +35,14 @@ pub fn find_opt(source: str, pattern: str, from: u64) -> Option<u64> {
     .Some(source.find_from(pattern, from) catch { _ => return .None })
 }
 
-pub fn index_of_str(source: str, pattern: str, from: u64) -> Option<u64> {
-    if from > source.len() || pattern.is_empty() { return .None }
-    let at = source.find_from(pattern, from) catch { _ => return .None }
-    .Some(at)
+pub fn in_list(all: [str], name: str) -> bool {
+    for a in all { if a == name { return true } }
+    false
 }
 
 /// `String.prototype.lastIndexOf(needle) === 0` for the few needles html-minifier asks about.
 pub fn last_index_is_zero(s: str, needle: str) -> bool {
-    if needle.is_empty() || needle.len() > s.len() { return false }
-    let i: u64 = 0
-    let last: Option<u64> = .None
-    while i + needle.len() <= s.len() {
-        if s[i..i + needle.len()].clone() == needle { last = .Some(i) }
-        i += 1
-    }
-    last == .Some(0)
+    s.starts_with(needle) && find_opt(s, needle, 1) is .None
 }
 
 // ---------------------------------------------------------------- whitespace sets
@@ -161,6 +151,26 @@ fn collapse_all_run(run: str) -> str {
     keep_nbsp_collapse(run)
 }
 
+/// Where the `[ \n\r\t\f\xA0]*` that ends `s` starts.
+fn end_run_start(s: str) -> u64 {
+    let start = s.len()
+    while start > 0 {
+        let at = s.floor_char_boundary(start - 1)
+        if !is_collapse_ws(std.text.decode_char(s, at).c) { break }
+        start = at
+    }
+    start
+}
+
+/// `collapseWhitespace(str, options, false, true)`, or `None` when that changes nothing.
+pub fn trim_right_change(s: str, conservative: bool) -> Option<str> {
+    let start = end_run_start(s)
+    if start == s.len() { return .None }
+    let run = trim_right_run(s[start..s.len()].clone(), conservative)
+    if run == s[start..s.len()] { return .None }
+    .Some("${s[0..start]}$run")
+}
+
 /// `collapseWhitespaceAll`: collapses every `[ \n\r\t\f\xA0]+` run, keeping NBSPs.
 pub fn collapse_whitespace_all(s: str) -> str {
     let out = ""
@@ -209,25 +219,7 @@ pub fn collapse_whitespace(s: str, trim_left: bool, trim_right: bool, collapse_a
             work = next
         }
     }
-    if trim_right && work.len() > 0 {
-        let end = work.len()
-        let at = work.floor_char_boundary(end - 1)
-        let d = std.text.decode_char(work, at)
-        if is_collapse_ws(d.c) {
-            let start = at
-            while start > 0 {
-                let prev = work.floor_char_boundary(start - 1)
-                let e = std.text.decode_char(work, prev)
-                if !is_collapse_ws(e.c) { break }
-                start = prev
-            }
-            let before = work[0..start].clone()
-            let run = work[start..end].clone()
-            let next = before
-            next.push(trim_right_run(run, conservative))
-            work = next
-        }
-    }
+    if trim_right && trim_right_change(work, conservative) is .Some(next) { work = next.clone() }
     if collapse_all { work = collapse_whitespace_all(work) }
     work
 }
