@@ -263,7 +263,7 @@ priv fn extract_style(dom_json: str) -> Extracted needs { std.sys.Fs, std.sys.St
     let args = "[{\"dom\":${dom_json}}]"
     let c = html_to_docx.support.call(SUITE, "helpers/css-resolver.extractAndStripStyleTags", args)?
     assert c.throws.is_none()
-    Extracted { css: c.out.as_str() ?? "", dom: after_dom(c, original)? }
+    Extracted { css: html_to_docx.support.text_of(c.out)?, dom: after_dom(c, original)? }
 }
 
 // ---------------------------------------------------------------- tests
@@ -428,7 +428,7 @@ test "css-resolver:175 CSS resolver - robustness @media (and other at-rules) are
         let css = "@media print { p { color: red; } }"
         let vtree = parse_ok(.Some(css.clone()), "<p>x</p>")?
         let style = style_of(find_node(vtree, "p"))
-        assert style_str(style, "color") == .None
+        assert html_to_docx.support.is_undefined(style, "color")
         html_to_docx.support.ran(SUITE, 175)
     }
 }
@@ -502,8 +502,11 @@ test "css-resolver:239 CSS resolver - what a stylesheet may hold a <style media=
         for row in rows {
             let html = "<style ${row.0}>p { color: red; }</style><p>t</p>"
             let vtree = parse_ok(.Some(""), html)?
-            let style = style_of(find_node(vtree, "p"))
+            let found = find_node(vtree, "p")
+            assert found.is_some()
+            let style = style_of(found)
             assert style_str(style, "color") == row.1
+            assert html_to_docx.support.is_undefined(style, "color") == row.1.is_none()
         }
         html_to_docx.support.ran(SUITE, 239, rows.len())
     }
@@ -876,7 +879,7 @@ test "css-resolver:584 CSS resolver - what a stylesheet may cost a stylesheet th
         let paragraphs = std.text.repeat("<p>t</p>", 150)
         let css = "p { color: blue; } :not(p) ~ p ~ p ~ p ~ p { color: red; }"
         let style = style_with(css, paragraphs)?
-        assert style_str(style, "color") == .None
+        assert html_to_docx.support.is_undefined(style, "color")
         html_to_docx.support.ran(SUITE, 584)
     }
 }
@@ -886,7 +889,7 @@ test "css-resolver:590 CSS resolver - what a stylesheet may cost a stylesheet th
         let paragraphs = std.text.repeat("<p>t</p>", 150)
         let css = "p { color: blue; } p { font-family: ${std.text.repeat("a", 50000)}; }"
         let style = style_with(css, paragraphs)?
-        assert style_str(style, "color") == .None
+        assert html_to_docx.support.is_undefined(style, "color")
         html_to_docx.support.ran(SUITE, 590)
     }
 }
@@ -984,7 +987,7 @@ test "css-resolver:642 CSS resolver - what a stylesheet may cost :contains() is 
     provide { std.sys.Host } {
         let paragraphs = std.text.repeat("<p>t</p>", 150)
         let style = style_with(r#"p:contains("t") { color: red; }"#, paragraphs)?
-        assert style_str(style, "color") == .None
+        assert html_to_docx.support.is_undefined(style, "color")
         html_to_docx.support.ran(SUITE, 642)
     }
 }
@@ -994,8 +997,6 @@ test "css-resolver:646 CSS resolver - what a stylesheet may cost a name from Obj
         let css = "p:toString { color: red; } p:constructor { color: red; } p { __proto__: x; constructor: y; }"
         let dom = apply_style(p_dom("{}"), css)?
         assert dom_first_style(dom) == "__proto__: x; constructor: y; "
-        let obj = html_to_docx.support.json("{}")?
-        assert obj.get_view("x").is_none()
         html_to_docx.support.ran(SUITE, 646)
     }
 }

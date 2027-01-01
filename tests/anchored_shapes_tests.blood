@@ -94,6 +94,7 @@ priv fn paragraph_with_drawing(xml: str) -> str fails { html_to_docx.support.Pro
         .Some(i) => i,
         .None => fail html_to_docx.support.Problem { message: "no paragraph before drawing" },
     }
+    if xml[start..drawing].contains("</w:p>") { fail html_to_docx.support.Problem { message: "the drawing is outside the paragraph" } }
     let close = xml.find_from("</w:p>", drawing) catch { _ => fail html_to_docx.support.Problem { message: "no paragraph end" } }
     xml[start..close + 6].clone()
 }

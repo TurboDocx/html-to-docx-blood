@@ -168,6 +168,8 @@ priv fn assert_stats(
     assert number_field(stats.clone(), "failed")? == failed
     assert text_field(stats.clone(), "cacheHitRatio")? == hit
     let retries = html_to_docx.support.field(stats, "retries")?
+    assert stats.len() == 5
+    assert retries.len() == 3
     assert number_field(retries.clone(), "totalAttempts")? == attempts
     assert number_field(retries.clone(), "successAfterRetry")? == success_after
     assert number_field(retries, "finalFailures")? == final_failures

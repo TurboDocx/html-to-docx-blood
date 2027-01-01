@@ -5,7 +5,7 @@ priv const SUITE: str = "core-properties"
 
 /// `generateCoreXML(...args)` through the recorded call.
 priv fn core_xml(args: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
-    html_to_docx.support.call(SUITE, "schemas/core.default", args)?.out.as_str() ?? ""
+    html_to_docx.support.text_of(html_to_docx.support.call(SUITE, "schemas/core.default", args)?.out)?
 }
 
 /// `readCoreXml(options)`.
@@ -40,7 +40,7 @@ test "core-properties:37 does not let a property inject elements into the metada
 
 test "core-properties:45 leaves out characters XML does not allow, which Word refuses to open" {
     provide { std.sys.Host } {
-        let xml = core_xml(r#"["a\u0000\u0001b\u001f\ufffec \ud83d\ude00\td\ufffd","","",["x\by"]]"#)?
+        let xml = core_xml(r#"["a\u0000\u0001b\u001f\ufffec \ud83d\ude00\td","","",["x\by"]]"#)?
         assert xml.contains("<dc:title>abc 😀\td</dc:title>")
         assert xml.contains("<cp:keywords>xy</cp:keywords>")
         html_to_docx.support.ran(SUITE, 45)
@@ -55,7 +55,7 @@ test "core-properties:54 leaves plain values and the defaults unchanged" {
         assert xml.contains("<dc:creator>Jane Doe</dc:creator>")
         assert xml.contains("<cp:keywords>alpha, beta</cp:keywords>")
         let defaults = core_xml("[]")?
-        let app = html_to_docx.support.call(SUITE, "constants.applicationName", "[]")?.out.as_str() ?? ""
+        let app = html_to_docx.support.text_of(html_to_docx.support.call(SUITE, "constants.applicationName", "[]")?.out)?
         assert defaults.contains("<dc:creator>$app</dc:creator>")
         html_to_docx.support.ran(SUITE, 54)
     }

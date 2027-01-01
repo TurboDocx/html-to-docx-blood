@@ -289,7 +289,7 @@
 +export { _resetSpanAllowance as resetSpanAllowance };
 --- a/src-rec/rec.js
 +++ b/src-rec/rec.js
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,44 @@
 +
 +const fs = require('fs'); const path = require('path'); const B = require('buffer').Buffer;
 +let seq = 0;
@@ -306,9 +306,11 @@
 +  if (B.isBuffer(v) || ArrayBuffer.isView(v)) return { $bytes: B.from(v.buffer, v.byteOffset, v.byteLength).toString('base64') };
 +  if (v instanceof RegExp) return { $regexp: String(v) };
 +  if (Array.isArray(v)) return v.map((x) => enc(x, s));
++  if (v instanceof Map) return { $map: [...v].map(([k, x]) => [enc(k, s), enc(x, s)]) };
++  if (v instanceof Set) return { $set: [...v].map((x) => enc(x, s)) };
 +  const o = Object.fromEntries(Object.keys(v).filter((k) => k !== 'zip' && k !== 'parent' && k !== 'prev' && k !== 'next').map((k) => [k, enc(v[k], s)]));
 +  if (v.type === 'VirtualNode') return { $vnode: o };
-+  if (v.type === 'VirtualText') return { $vtext: v.text };
++  if (v.type === 'VirtualText') return { $vtext: enc(v.text) };
 +  return o;
 +};
 +const write = (r) => { const st = expect.getState(); r.test = st.currentTestName || null; r.seq = seq++; fs.appendFileSync(path.join(process.env.REC_DIR, 'unit', path.basename(st.testPath) + '.jsonl'), JSON.stringify(r) + '\n'); };

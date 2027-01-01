@@ -48,8 +48,10 @@ priv fn extract_table_alignment(table_xml: str) -> Option<str> fails { html_to_d
 
 /// `const pPr = firstParaXml.match(/<w:pPr>[\s\S]*?<\/w:pPr>/); if (pPr) { ... }`.
 priv fn paragraph_properties(d: html_to_docx.support.Docx) -> Option<str> fails { html_to_docx.support.Problem } {
-    let first = html_to_docx.support.capture(d.document()?, r"<w:p\b[\s\S]*?</w:p>", 0)? ?? ""
-    html_to_docx.support.capture(first, r"<w:pPr>[\s\S]*?</w:pPr>", 0)?
+    match html_to_docx.support.capture(d.document()?, r"<w:p\b[\s\S]*?</w:p>", 0)? {
+        .Some(first) => html_to_docx.support.capture(first, r"<w:pPr>[\s\S]*?</w:pPr>", 0)?,
+        .None => fail html_to_docx.support.Problem { message: "no paragraph" },
+    }
 }
 
 test "alignment:40 should apply left alignment with align=left" {

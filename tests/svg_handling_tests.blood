@@ -407,7 +407,7 @@ test "svg-handling:284 should respect density option" {
 
 test "svg-handling:291 should throw error for invalid SVG input" {
     provide { std.sys.Host } {
-        let called = convert_png("[\"not valid svg\"]")?
+        let called = html_to_docx.support.call(SUITE, "utils/image.convertSVGtoPNG", "[\"not valid svg\"]", 0, true)?
         assert called.throws.is_some()
         html_to_docx.support.ran(SUITE, 291)
     }
@@ -415,7 +415,7 @@ test "svg-handling:291 should throw error for invalid SVG input" {
 
 test "svg-handling:295 should throw error for unsupported input type" {
     provide { std.sys.Host } {
-        let called = convert_png("[123]")?
+        let called = html_to_docx.support.call(SUITE, "utils/image.convertSVGtoPNG", "[123]", 0, true)?
         match called.throws {
             .Some(message) => assert message.contains("Invalid SVG input type"),
             .None => assert false,

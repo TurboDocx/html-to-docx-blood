@@ -17,13 +17,13 @@ priv fn convert_html(body: str) -> std.json.Value needs { std.sys.Fs, std.sys.St
 /// `isVText(result)`.
 priv fn is_vtext(v: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
     let args: std.json.Value = .List { items: std.buf.one(v.clone()) }
-    html_to_docx.support.call_value(SUITE, "vdom/index.isVText", args)?.out.as_bool() ?? false
+    html_to_docx.support.bool_of(html_to_docx.support.call_value(SUITE, "vdom/index.isVText", args)?.out)?
 }
 
 /// `isVNode(result)`.
 priv fn is_vnode(v: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
     let args: std.json.Value = .List { items: std.buf.one(v.clone()) }
-    html_to_docx.support.call_value(SUITE, "vdom/index.isVNode", args)?.out.as_bool() ?? false
+    html_to_docx.support.bool_of(html_to_docx.support.call_value(SUITE, "vdom/index.isVNode", args)?.out)?
 }
 
 /// The fields of a recorded VNode (`{"$vnode": {...}}`).
@@ -72,10 +72,9 @@ priv fn prop_is_undefined(v: std.json.Value, name: str) -> bool fails { html_to_
 }
 
 priv fn attr(v: std.json.Value, name: str) -> Option<str> fails { html_to_docx.support.Problem } {
-    match attributes_of(v)?.get_view(name) {
-        .Some(x) => x.as_str(),
-        .None => .None,
-    }
+    let all = attributes_of(v)?
+    if html_to_docx.support.is_undefined(all, name) { return .None }
+    .Some(html_to_docx.support.str_field(all, name)?)
 }
 
 priv fn attr_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {

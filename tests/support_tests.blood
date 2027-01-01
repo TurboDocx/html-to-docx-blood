@@ -130,13 +130,27 @@ pub fn field(v: std.json.Value, name: str) -> std.json.Value fails { Problem } {
     v.get(name) catch { _ => fail problem("no field $name") }
 }
 
+/// The text, number or flag a value is. Anything else, `undefined` included, is an error and never a default.
+pub fn text_of(v: std.json.Value) -> str fails { Problem } {
+    match v.as_str() { .Some(s) => s, .None => fail problem("not text: ${std.json.encode(v)}") }
+}
+
+pub fn bool_of(v: std.json.Value) -> bool fails { Problem } {
+    match v.as_bool() { .Some(b) => b, .None => fail problem("not true or false: ${std.json.encode(v)}") }
+}
+
+/// `v[name] === undefined`; `null` is not.
+pub fn is_undefined(v: std.json.Value, name: str) -> bool {
+    match v.get_view(name) { .Some(x) => x.get_view("$$undefined").is_some(), .None => true }
+}
+
 pub fn str_field(v: std.json.Value, name: str) -> str fails { Problem } {
-    field(v, name)?.as_str() ?? ""
+    text_of(field(v, name)?)?
 }
 
 priv fn str_at(v: std.json.Value, i: u64) -> str fails { Problem } {
     let x = v.at(i) catch { _ => fail problem("no item $i") }
-    x.as_str() ?? ""
+    text_of(x)?
 }
 
 /// Answers the converter from a recording: the downloads, rasters and equations v1.25.0 had.
@@ -253,11 +267,12 @@ pub fn recorded_requests(case: std.json.Value) -> Vec<html_to_docx.Request> fail
 /// "utils/xml-escape.escapeXml", r#"["a&b"]"#)`. `args` is the JSON array of arguments; `node
 /// tools/cases.mjs <suite>` lists the calls a suite makes. Internal_tests.blood says how values
 /// JSON lacks are written.
-pub fn call(suite: str, name: str, args: str, variant: u64 = 0) -> Called needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
-    call_value(suite, name, json(args)?, variant)?
+/// As in JavaScript, a call that throws ends the test, unless it `may_throw` and the test looks at `throws`.
+pub fn call(suite: str, name: str, args: str, variant: u64 = 0, may_throw: bool = false) -> Called needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    call_value(suite, name, json(args)?, variant, may_throw)?
 }
 
-pub fn call_value(suite: str, name: str, args: std.json.Value, variant: u64 = 0) -> Called needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+pub fn call_value(suite: str, name: str, args: std.json.Value, variant: u64 = 0, may_throw: bool = false) -> Called needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
     let b = std.bytes.Bytes.new()
     canonical_str(name, mut b)
     canonical(args, mut b)
@@ -270,10 +285,12 @@ pub fn call_value(suite: str, name: str, args: std.json.Value, variant: u64 = 0)
         if str_field(c, "key")? != key { continue }
         if (field(c, "variant")?.as_u64() ?? 0) != variant { continue }
         std.sys.Stdio.eprintln("@@call $suite $key $variant")
-        return match mode() {
+        let called = match mode() {
             .Oracle => recorded_call(c)?,
             .Live => live_call(g, c, name, args)?,
         }
+        if called.throws is .Some(message) && !may_throw { fail problem("$name threw: $message") }
+        return called
     }
     fail problem("suite $suite never calls $name with these arguments (key $key variant $variant). See: node tools/cases.mjs $suite")
 }
@@ -345,10 +362,12 @@ pub fn ran(suite: str, line: u64, rows: u64 = 1) needs { std.sys.Stdio } {
 // ---------------------------------------------------------------- the package
 
 /// A .docx file's parts.
-pub struct Docx { pub archive: zip.Archive, pub logs: Vec<html_to_docx.Log>, pub requests: Vec<html_to_docx.Request>, pub equations: u64 }
+/// `head` is the first four bytes of the file as the converter returned it.
+pub struct Docx { pub archive: zip.Archive, pub head: Vec<u8>, pub logs: Vec<html_to_docx.Log>, pub requests: Vec<html_to_docx.Request>, pub equations: u64 }
 
 pub fn Docx.open(bytes: [u8]) -> Docx fails { Problem } {
-    Docx { archive: zip.Archive.from_bytes(bytes) catch { _ => fail problem("not a zip file") }, logs: [], requests: [], equations: 0 }
+    if bytes.len() < 4 { fail problem("not a zip file") }
+    Docx { head: bytes[0..4].to_vec(), archive: zip.Archive.from_bytes(bytes) catch { _ => fail problem("not a zip file") }, logs: [], requests: [], equations: 0 }
 }
 
 /// The part names, in the order they were written. Folders end in `/`.

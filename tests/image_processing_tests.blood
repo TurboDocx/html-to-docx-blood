@@ -50,13 +50,6 @@ priv fn number_field(v: std.json.Value, name: str) -> u64 fails { html_to_docx.s
     }
 }
 
-priv fn empty_object(v: std.json.Value) -> bool {
-    match v {
-        .Object { keys, values } => keys.len() == 0 && values.len() == 0,
-        _ => false,
-    }
-}
-
 priv fn is_false(v: std.json.Value) -> bool {
     match v {
         .Bool { value } => !value,
@@ -614,7 +607,7 @@ test "image-processing:536 should handle custom timeout and maxSize" {
 
 test "image-processing:558 should throw error on timeout" {
     provide { std.sys.Host } {
-        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 1)?
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 1, true)?
         assert called.throws == .Some("Request timeout after 5000ms")
         html_to_docx.support.ran(SUITE, 558)
     }
@@ -622,7 +615,7 @@ test "image-processing:558 should throw error on timeout" {
 
 test "image-processing:569 should throw error on HTTP error status" {
     provide { std.sys.Host } {
-        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 2)?
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 2, true)?
         assert called.throws == .Some("HTTP 404: Not Found")
         html_to_docx.support.ran(SUITE, 569)
     }
@@ -630,7 +623,7 @@ test "image-processing:569 should throw error on HTTP error status" {
 
 test "image-processing:582 should throw error on network error" {
     provide { std.sys.Host } {
-        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 3)?
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 3, true)?
         assert called.throws == .Some("Network error: Network error")
         html_to_docx.support.ran(SUITE, 582)
     }
@@ -638,7 +631,7 @@ test "image-processing:582 should throw error on network error" {
 
 test "image-processing:593 should throw error on empty response" {
     provide { std.sys.Host } {
-        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 4)?
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 4, true)?
         assert called.throws == .Some("Empty response data received")
         html_to_docx.support.ran(SUITE, 593)
     }
@@ -785,22 +778,20 @@ test "image-processing:829 should maintain cache within same document generation
 
 test "image-processing:853 clearImageCache should work with docxDocumentInstance" {
     provide { std.sys.Host } {
-        let args = r#"[{"_imageCache":{},"_retryStats":{"totalAttempts":5,"successAfterRetry":2,"finalFailures":1}}]"#
+        let args = r#"[{"_imageCache":{"$map":[["url1","data1"],["url2","data2"]]},"_retryStats":{"totalAttempts":5,"successAfterRetry":2,"finalFailures":1}}]"#
         let cleared = html_to_docx.support.call(SUITE, "helpers/render-document-file.clearImageCache", args)?
         assert cleared.out.as_u64() == .Some(2)
         let instance = at(cleared.after, 0)?
-        assert empty_object(html_to_docx.support.field(instance, "_imageCache")?)
+        assert html_to_docx.support.field(instance, "_imageCache")? == html_to_docx.support.json(r#"{"$map":[]}"#)?
         let retry = html_to_docx.support.field(instance, "_retryStats")?
-        assert number_field(retry, "totalAttempts")? == 0
-        assert number_field(retry, "successAfterRetry")? == 0
-        assert number_field(retry, "finalFailures")? == 0
+        assert retry == html_to_docx.support.json(r#"{"totalAttempts":0,"successAfterRetry":0,"finalFailures":0}"#)?
         html_to_docx.support.ran(SUITE, 853)
     }
 }
 
 test "image-processing:877 getImageCacheStats should return correct stats" {
     provide { std.sys.Host } {
-        let args = r#"[{"_imageCache":{},"_retryStats":{"totalAttempts":5,"successAfterRetry":2,"finalFailures":1}}]"#
+        let args = r#"[{"_imageCache":{"$map":[["url1","data:image/png;base64,abc"],["url2",null],["url3","data:image/jpeg;base64,def"]]},"_retryStats":{"totalAttempts":5,"successAfterRetry":2,"finalFailures":1}}]"#
         let called = html_to_docx.support.call(SUITE, "helpers/render-document-file.getImageCacheStats", args)?
         let stats = called.out
         assert number_field(stats, "size")? == 3
@@ -815,9 +806,7 @@ test "image-processing:877 getImageCacheStats should return correct stats" {
         assert number_field(stats, "successCount")? == 2
         assert number_field(stats, "failureCount")? == 1
         let retry = html_to_docx.support.field(stats, "retryStats")?
-        assert number_field(retry, "totalAttempts")? == 5
-        assert number_field(retry, "successAfterRetry")? == 2
-        assert number_field(retry, "finalFailures")? == 1
+        assert retry == html_to_docx.support.json(r#"{"totalAttempts":5,"successAfterRetry":2,"finalFailures":1}"#)?
         html_to_docx.support.ran(SUITE, 877)
     }
 }
@@ -826,14 +815,13 @@ test "image-processing:904 getImageCacheStats should handle missing cache gracef
     provide { std.sys.Host } {
         let called = html_to_docx.support.call(SUITE, "helpers/render-document-file.getImageCacheStats", "[{}]")?
         let stats = called.out
+        assert stats.len() == 5
         assert number_field(stats, "size")? == 0
         assert html_to_docx.support.field(stats, "urls")?.len() == 0
         assert number_field(stats, "successCount")? == 0
         assert number_field(stats, "failureCount")? == 0
         let retry = html_to_docx.support.field(stats, "retryStats")?
-        assert number_field(retry, "totalAttempts")? == 0
-        assert number_field(retry, "successAfterRetry")? == 0
-        assert number_field(retry, "finalFailures")? == 0
+        assert retry == html_to_docx.support.json(r#"{"totalAttempts":0,"successAfterRetry":0,"finalFailures":0}"#)?
         html_to_docx.support.ran(SUITE, 904)
     }
 }

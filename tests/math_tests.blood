@@ -64,6 +64,12 @@ priv fn warned_about(d: html_to_docx.support.Docx, needle: str) -> bool {
     false
 }
 
+/// The replay answers only the MathML and the display value v1.25.0 passed on, so an equation
+/// in the document without a warning proves that the converter received exactly those.
+priv fn used_the_answer(d: html_to_docx.support.Docx) -> bool fails { html_to_docx.support.Problem } {
+    d.document()?.contains("<m:oMath") && !has_warning(d)
+}
+
 priv fn math_entry(input: html_to_docx.Input, variant: u64 = 0) -> std.json.Value needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
     let all = recorded_math(input, variant)?
     if all.len() != 1 { fail html_to_docx.support.Problem { message: "expected one math entry, got ${all.len()}" } }
@@ -143,6 +149,7 @@ test "math:99 receives the serialized MathML with namespace and escaped text" {
         )?
         let d = html_to_docx.support.convert(SUITE, input)?
         assert d.equations == 1
+        assert used_the_answer(d)?
         let entry = math_entry(input)?
         assert html_to_docx.support.str_field(entry, "mathml")? ==
             "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mn>0</mn><mo>&lt;</mo><mi>n</mi></math>"
@@ -160,6 +167,7 @@ test "math:114 passes display: true for display='block' equations" {
         )?
         let d = html_to_docx.support.convert(SUITE, input)?
         assert d.equations == 1
+        assert used_the_answer(d)?
         let entry = math_entry(input)?
         let context = html_to_docx.support.field(entry, "context")?
         assert html_to_docx.support.field(context, "display")?.as_bool() == .Some(true)
@@ -176,6 +184,7 @@ test "math:122 self-closing MathML elements do not swallow their siblings" {
         )?
         let d = html_to_docx.support.convert(SUITE, input)?
         assert d.equations == 1
+        assert used_the_answer(d)?
         let entry = math_entry(input)?
         assert html_to_docx.support.str_field(entry, "mathml")? ==
             "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>a</mi><mspace width=\"1em\"/><mo>≤</mo><mi>b</mi></math>"
@@ -191,6 +200,7 @@ test "math:134 keeps attributes that matter in MathML, with their quotes escaped
         )?
         let d = html_to_docx.support.convert(SUITE, input)?
         assert d.equations == 1
+        assert used_the_answer(d)?
         let entry = math_entry(input)?
         let mathml = html_to_docx.support.str_field(entry, "mathml")?
         let kept = [
@@ -214,6 +224,7 @@ test "math:154 reads tag names and the display value in any case" {
         )?
         let d = html_to_docx.support.convert(SUITE, input)?
         assert d.equations == 1
+        assert used_the_answer(d)?
         let entry = math_entry(input)?
         assert html_to_docx.support.str_field(entry, "mathml")?.contains("<mi>x</mi>")
         let context = html_to_docx.support.field(entry, "context")?
@@ -230,6 +241,7 @@ test "math:163 drops insignificant whitespace between MathML elements" {
         )?
         let d = html_to_docx.support.convert(SUITE, input)?
         assert d.equations == 1
+        assert used_the_answer(d)?
         let entry = math_entry(input)?
         assert html_to_docx.support.str_field(entry, "mathml")? ==
             "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mtext> and </mtext></mrow></math>"
@@ -541,7 +553,7 @@ test "math:427 an unclosed <math> keeps the text before it" {
 }
 
 test "math:432 many unclosed <math> tags are scanned in linear time" {
-    provide { std.sys.Fs = std.sys.SystemFs, std.sys.Stdio = std.sys.SystemStdio, std.sys.Clock = std.sys.Clock.Fixed } {
+    provide { std.sys.Fs = std.sys.SystemFs, std.sys.Stdio = std.sys.SystemStdio, std.sys.Clock = std.sys.Clock.Live } {
         let html = "<p>x</p><!-- "
         let n: u64 = 0
         while n < 200000 { html.push("<math "); n += 1 }

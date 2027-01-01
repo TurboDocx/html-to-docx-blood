@@ -67,7 +67,11 @@ priv fn borders_of(p: html_to_docx.support.Paragraph) -> Option<Borders> fails {
     let sides: Vec<SideBorder> = []
     for elem in elems {
         let side = html_to_docx.support.capture(elem, r"<w:(top|left|bottom|right)\b")? ?? ""
-        sides.push(SideBorder { side: side, border: Border { attrs: attrs_of(elem)? } })
+        let found = SideBorder { side: side, border: Border { attrs: attrs_of(elem)? } }
+        // As in a JavaScript object, a repeated side keeps its place and takes the later value.
+        let at: u64 = 0
+        while at < sides.len() && sides[at].side != found.side { at += 1 }
+        if at < sides.len() { sides[at] = found } else { sides.push(found) }
     }
     .Some(Borders { sides: sides })
 }

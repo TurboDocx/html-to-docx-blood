@@ -72,10 +72,9 @@ priv fn attributes_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.
 }
 
 priv fn attr(v: std.json.Value, name: str) -> Option<str> fails { html_to_docx.support.Problem } {
-    match attributes_of(v)?.get_view(name) {
-        .Some(x) => x.as_str(),
-        .None => .None,
-    }
+    let all = attributes_of(v)?
+    if html_to_docx.support.is_undefined(all, name) { return .None }
+    .Some(html_to_docx.support.str_field(all, name)?)
 }
 
 priv fn attr_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
@@ -98,7 +97,7 @@ priv fn child_at(v: std.json.Value, i: u64) -> std.json.Value fails { html_to_do
 }
 
 priv fn valid_of(v: std.json.Value) -> bool fails { html_to_docx.support.Problem } {
-    html_to_docx.support.field(v, "valid")?.as_bool() ?? false
+    html_to_docx.support.bool_of(html_to_docx.support.field(v, "valid")?)?
 }
 
 priv fn warnings_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {

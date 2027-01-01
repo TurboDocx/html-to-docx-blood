@@ -277,5 +277,51 @@
    "only": "toHaveProperty('version')",
    "reason": "A constant on a JavaScript prototype, which Blood does not have."
   }
+ ],
+ "images": [
+  {
+   "line": 303,
+   "name": "downloads asks for bytes, within the limits, and takes only a 200",
+   "only": "responseType, maxBodyLength and validateStatus",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the two in Request."
+  }
+ ],
+ "css-resolver": [
+  {
+   "line": 646,
+   "name": "CSS resolver - what a stylesheet may cost a name from Object.prototype is not a pseudo-class or a property to keep",
+   "only": "({}).x",
+   "reason": "Checks that Object.prototype is not polluted, and Blood has no prototypes."
+  }
+ ],
+ "core-properties": [
+  {
+   "line": 45,
+   "name": "generateCoreXML escaping leaves out characters XML does not allow, which Word refuses to open",
+   "only": "the lone surrogate \\uD800",
+   "reason": "A Blood string is UTF-8, which cannot hold half a surrogate pair."
+  }
+ ],
+ "image-processing": [
+  {
+   "line": 509,
+   "name": "Image Processing downloadImageToBase64 utility should download image and convert to base64",
+   "only": "responseType, validateStatus, adapter, agents, lookup and beforeRedirect",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the ones in Request."
+  },
+  {
+   "line": 536,
+   "name": "Image Processing downloadImageToBase64 utility should handle custom timeout and maxSize",
+   "only": "responseType, validateStatus, adapter, agents, lookup and beforeRedirect",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the ones in Request."
+  }
+ ],
+ "inline-image-caching": [
+  {
+   "line": 14,
+   "name": "Inline Image Caching Cache consistency between buildImage and buildRun should cache inline images from external URLs",
+   "only": "responseType, validateStatus, adapter, agents, lookup and beforeRedirect",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the ones in Request."
+  }
  ]
 }

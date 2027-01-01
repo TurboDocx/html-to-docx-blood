@@ -38,7 +38,7 @@ priv fn ppr_children(paragraph_xml: str) -> Vec<str> fails { html_to_docx.suppor
             at = tag_end
         } else {
             let closing = "</w:$name>"
-            let close = inner.find_from(closing, tag_end) catch { _ => break }
+            let close = inner.find_from(closing, tag_end) catch { _ => { at = after; continue } }
             names.push(name)
             at = close + closing.len()
         }

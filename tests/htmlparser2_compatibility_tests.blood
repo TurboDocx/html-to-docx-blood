@@ -36,7 +36,7 @@ priv fn children_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.su
 }
 
 priv fn prop_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
-    html_to_docx.support.field(properties_of(v)?, name)?.as_str() ?? ""
+    html_to_docx.support.str_field(properties_of(v)?, name)?
 }
 
 priv fn prop_bool(v: std.json.Value, name: str) -> Option<bool> fails { html_to_docx.support.Problem } {
@@ -48,10 +48,9 @@ priv fn prop_i64(v: std.json.Value, name: str) -> Option<i64> fails { html_to_do
 }
 
 priv fn attr(v: std.json.Value, name: str) -> Option<str> fails { html_to_docx.support.Problem } {
-    match attributes_of(v)?.get_view(name) {
-        .Some(x) => x.as_str(),
-        .None => .None,
-    }
+    let all = attributes_of(v)?
+    if html_to_docx.support.is_undefined(all, name) { return .None }
+    .Some(html_to_docx.support.str_field(all, name)?)
 }
 
 priv fn attr_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {

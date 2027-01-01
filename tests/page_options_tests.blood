@@ -103,12 +103,10 @@ priv fn decode_parts(decode: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio
 }
 
 priv fn assert_magic(d: html_to_docx.support.Docx) {
-    let raw = d.archive.to_bytes()
-    assert raw.len() >= 4
-    assert raw[0] == 0x50
-    assert raw[1] == 0x4b
-    assert raw[2] == 0x03
-    assert raw[3] == 0x04
+    assert d.head[0] == 0x50
+    assert d.head[1] == 0x4b
+    assert d.head[2] == 0x03
+    assert d.head[3] == 0x04
 }
 
 test "page-options:32 pageSize and margins 100px" {

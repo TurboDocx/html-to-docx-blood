@@ -6,7 +6,7 @@ priv const SUITE: str = "heading-styles"
 /// `generateStylesXML(...)` through the recorded call.
 priv fn styles(args: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
     let called = html_to_docx.support.call(SUITE, "schemas/styles.default", args)?
-    called.out.as_str() ?? ""
+    html_to_docx.support.text_of(called.out)?
 }
 
 /// The first `<w:style ... w:styleId="$id">...</w:style>` section, as the tests match it.

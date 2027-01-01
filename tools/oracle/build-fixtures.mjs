@@ -8,7 +8,7 @@ import path from 'node:path';
 const [recDir, outDir, modules] = process.argv.slice(2);
 const JSZip = createRequire(path.resolve(modules, 'x.js'))('jszip');
 const sha = (x) => createHash('sha256').update(x).digest('hex');
-const bytes = (s) => Buffer.from(s.toWellFormed(), 'utf8');
+const bytes = (s) => Buffer.from(s, 'utf8');
 
 // Canonical form of a JSON value; support_tests.blood `canonical` writes the same bytes.
 export const canonical = (v) => {
@@ -16,7 +16,7 @@ export const canonical = (v) => {
   if (v === true) return 't';
   if (v === false) return 'f';
   if (typeof v === 'number') return `n${v};`;
-  if (typeof v === 'string') return `s${bytes(v).length}:${v.toWellFormed()}`;
+  if (typeof v === 'string') return `s${bytes(v).length}:${v}`;
   if (Array.isArray(v)) return `[${v.map(canonical).join('')}]`;
   const keys = Object.keys(v).sort((a, b) => Buffer.compare(bytes(a), bytes(b)));
   return `{${keys.map((k) => canonical(k) + canonical(v[k])).join('')}}`;
@@ -29,7 +29,9 @@ const plain = (v) => {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)]));
 };
 const replayOf = (fetches, blob) => (fetches ?? []).map((f) => ({ ...f, ...(f.data == null ? {} : { data: blob(Buffer.from(f.data, 'base64')) }), ...(f.png == null ? {} : { raster: blob(Buffer.from(f.raster, 'base64')), png: blob(Buffer.from(f.png, 'base64')) }) }));
-const linesOf = (file) => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+// A Blood string is UTF-8, which cannot hold half a surrogate pair. v1.25.0 leaves those out as well.
+const whole = (_, v) => (typeof v === 'string' ? v.replace(/\p{Cs}/gu, '') : v);
+const linesOf = (file) => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l, whole)) : [];
 const EPOCH = { date: new Date('1980-01-01T00:00:00Z'), createFolders: false };
 
 mkdirSync(outDir, { recursive: true });

@@ -291,8 +291,8 @@ test "vdom:218 should return false for VNode instances" {
 
 test "vdom:224 should return false for plain objects" {
     provide { std.sys.Host } {
-        assert call("vdom/index.isVText", r#"[{}]"#, 0)?.out.as_bool() == .Some(false)
-        assert call("vdom/index.isVText", r#"[{}]"#, 1)?.out.as_bool() == .Some(true)
+        assert call("vdom/index.isVText", r#"[{}]"#)?.out.as_bool() == .Some(false)
+        assert call("vdom/index.isVText", r#"[{"$vtext":{"$undefined":true}}]"#)?.out.as_bool() == .Some(true)
         assert call("vdom/index.isVText", r#"[{"type":"Other"}]"#)?.out.as_bool() == .Some(false)
         html_to_docx.support.ran(SUITE, 224)
     }

@@ -362,7 +362,7 @@ test "lengths:278 table lengths a fixed table 500px wide with a first column of 
             let body = body_of(html, BROWSER)?
             let got: Vec<u64> = []
             for col in body.descendants("w:gridCol") {
-                got.push(parse_u64(col.attr("w:w") ?? "0")?)
+                got.push(parse_u64(col.attr("w:w") ?? "missing")?)
             }
             assert got == row.columns
         }

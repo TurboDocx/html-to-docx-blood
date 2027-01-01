@@ -51,9 +51,9 @@ priv fn is_valid_url(url: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails
     out_bool(c)?
 }
 
-/// `downloadImageToBase64(url)`.
+/// `downloadImageToBase64(url)`; the caller looks at `throws`.
 priv fn download(url: str) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
-    html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", args1(url))?
+    html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", args1(url), 0, true)?
 }
 
 /// A recorded boolean result.
