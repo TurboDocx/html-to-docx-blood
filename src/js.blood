@@ -62,6 +62,7 @@ pub fn Heap.has(h: Heap, o: Val, key: str) -> bool {
 /// `Object.keys(o)`: whole numbers first, in order, then the rest as they were added.
 pub fn Heap.keys(h: Heap, o: Val) -> Vec<str> {
     let .Object(id) = o else { return [] }
+    if h.classes[id] == .Map { return h.objects[id].keys() }
     key_order(h.objects[id].keys())
 }
 
@@ -73,7 +74,6 @@ pub fn key_order(added: Vec<str>) -> Vec<str> {
         if array_index(key) is .Some(n) { indexes.push(n) } else { names.push(key.clone()) }
     }
     if indexes.is_empty() { return names }
-    if h.classes[id] == .Map { return h.objects[id].keys() }
     indexes.sort()
     let out: Vec<str> = []
     for n in indexes { out.push("$n") }
