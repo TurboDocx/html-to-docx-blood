@@ -5,6 +5,351 @@ pub fn call_builder_text(name: str, args: std.json.Value) -> Called needs { html
     let _ = html_to_docx.Host.now_ms()
     let b = bench(args)
     match name {
+        "helpers/xml-builder.setUpDirectionalBorderStroke" => {
+            let a = b.arg(0)
+            let v = html_to_docx.xml_builder.set_up_directional_border_stroke(mut b.d.heap, a)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.setUpDirectionalBorderColor" => {
+            let a = b.arg(0)
+            let v = html_to_docx.xml_builder.set_up_directional_border_color(mut b.d.heap, a)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.setUpDirectionalBorderSize" => {
+            let o = b.arg(0)
+            let s = b.arg(1)
+            html_to_docx.xml_builder.set_up_directional_border_size(mut b.d.heap, o, s)
+            b.value(.Undefined, args)
+        }
+        "helpers/xml-builder.setBorderIndexEquivalent" => {
+            let index = match b.arg(0) { .Num { value } => if value >= 0.0 && value < 1.0e18 { value.to_u64() } else { 0 }, _ => 0 }
+            let length = match b.arg(1) { .Num { value } => if value >= 0.0 && value < 1.0e18 { value.to_u64() } else { 0 }, _ => 0 }
+            let v = html_to_docx.xml_builder.set_border_index_equivalent(index, length)
+            b.value(.Str { value: v }, args)
+        }
+        "helpers/xml-builder.hasDimensionUnits" => {
+            let a = b.arg(0)
+            let v = html_to_docx.xml_builder.has_dimension_units(b.d.heap, a)
+            b.value(.Bool { value: v }, args)
+        }
+        "helpers/xml-builder.isTextDecorationLine" => {
+            let a = b.arg(0)
+            let v = html_to_docx.xml_builder.is_text_decoration_line(b.d.heap.text(a))
+            b.value(.Bool { value: v }, args)
+        }
+        "helpers/xml-builder.isTextDecorationStyle" => {
+            let a = b.arg(0)
+            let v = html_to_docx.xml_builder.is_text_decoration_style(b.d.heap.text(a))
+            b.value(.Bool { value: v }, args)
+        }
+        "helpers/xml-builder.layoutOf" => {
+            let doc = b.arg(0)
+            let v = html_to_docx.xml_builder.layout_of(mut b.d.heap, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.transformText" => {
+            let text = b.arg(0)
+            let transformation = b.arg(1)
+            let options = b.arg(2)
+            let v = html_to_docx.xml_builder.transform_text(b.d.heap, b.d.heap.text(text), transformation, options)
+            b.value(.Str { value: v }, args)
+        }
+        "helpers/xml-builder.buildRunFontFragment" => {
+            let font = b.arg(0)
+            let options = b.arg(1)
+            let n = html_to_docx.xml_builder.build_run_font_fragment(mut b.d, font, options)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildRunStyleFragment" => {
+            let kind = b.arg(0)
+            let n = html_to_docx.xml_builder.build_run_style_fragment(mut b.d, kind)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableRowHeight" => {
+            let h = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_row_height(mut b.d, h)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildVerticalAlignment" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_vertical_alignment(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildVerticalMerge" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_vertical_merge(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildColor" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_color(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildFontSize" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_font_size(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildShading" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_shading(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildHighlight" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_highlight(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildVertAlign" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_vert_align(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildStrike" => {
+            let n = html_to_docx.xml_builder.build_strike(mut b.d)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildBold" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_bold(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildItalics" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_italics(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildUnderline" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_underline(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildLineBreak" => {
+            let a = b.arg(0)
+            let n = html_to_docx.xml_builder.build_line_break(mut b.d, a)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildBorder" => {
+            let side = b.arg(0)
+            let size = b.arg(1)
+            let spacing = b.arg(2)
+            let color = b.arg(3)
+            let stroke = b.arg(4)
+            let n = html_to_docx.xml_builder.build_border(mut b.d, side, size, spacing, color, stroke)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTextElement" => {
+            let text = b.arg(0)
+            let options = b.arg(1)
+            let n = html_to_docx.xml_builder.build_text_element(mut b.d, text, options)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTextElements" => {
+            let text = b.arg(0)
+            let preformatted = b.arg(1)
+            let options = b.arg(2)
+            let nodes = html_to_docx.xml_builder.build_text_elements(mut b.d, text, preformatted, options)?
+            b.xml_list(nodes, args)?
+        }
+        "helpers/xml-builder.buildTextDecoration" => {
+            let value = b.arg(0)
+            let n = html_to_docx.xml_builder.build_text_decoration(mut b.d, value)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.fixupTextDecorationStyle" => {
+            let style = b.arg(0)
+            let v = html_to_docx.xml_builder.fixup_text_decoration_style(b.d.heap, style)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.fixupTextDecorationLine" => {
+            let line = b.arg(0)
+            let v = html_to_docx.xml_builder.fixup_text_decoration_line(b.d.heap, line)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.buildTextShadow" => {
+            let n = html_to_docx.xml_builder.build_text_shadow(mut b.d)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.fixupLineHeight" => {
+            let line_height = b.arg(0)
+            let font_size = b.arg(1)
+            let v = html_to_docx.xml_builder.fixup_line_height(b.d.heap, line_height, font_size)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.resolveEmLineHeight" => {
+            let line_height = b.field("lineHeight")
+            let document_font_size = b.field("documentFontSize")
+            let v = html_to_docx.xml_builder.resolve_em_line_height(mut b.d.heap, line_height, document_font_size)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.fixupLineHeightFor1233" => {
+            let line_height = b.field("lineHeight")
+            let font_size = b.field("fontSize")
+            let v = html_to_docx.xml_builder.fixup_line_height_for_1233(b.d.heap, line_height, font_size)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.fixupFontSize" => {
+            let size = b.arg(0)
+            let doc = b.arg(1)
+            let v = html_to_docx.xml_builder.fixup_font_size(b.d.heap, size, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.resolveFontSize" => {
+            let size = b.field("fontSizeString")
+            let doc = b.field("docxDocumentInstance")
+            let inherited = b.field("inheritedFontSize")
+            let v = html_to_docx.xml_builder.resolve_font_size(b.d.heap, size, doc, inherited)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.fixupRowHeight" => {
+            let height = b.arg(0)
+            let parent_height = b.arg(1)
+            let v = html_to_docx.xml_builder.fixup_row_height(b.d.heap, height, parent_height)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.fixupColumnWidth" => {
+            let width = b.arg(0)
+            let parent_width = b.arg(1)
+            let v = html_to_docx.xml_builder.fixup_column_width(b.d.heap, width, parent_width)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.fixupMargin" => {
+            let margin = b.arg(0)
+            let v = html_to_docx.xml_builder.fixup_margin(b.d.heap, margin)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.absoluteLengthToTWIP" => {
+            let length = b.arg(0)
+            let v = html_to_docx.xml_builder.absolute_length_to_twip(b.d.heap, length)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.fixupParagraphSpacing" => {
+            let margin = b.arg(0)
+            let v = html_to_docx.xml_builder.fixup_paragraph_spacing(b.d.heap, margin)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.defaultFontSizeOf" => {
+            let tag = b.field("tagName")
+            let doc = b.field("docxDocumentInstance")
+            let v = html_to_docx.xml_builder.default_font_size_of(b.d.heap, tag, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.textIndentToTWIP" => {
+            let text_indent = b.field("textIndent")
+            let font_size = b.field("fontSize")
+            let doc = b.field("docxDocumentInstance")
+            let v = html_to_docx.xml_builder.text_indent_to_twip(b.d.heap, text_indent, font_size, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.textIndentOf" => {
+            let v_node = b.field("vNode")
+            let attributes = b.field("attributes")
+            let doc = b.field("docxDocumentInstance")
+            let v = html_to_docx.xml_builder.text_indent_of(b.d.heap, v_node, attributes, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.isDarkOnDark" => {
+            let color = b.field("color")
+            let background = b.field("background")
+            let v = html_to_docx.xml_builder.is_dark_on_dark(b.d.heap, color, background)
+            b.value(.Bool { value: v }, args)
+        }
+        "helpers/xml-builder.writtenBackground" => {
+            let style = b.arg(0)
+            let v = html_to_docx.xml_builder.written_background(b.d.heap, style)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.canInheritColor" => {
+            let v_node = b.field("vNode")
+            let color = b.field("color")
+            let v = html_to_docx.xml_builder.can_inherit_color(b.d.heap, v_node, color)
+            b.value(.Bool { value: v }, args)
+        }
+        "helpers/xml-builder.cascadeStyles" => {
+            let parent = b.field("parentVNode")
+            let children = b.field("childVNodes")
+            let doc = b.field("docxDocumentInstance")
+            html_to_docx.xml_builder.cascade_styles(mut b.d.heap, parent, children, doc)
+            b.value(.Undefined, args)
+        }
+        "helpers/xml-builder.parseCellPadding" => {
+            let property = b.field("propertyName")
+            let value = b.field("value")
+            let v = html_to_docx.xml_builder.parse_cell_padding(mut b.d.heap, property, value)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.borderWidthToEighthPoints" => {
+            let token = b.arg(0)
+            let v = html_to_docx.xml_builder.border_width_to_eighth_points(b.d.heap, token)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.parseParagraphBorder" => {
+            let border = b.arg(0)
+            let v = html_to_docx.xml_builder.parse_paragraph_border(mut b.d.heap, border)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.horizontalRuleLine" => {
+            let style = b.arg(0)
+            let v = html_to_docx.xml_builder.horizontal_rule_line(mut b.d.heap, style)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.horizontalRuleParagraph" => {
+            let v_node = b.field("vNode")
+            let attributes = b.field("attributes")
+            let doc = b.field("docxDocumentInstance")
+            let v = html_to_docx.xml_builder.horizontal_rule_paragraph(mut b.d.heap, v_node, attributes, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.borderStyleParser" => {
+            let style = b.arg(0)
+            let v = html_to_docx.xml_builder.border_style_parser(b.d.heap, style)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.borderSizeParser" => {
+            let size = b.arg(0)
+            let exact = b.arg(1).truthy()
+            let v = html_to_docx.xml_builder.border_size_parser(b.d.heap, size, exact)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.cssBorderParser" => {
+            let border = b.arg(0)
+            let defaults = b.arg(1)
+            let exact = b.arg(2).truthy()
+            let v = html_to_docx.xml_builder.css_border_parser(mut b.d.heap, border, defaults, exact)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.modifiedStyleAttributesBuilder" => {
+            let doc = b.arg(0)
+            let v_node = b.arg(1)
+            let attributes = b.arg(2)
+            let options = b.arg(3)
+            let v = html_to_docx.xml_builder.modified_style_attributes_builder(mut b.d.heap, doc, v_node, attributes, options)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.buildFormatting" => {
+            let tag = b.arg(0)
+            let options = b.arg(1)
+            let n = html_to_docx.xml_builder.build_formatting(mut b.d, b.d.heap.text(tag), options)?
+            match n {
+                .Some(node) => b.xml(node, args)?,
+                .None => b.value(.Null, args),
+            }
+        }
+        "helpers/xml-builder.rprAttributeSortIndex" => {
+            let key = b.arg(0)
+            let v = html_to_docx.xml_builder.rpr_attribute_sort_index(b.d.heap.text(key))
+            b.value(.Num { value: v.to_f64() }, args)
+        }
+        "helpers/xml-builder.rprElementSortIndex" => {
+            let key = b.arg(0)
+            let v = html_to_docx.xml_builder.rpr_element_sort_index(b.d.heap.text(key))
+            b.value(.Num { value: v.to_f64() }, args)
+        }
+        "helpers/xml-builder.buildRunProperties" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_run_properties(mut b.d, attributes)?
+            b.xml(n, args)?
+        }
         _ => fail .NotImplemented
     }
 }

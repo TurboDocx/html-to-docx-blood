@@ -7,70 +7,2008 @@ pub const PARAGRAPH_BORDER_SIDES: [str; 4] = ["top", "left", "bottom", "right"]
 /// `{ name, fragment }`: one child of an element whose children have a fixed order.
 pub struct Child { pub name: str, pub fragment: html_to_docx.xml.Node }
 
-pub fn set_up_directional_border_stroke(mut h: html_to_docx.js.Heap, border_strike: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+// ---------------------------------------------------------------- JS values, small helpers
 
-pub fn set_up_directional_border_color(mut h: html_to_docx.js.Heap, border_color: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+priv fn tb_default(v: html_to_docx.js.Val, fallback: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if v is .Undefined { fallback } else { v.clone() }
+}
 
-pub fn set_up_directional_border_size(mut h: html_to_docx.js.Heap, border_object: html_to_docx.js.Val, border_size: html_to_docx.js.Val) {  }
+priv fn tb_str_or(v: html_to_docx.js.Val, fallback: str) -> html_to_docx.js.Val {
+    if v is .Undefined { .Str { value: fallback.clone() } } else { v.clone() }
+}
 
-pub fn set_border_index_equivalent(index: u64, length: u64) -> str { "" }
+priv fn tb_is_colorless(s: str) -> bool { s == "transparent" || s == "auto" }
 
-pub fn has_dimension_units(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> bool { false }
+priv fn tb_is_listed(s: str, names: [str]) -> bool {
+    for name in names { if name == s { return true } }
+    false
+}
 
-pub fn layout_of(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+priv fn tb_is_ascii_word(c: u32) -> bool {
+    (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || c == 95u32
+}
 
-pub fn transform_text(h: html_to_docx.js.Heap, text: str, transformation: html_to_docx.js.Val, options: html_to_docx.js.Val) -> str { "" }
+priv fn tb_is_line_terminator(c: u32) -> bool {
+    c == 10u32 || c == 13u32 || c == 0x2028u32 || c == 0x2029u32
+}
 
-pub fn build_table_row_height(mut d: html_to_docx.docx_document.Docx, table_row_height: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_is_number_letter(c: u32) -> bool {
+    (c >= 0x16ee && c <= 0x16f0) || (c >= 0x2160 && c <= 0x2182) || (c >= 0x2185 && c <= 0x2188) ||
+    c == 0x3007 || (c >= 0x3021 && c <= 0x3029) || (c >= 0x3038 && c <= 0x303a) ||
+    (c >= 0xa6e6 && c <= 0xa6ef) || (c >= 0x10140 && c <= 0x10174) || c == 0x10341 || c == 0x1034a ||
+    (c >= 0x103d1 && c <= 0x103d5) || (c >= 0x12400 && c <= 0x1246e)
+}
 
-pub fn build_vertical_alignment(mut d: html_to_docx.docx_document.Docx, vertical_alignment: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_is_letter(c: std.text.Char) -> bool {
+    if !std.text.is_alphabetic(c) { return false }
+    if std.text.mark_kind(c) is .Some(_) { return false }
+    let cp: u32 = c
+    !tb_is_number_letter(cp)
+}
 
-pub fn build_vertical_merge(mut d: html_to_docx.docx_document.Docx, vertical_merge: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_is_capitalize_before(c: u32) -> bool {
+    html_to_docx.js.is_space(c) || c == 40u32 || c == 91u32 || c == 123u32 || c == 34u32 ||
+    c == 0x201cu32 || c == 0x2018u32 || c == 45u32
+}
 
-pub fn build_shading(mut d: html_to_docx.docx_document.Docx, color_code: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_capitalize_ascii_words(text: str) -> str {
+    let out = ""
+    let prev_word = false
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let c: u32 = d.c
+        let word = tb_is_ascii_word(c)
+        let slice = text[at..at + d.len]
+        if word && !prev_word && c >= 97u32 && c <= 122u32 {
+            out.push(std.text.from_scalar(c - 32u32))
+        } else {
+            out.push(slice)
+        }
+        prev_word = word
+        at += d.len
+    }
+    out
+}
 
-pub fn build_line_break(mut d: html_to_docx.docx_document.Docx, kind: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_capitalize_words_browser(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let c: u32 = d.c
+        if at == 0 && tb_is_letter(d.c) {
+            out.push(std.text.upper(text[at..at + d.len]))
+            at += d.len
+            continue
+        }
+        if tb_is_capitalize_before(c) && at + d.len < text.len() {
+            let next_at = at + d.len
+            let nxt = std.text.decode_char(text, next_at)
+            if tb_is_letter(nxt.c) {
+                out.push(text[at..next_at])
+                out.push(std.text.upper(text[next_at..next_at + nxt.len]))
+                at = next_at + nxt.len
+                continue
+            }
+        }
+        out.push(text[at..at + d.len])
+        at += d.len
+    }
+    out
+}
 
-pub fn build_border(mut d: html_to_docx.docx_document.Docx, border_side: html_to_docx.js.Val, border_size: html_to_docx.js.Val, border_spacing: html_to_docx.js.Val, border_color: html_to_docx.js.Val, border_stroke: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_skip_js_space(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c: u32 = d.c
+        if !html_to_docx.js.is_space(c) { break }
+        i += d.len
+    }
+    i
+}
 
-pub fn build_text_element(mut d: html_to_docx.docx_document.Docx, text: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+/// The unsigned decimal `\d+(?:\.\d+)?|\.\d+` at `start`.
+priv fn tb_unsigned_decimal(s: str, start: u64) -> Option<(str, u64)> {
+    let i = start
+    if i >= s.len() { return .None }
+    let b = s.byte(i)
+    if b == 46u8 {
+        i += 1
+        let digits_start = i
+        while i < s.len() && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1 }
+        if i == digits_start { return .None }
+        return .Some((s[start..i].clone(), i))
+    }
+    if b < 48u8 || b > 57u8 { return .None }
+    while i < s.len() && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1 }
+    if i + 1 < s.len() && s.byte(i) == 46u8 && s.byte(i + 1) >= 48u8 && s.byte(i + 1) <= 57u8 {
+        i += 1
+        while i < s.len() && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1 }
+    }
+    .Some((s[start..i].clone(), i))
+}
 
-pub fn build_text_elements(mut d: html_to_docx.docx_document.Docx, text: html_to_docx.js.Val, preformatted: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Vec<html_to_docx.xml.Node> fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_ascii_lower_byte(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
 
-pub fn import_fragments(mut d: html_to_docx.docx_document.Docx, parent: html_to_docx.xml.Node, fragments: Vec<html_to_docx.xml.Node>) fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn tb_match_ci(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    for k in 0..word.len() {
+        if tb_ascii_lower_byte(s.byte(at + k)) != word.byte(k) { return false }
+    }
+    true
+}
 
-pub fn build_text_decoration(mut d: html_to_docx.docx_document.Docx, value: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+/// `String(value).trim().toLowerCase()` (JS \s, Unicode lower).
+priv fn tb_lower_trim(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> str {
+    std.text.lower(html_to_docx.js.trim(h.text(v)))
+}
 
-pub fn fixup_font_size(h: html_to_docx.js.Heap, font_size_string: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+// ---------------------------------------------------------------- borders and small values
 
-pub fn resolve_font_size(h: html_to_docx.js.Heap, font_size_string: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val, inherited_font_size: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn set_up_directional_border_stroke(mut h: html_to_docx.js.Heap, border_strike: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let strike = tb_str_or(border_strike, "nil")
+    let out = h.object()
+    h.set(out, "top", strike.clone())
+    h.set(out, "bottom", strike.clone())
+    h.set(out, "left", strike.clone())
+    h.set(out, "right", strike)
+    out
+}
 
-pub fn fixup_line_height(h: html_to_docx.js.Heap, line_height: html_to_docx.js.Val, font_size: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn set_up_directional_border_color(mut h: html_to_docx.js.Heap, border_color: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let color = tb_str_or(border_color, "nil")
+    let out = h.object()
+    h.set(out, "top", color.clone())
+    h.set(out, "bottom", color.clone())
+    h.set(out, "left", color.clone())
+    h.set(out, "right", color)
+    out
+}
 
-pub fn fixup_row_height(h: html_to_docx.js.Heap, row_height_string: html_to_docx.js.Val, parent_height: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn set_up_directional_border_size(mut h: html_to_docx.js.Heap, border_object: html_to_docx.js.Val, border_size: html_to_docx.js.Val) {
+    let size = tb_default(border_size, .Num { value: 1.0 })
+    h.set(border_object, "top", size.clone())
+    h.set(border_object, "bottom", size.clone())
+    h.set(border_object, "left", size.clone())
+    h.set(border_object, "right", size)
+}
 
-pub fn fixup_column_width(h: html_to_docx.js.Heap, column_width_string: html_to_docx.js.Val, parent_width: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn set_border_index_equivalent(index: u64, length: u64) -> str {
+    if index == 0 && length == 1 { return "firstAndLast" }
+    if index == 0 { return "first" }
+    if length > 0 && index == length - 1 { return "last" }
+    "middle"
+}
 
-pub fn absolute_length_to_twip(h: html_to_docx.js.Heap, length_string: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn has_dimension_units(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> bool {
+    let s = h.text(value)
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(_) { return true }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(_) { return true }
+    if html_to_docx.unit_conversion.point_match(s) is .Some(_) { return true }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(_) { return true }
+    if html_to_docx.unit_conversion.inch_match(s) is .Some(_) { return true }
+    false
+}
 
-pub fn is_dark_on_dark(h: html_to_docx.js.Heap, color: html_to_docx.js.Val, background: html_to_docx.js.Val) -> bool { false }
+pub fn is_text_decoration_line(line: str) -> bool {
+    tb_is_listed(line, ["overline", "underline", "line-through", "blink", "none"])
+}
 
-pub fn cascade_styles(mut h: html_to_docx.js.Heap, parent_vnode: html_to_docx.js.Val, child_vnodes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) {  }
+pub fn is_text_decoration_style(style: str) -> bool {
+    tb_is_listed(style, ["solid", "dotted", "double", "dashed", "wavy"])
+}
 
-pub fn horizontal_rule_paragraph(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn layout_of(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let layout = docx_document_instance.truthy() && h.get(docx_document_instance, "browserLayout").truthy()
+    let out = h.object()
+    h.set(out, "browserLayout", .Bool { value: layout })
+    out
+}
 
-pub fn border_style_parser(h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn transform_text(h: html_to_docx.js.Heap, text: str, transformation: html_to_docx.js.Val, options: html_to_docx.js.Val) -> str {
+    let browser_layout = h.get(options, "browserLayout").truthy()
+    match transformation.as_str() ?? "" {
+        "uppercase" => std.text.upper(text),
+        "lowercase" => std.text.lower(text),
+        "capitalize" => if !browser_layout { tb_capitalize_ascii_words(text) } else { tb_capitalize_words_browser(text) },
+        _ => text.clone(),
+    }
+}
 
-pub fn border_size_parser(h: html_to_docx.js.Heap, border_size: html_to_docx.js.Val, exact_pixel_borders: bool) -> html_to_docx.js.Val { .Undefined }
+// ---------------------------------------------------------------- formatting fragments
 
-pub fn css_border_parser(mut h: html_to_docx.js.Heap, border_string: html_to_docx.js.Val, default_border_options: html_to_docx.js.Val, exact_pixel_borders: bool) -> html_to_docx.js.Val { .Undefined }
+pub fn build_run_font_fragment(mut d: html_to_docx.docx_document.Docx, font_name: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let font = tb_default(font_name, .Str { value: html_to_docx.constants.DEFAULT_FONT.clone() })
+    let east_asia = d.heap.get(options, "eastAsia").truthy()
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "rFonts")?
+    d.w_att(e, "ascii", font.clone())?
+    d.w_att(e, "hAnsi", font.clone())?
+    if east_asia { d.w_att(e, "eastAsia", font)? }
+    f
+}
 
-pub fn modified_style_attributes_builder(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn build_run_style_fragment(mut d: html_to_docx.docx_document.Docx, kind: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let kind = tb_str_or(kind, "Hyperlink")
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "rStyle")?
+    d.w_att(e, "val", kind)?
+    f
+}
 
-pub fn build_formatting(mut d: html_to_docx.docx_document.Docx, html_tag: str, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> fails { html_to_docx.Error } { fail .NotImplemented }
+pub fn build_color(mut d: html_to_docx.docx_document.Docx, color_code: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "color")?
+    d.w_att(e, "val", color_code)?
+    f
+}
 
-pub fn sort_rpr_children(mut d: html_to_docx.docx_document.Docx, fragment: html_to_docx.xml.Node) fails { html_to_docx.Error } { fail .NotImplemented }
+pub fn build_font_size(mut d: html_to_docx.docx_document.Docx, font_size: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "sz")?
+    d.w_att(e, "val", font_size)?
+    f
+}
 
-pub fn build_ordered_properties(mut d: html_to_docx.docx_document.Docx, properties_fragment: html_to_docx.xml.Node, child_fragments: Vec<Child>, element_order: [str], sorted: bool) fails { html_to_docx.Error } { fail .NotImplemented }
+pub fn build_highlight(mut d: html_to_docx.docx_document.Docx, color: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let color = tb_str_or(color, "yellow")
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "highlight")?
+    d.w_att(e, "val", color)?
+    f
+}
 
-pub fn build_run_properties(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+pub fn build_vert_align(mut d: html_to_docx.docx_document.Docx, kind: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let kind = tb_str_or(kind, "baseline")
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "vertAlign")?
+    d.w_att(e, "val", kind)?
+    f
+}
+
+pub fn build_strike(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "strike")?
+    d.w_att(e, "val", .Bool { value: true })?
+    f
+}
+
+// `off` writes <w:b w:val="0"/>: bold explicitly switched off inside a bold heading style.
+pub fn build_bold(mut d: html_to_docx.docx_document.Docx, off: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "b")?
+    if off.truthy() { d.w_att_str(e, "val", "0")? }
+    f
+}
+
+// `off` writes <w:i w:val="0"/>: italic switched off by font-style: normal.
+pub fn build_italics(mut d: html_to_docx.docx_document.Docx, off: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "i")?
+    if off.truthy() { d.w_att_str(e, "val", "0")? }
+    f
+}
+
+pub fn build_underline(mut d: html_to_docx.docx_document.Docx, kind: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let kind = tb_str_or(kind, "single")
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "u")?
+    d.w_att(e, "val", kind)?
+    f
+}
+
+pub fn build_text_shadow(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "shadow")?
+    d.w_att(e, "val", .Bool { value: true })?
+    f
+}
+
+pub fn build_table_row_height(mut d: html_to_docx.docx_document.Docx, table_row_height: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "trHeight")?
+    d.w_att(e, "val", table_row_height)?
+    d.w_att_str(e, "hRule", "atLeast")?
+    f
+}
+
+pub fn build_vertical_alignment(mut d: html_to_docx.docx_document.Docx, vertical_alignment: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let alignment = vertical_alignment.clone()
+    if std.text.lower(d.heap.text(alignment)).clone() == "middle" { alignment = .Str { value: "center".clone() } }
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "vAlign")?
+    d.w_att(e, "val", alignment)?
+    f
+}
+
+pub fn build_vertical_merge(mut d: html_to_docx.docx_document.Docx, vertical_merge: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let merge = tb_str_or(vertical_merge, "continue")
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "vMerge")?
+    d.w_att(e, "val", merge)?
+    f
+}
+
+pub fn build_shading(mut d: html_to_docx.docx_document.Docx, color_code: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "shd")?
+    d.w_att_str(e, "val", "clear")?
+    d.w_att(e, "fill", color_code)?
+    f
+}
+
+pub fn build_line_break(mut d: html_to_docx.docx_document.Docx, kind: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let kind = tb_str_or(kind, "textWrapping")
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "br")?
+    d.w_att(e, "type", kind)?
+    f
+}
+
+pub fn build_border(mut d: html_to_docx.docx_document.Docx, border_side: html_to_docx.js.Val, border_size: html_to_docx.js.Val, border_spacing: html_to_docx.js.Val, border_color: html_to_docx.js.Val, border_stroke: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let side = match border_side { .Str(s) => s.clone(), .Undefined => "top".clone(), _ => d.heap.text(border_side) }
+    let size = tb_default(border_size, .Num { value: 0.0 })
+    let spacing = tb_default(border_spacing, .Num { value: 0.0 })
+    let color = tb_default(border_color, .Str { value: html_to_docx.color_conversion.fixup_color_code("black") })
+    let stroke = tb_str_or(border_stroke, "single")
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, side)?
+    d.w_att(e, "val", stroke)?
+    d.w_att(e, "sz", size)?
+    d.w_att(e, "space", spacing)?
+    d.w_att(e, "color", color)?
+    f
+}
+
+// ---------------------------------------------------------------- text elements
+
+pub fn build_text_element(mut d: html_to_docx.docx_document.Docx, text: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let browser_layout = d.heap.get(options, "browserLayout").truthy()
+    let text_holder = ""
+    let is_string = false
+    match text {
+        .Str(value) => { text_holder = value.clone(); is_string = true },
+        _ => {},
+    }
+    let has_tab = is_string && text_holder.contains("\t")
+    // Without browserLayout a tab stays inside <w:t>, as 1.23.3 wrote it.
+    if !browser_layout || !has_tab {
+        let f = d.w_fragment()?
+        let t = d.w_ele(f, "t")?
+        let _ = d.xml.att_ns(t, "@xml", "space", .Str { value: "preserve".clone() })?
+        let _ = d.xml.txt(t, text.clone())?
+        return f
+    }
+    // A tab inside <w:t> is not a tab stop in Word: emit <w:tab/> between text segments.
+    let s = text_holder
+    let f = d.w_fragment()?
+    let start: u64 = 0
+    let index: u64 = 0
+    let at: u64 = 0
+    while at <= s.len() {
+        if at == s.len() || s.byte(at) == 9u8 {
+            if index > 0 {
+                let _ = d.w_ele(f, "tab")?
+            }
+            if at > start {
+                let t = d.w_ele(f, "t")?
+                let _ = d.xml.att_ns(t, "@xml", "space", .Str { value: "preserve".clone() })?
+                let _ = d.xml.txt(t, .Str { value: s[start..at].clone() })?
+            }
+            index += 1
+            start = at + 1
+        }
+        at += 1
+    }
+    f
+}
+
+// Word shows a line feed inside <w:t> as a space, so with browserLayout each <pre> line gets its own <w:t>.
+pub fn build_text_elements(mut d: html_to_docx.docx_document.Docx, text: html_to_docx.js.Val, preformatted: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Vec<html_to_docx.xml.Node> fails { html_to_docx.Error } {
+    let browser_layout = d.heap.get(options, "browserLayout").truthy()
+    if !preformatted.truthy() || !browser_layout {
+        let elem = build_text_element(mut d, text, options)?
+        return [elem]
+    }
+    let s = d.heap.text(text)
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        if s.byte(at) == 10u8 {
+            let end = if at > start && s.byte(at - 1) == 13u8 { at - 1 } else { at }
+            lines.push(s[start..end].clone())
+            start = at + 1
+        }
+        at += 1
+    }
+    lines.push(s[start..s.len()].clone())
+    let out: Vec<html_to_docx.xml.Node> = []
+    for i in 0..lines.len() {
+        if i > 0 {
+            let br = build_line_break(mut d, .Undefined)?
+            out.push(br)
+        }
+        let t = build_text_element(mut d, .Str { value: lines[i].clone() }, options.clone())?
+        out.push(t)
+    }
+    out
+}
+
+pub fn import_fragments(mut d: html_to_docx.docx_document.Docx, parent: html_to_docx.xml.Node, fragments: Vec<html_to_docx.xml.Node>) fails { html_to_docx.Error } {
+    for fragment in fragments { d.import(parent, fragment)? }
+}
+
+pub fn build_text_decoration(mut d: html_to_docx.docx_document.Docx, value: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let line = d.heap.get(value, "line")
+    if line == html_to_docx.js.str_val("underline") {
+        let f = d.w_fragment()?
+        let _ = append_underline(mut d, f, value)?
+        return f
+    }
+    if line == html_to_docx.js.str_val("line-through") {
+        return build_strike(mut d)?
+    }
+    // line has both: <w:strike> (slot 9) before <w:u> (slot 27), or Word drops one.
+    let f = d.w_fragment()?
+    let strike = d.w_ele(f, "strike")?
+    d.w_att(strike, "val", .Bool { value: true })?
+    let _ = append_underline(mut d, f, value)?
+    f
+}
+
+priv fn append_underline(mut d: html_to_docx.docx_document.Docx, parent: html_to_docx.xml.Node, value: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let u = d.w_ele(parent, "u")?
+    let style = d.heap.get(value, "style")
+    let val: html_to_docx.js.Val = if style.truthy() { style } else { .Str { value: "single".clone() } }
+    d.w_att(u, "val", val)?
+    let color = d.heap.get(value, "color")
+    if color.truthy() { d.w_att(u, "color", color)? }
+    parent
+}
+
+pub fn fixup_text_decoration_style(h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = match style { .Str(value) => value, _ => return .Undefined }
+    if s == "dotted" || s == "double" { return .Str { value: s.clone() } }
+    match s {
+        "solid" => .Str { value: "single".clone() },
+        "dashed" => .Str { value: "dash".clone() },
+        "wavy" => .Str { value: "wave".clone() },
+        _ => .Undefined,
+    }
+}
+
+pub fn fixup_text_decoration_line(h: html_to_docx.js.Heap, line: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = match line { .Str(value) => value, _ => return line.clone() }
+    if s == "overline" || s == "blink" { return .Str { value: "none".clone() } }
+    .Str { value: s.clone() }
+}
+
+// ---------------------------------------------------------------- lengths and font sizes
+
+// A unitless or percentage line-height is a multiple of a line, written with lineRule="auto".
+pub fn fixup_line_height(h: html_to_docx.js.Heap, line_height: html_to_docx.js.Val, font_size: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let _ = font_size
+    let n = h.number(line_height)
+    if n == n { return .Num { value: html_to_docx.js.round(n * 240.0) } }
+    let s = h.text(line_height)
+    if html_to_docx.unit_conversion.point_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.point_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.cm_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.inch_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.inch_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.js.round((html_to_docx.js.text_number(m) / 100.0) * 240.0) }
+    }
+    .Num { value: 240.0 }
+}
+
+pub fn resolve_em_line_height(mut h: html_to_docx.js.Heap, line_height: html_to_docx.js.Val, document_font_size: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = h.text(line_height)
+    let start = tb_skip_js_space(s, 0)
+    let parsed = match tb_unsigned_decimal(s, start) { .Some(p) => p, .None => return .Undefined }
+    let count = parsed.0
+    let at = tb_skip_js_space(s, parsed.1)
+    let unit = ""
+    if tb_match_ci(s, at, "rem") {
+        unit = "rem"
+        at += 3
+    } else if tb_match_ci(s, at, "em") {
+        unit = "em"
+        at += 2
+    } else {
+        return .Undefined
+    }
+    at = tb_skip_js_space(s, at)
+    if at != s.len() { return .Undefined }
+    let size = html_to_docx.js.text_number(count)
+    let out = h.object()
+    if std.text.ascii_lower_str(unit) == "em" {
+        h.set(out, "line", .Num { value: html_to_docx.js.round(size * 240.0) })
+        h.set(out, "lineRule", .Str { value: "auto".clone() })
+    } else {
+        let document_size = h.number(document_font_size)
+        h.set(out, "line", .Num { value: html_to_docx.unit_conversion.hip_to_twip(size * document_size) })
+        h.set(out, "lineRule", .Str { value: "atLeast".clone() })
+    }
+    out
+}
+
+pub fn fixup_line_height_for_1233(h: html_to_docx.js.Heap, line_height: html_to_docx.js.Val, font_size: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let n = h.number(line_height)
+    if n == n {
+        if font_size.truthy() {
+            let actual = n * h.number(font_size)
+            return .Num { value: html_to_docx.unit_conversion.hip_to_twip(actual) }
+        }
+        return .Num { value: n * 240.0 }
+    }
+    let s = h.text(line_height)
+    if html_to_docx.unit_conversion.point_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.point_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.cm_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.inch_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.inch_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.hip_to_twip((html_to_docx.js.text_number(m) * h.number(font_size)) / 100.0) }
+    }
+    .Num { value: 240.0 }
+}
+
+pub fn fixup_font_size(h: html_to_docx.js.Heap, font_size_string: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = h.text(font_size_string)
+    if html_to_docx.unit_conversion.point_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.point_to_hip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.pixel_to_hip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.cm_to_hip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.inch_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.inch_to_hip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(m) {
+        let doc_size = h.number(h.get(docx_document_instance, "fontSize"))
+        return .Num { value: (html_to_docx.js.text_number(m) * doc_size) / 100.0 }
+    }
+    .Undefined
+}
+
+// Returns undefined when unreadable, so the caller keeps the inherited size instead of falling back to 5pt.
+pub fn resolve_font_size(h: html_to_docx.js.Heap, font_size_string: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val, inherited_font_size: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let fixed = fixup_font_size(h, font_size_string, docx_document_instance)
+    match fixed {
+        .Num { value } => {
+            if std.f64.is_finite(value) {
+                if value == std.f64.trunc(value) { return .Num { value } }
+                return .Num { value: html_to_docx.js.round(value) }
+            }
+        },
+        _ => {},
+    }
+    let doc_font = if docx_document_instance.truthy() { h.get(docx_document_instance, "fontSize") } else { html_to_docx.js.Val.Undefined }
+    let document_font_size = if doc_font.truthy() { h.number(doc_font) } else { html_to_docx.constants.DEFAULT_FONT_SIZE }
+    let base_font_size = match inherited_font_size {
+        .Num { value } => if value > 0.0 { value } else { document_font_size },
+        _ => document_font_size,
+    }
+    let value = tb_lower_trim(h, font_size_string)
+    let resolved: Option<f64> = .None
+    let parsed = tb_unsigned_decimal(value, 0)
+    match parsed {
+        .Some(p) => {
+            let end = p.1
+            let unit = value[end..value.len()].clone()
+            if end < value.len() && (unit == "em" || unit == "rem") {
+                let count = html_to_docx.js.text_number(p.0)
+                let base = if unit == "rem" { document_font_size } else { base_font_size }
+                resolved = .Some(count * base)
+            }
+        },
+        .None => {},
+    }
+    if resolved.is_none() {
+        if value == "xx-small" { resolved = .Some((3.0 / 5.0) * document_font_size) }
+        else if value == "x-small" { resolved = .Some((3.0 / 4.0) * document_font_size) }
+        else if value == "small" { resolved = .Some((8.0 / 9.0) * document_font_size) }
+        else if value == "medium" { resolved = .Some(document_font_size) }
+        else if value == "large" { resolved = .Some((6.0 / 5.0) * document_font_size) }
+        else if value == "x-large" { resolved = .Some((3.0 / 2.0) * document_font_size) }
+        else if value == "xx-large" { resolved = .Some(2.0 * document_font_size) }
+        else if value == "xxx-large" { resolved = .Some(3.0 * document_font_size) }
+        else if value == "smaller" { resolved = .Some((1.0 / 1.2) * base_font_size) }
+        else if value == "larger" { resolved = .Some(1.2 * base_font_size) }
+    }
+    match resolved {
+        .Some(n) => if n > 0.0 { .Num { value: html_to_docx.js.round(n) } } else { html_to_docx.js.Val.Undefined },
+        .None => .Undefined,
+    }
+}
+
+pub fn fixup_row_height(h: html_to_docx.js.Heap, row_height_string: html_to_docx.js.Val, parent_height: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = h.text(row_height_string)
+    if html_to_docx.unit_conversion.point_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.point_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.cm_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.inch_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.inch_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(m) {
+        let parent = if parent_height is .Undefined { 0.0 } else { h.number(parent_height) }
+        return .Num { value: (html_to_docx.js.text_number(m) * parent) / 100.0 }
+    }
+    .Undefined
+}
+
+pub fn fixup_column_width(h: html_to_docx.js.Heap, column_width_string: html_to_docx.js.Val, parent_width: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = h.text(column_width_string)
+    if html_to_docx.unit_conversion.point_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.point_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.cm_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.inch_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.inch_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(m) {
+        let parent = if parent_width is .Undefined { 0.0 } else { h.number(parent_width) }
+        return .Num { value: (html_to_docx.js.text_number(m) * parent) / 100.0 }
+    }
+    .Undefined
+}
+
+pub fn fixup_margin(h: html_to_docx.js.Heap, margin_string: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = h.text(margin_string)
+    if html_to_docx.unit_conversion.point_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.point_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.cm_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.inch_match(s) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.inch_to_twip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(m) {
+        return .Str { value: m }
+    }
+    .Undefined
+}
+
+// Cell padding and table indent cannot store relative, auto or negative lengths.
+pub fn absolute_length_to_twip(h: html_to_docx.js.Heap, length_string: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if length_string is .Undefined || length_string is .Null { return .Undefined }
+    let s = html_to_docx.js.trim(h.text(length_string))
+    let parsed = match tb_unsigned_decimal(s, 0) { .Some(p) => p, .None => return .Undefined }
+    let count = parsed.0
+    let at = tb_skip_js_space(s, parsed.1)
+    let unit = ""
+    if tb_match_ci(s, at, "px") { unit = "px"; at += 2 }
+    else if tb_match_ci(s, at, "pt") { unit = "pt"; at += 2 }
+    else if tb_match_ci(s, at, "cm") { unit = "cm"; at += 2 }
+    else if tb_match_ci(s, at, "in") { unit = "in"; at += 2 }
+    if at != s.len() { return .Undefined }
+    let value = html_to_docx.js.text_number(count)
+    if !std.f64.is_finite(value) { return .Undefined }
+    match std.text.ascii_lower_str(unit) {
+        "px" => .Num { value: html_to_docx.unit_conversion.pixel_to_twip(value) },
+        "pt" => .Num { value: html_to_docx.unit_conversion.point_to_twip(value) },
+        "cm" => .Num { value: html_to_docx.unit_conversion.cm_to_twip(value) },
+        "in" => .Num { value: html_to_docx.unit_conversion.inch_to_twip(value) },
+        _ => if value == 0.0 { .Num { value: 0.0 } } else { html_to_docx.js.Val.Undefined },
+    }
+}
+
+pub fn fixup_paragraph_spacing(h: html_to_docx.js.Heap, margin_string: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let value = html_to_docx.js.trim(h.text(margin_string))
+    if tb_is_zero_literal(value) { return .Num { value: 0.0 } }
+    if value.starts_with("-") || html_to_docx.unit_conversion.percentage_match(value) is .Some(_) { return .Undefined }
+    let spacing = fixup_margin(h, .Str { value: value })
+    match spacing {
+        .Num { value: n } => if std.f64.is_finite(n) { .Num { value: n } } else { html_to_docx.js.Val.Undefined },
+        _ => .Undefined,
+    }
+}
+
+/// `/^(0+(\.0*)?|\.0+)$/`
+priv fn tb_is_zero_literal(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    if s.byte(0) == 46u8 {
+        i = 1
+        while i < s.len() && s.byte(i) == 48u8 { i += 1 }
+        return i == s.len() && s.len() > 1
+    }
+    while i < s.len() && s.byte(i) == 48u8 { i += 1 }
+    if i == 0 { return false }
+    if i == s.len() { return true }
+    if s.byte(i) != 46u8 { return false }
+    i += 1
+    while i < s.len() && s.byte(i) == 48u8 { i += 1 }
+    i == s.len()
+}
+
+pub fn default_font_size_of(h: html_to_docx.js.Heap, tag_name: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let tag = h.text(tag_name)
+    let level = ""
+    if tag.len() == 2 && tag.byte(0) == 104u8 && tag.byte(1) >= 49u8 && tag.byte(1) <= 54u8 {
+        level = tag[1..2].clone()
+    }
+    if !level.is_empty() {
+        let style = "heading$level"
+        let heading = if docx_document_instance.truthy() { h.get(docx_document_instance, "heading") } else { html_to_docx.js.Val.Undefined }
+        let entry = h.get(heading, style.clone())
+        let own = h.get(entry, "fontSize")
+        if own.truthy() { return own }
+        return .Num { value: tb_default_heading_size(level) }
+    }
+    let own = if docx_document_instance.truthy() { h.get(docx_document_instance, "fontSize") } else { html_to_docx.js.Val.Undefined }
+    if own.truthy() { return own }
+    .Num { value: html_to_docx.constants.DEFAULT_FONT_SIZE }
+}
+
+priv fn tb_default_heading_size(level: str) -> f64 {
+    match level {
+        "1" => 48.0,
+        "2" => 36.0,
+        "3" => 28.0,
+        "4" => 24.0,
+        "5" => 22.0,
+        _ => 20.0,
+    }
+}
+
+pub fn text_indent_to_twip(h: html_to_docx.js.Heap, text_indent: html_to_docx.js.Val, font_size: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let trimmed = html_to_docx.js.trim(h.text(text_indent))
+    if trimmed.is_empty() { return .Undefined }
+    let sign = ""
+    let length = trimmed.clone()
+    if trimmed.byte(0) == 43u8 || trimmed.byte(0) == 45u8 {
+        sign = trimmed[0..1].clone()
+        length = trimmed[1..trimmed.len()].clone()
+    }
+    if length.is_empty() { return .Undefined }
+    // `.` does not cross a line terminator in JavaScript.
+    for c in length.chars() {
+        let cp: u32 = c
+        if tb_is_line_terminator(cp) { return .Undefined }
+    }
+    let parsed = tb_unsigned_decimal(length, 0)
+    let is_em = false
+    let count = ""
+    let rem = false
+    match parsed {
+        .Some(p) => {
+            if p.1 + 3 == length.len() && tb_match_ci(length, p.1, "rem") {
+                is_em = true
+                count = p.0
+                rem = true
+            } else if p.1 + 2 == length.len() && tb_match_ci(length, p.1, "em") {
+                is_em = true
+                count = p.0
+                rem = false
+            }
+        },
+        .None => {},
+    }
+    let indent: html_to_docx.js.Val = .Undefined
+    if is_em {
+        let em_size = if rem {
+            let doc_size = if docx_document_instance.truthy() { h.get(docx_document_instance, "fontSize") } else { html_to_docx.js.Val.Undefined }
+            if doc_size.truthy() { h.number(doc_size) } else { html_to_docx.constants.DEFAULT_FONT_SIZE }
+        } else {
+            h.number(font_size)
+        }
+        indent = .Num { value: html_to_docx.unit_conversion.hip_to_twip(html_to_docx.js.text_number(count) * em_size) }
+    } else {
+        indent = absolute_length_to_twip(h, .Str { value: length })
+    }
+    if sign == "-" && indent.truthy() {
+        if indent is .Num { return .Num { value: -indent.value } }
+    }
+    indent
+}
+
+pub fn text_indent_of(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if !html_to_docx.vdom.is_vnode(h, v_node) { return .Undefined }
+    let tag = h.text(h.get(v_node, "tagName"))
+    if !(tag == "p" || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6") { return .Undefined }
+    let props = h.get(v_node, "properties")
+    let style = h.get(props, "style")
+    let text_indent = h.get(style, "text-indent")
+    if !text_indent.truthy() { return .Undefined }
+    if h.get(attributes, "numbering").truthy() || h.get(attributes, "checklist").truthy() { return .Undefined }
+    let attr_font = h.get(attributes, "fontSize")
+    let font_size = if attr_font.truthy() { attr_font } else { default_font_size_of(h, h.get(v_node, "tagName"), docx_document_instance) }
+    text_indent_to_twip(h, text_indent, font_size, docx_document_instance)
+}
+
+// ---------------------------------------------------------------- colors and inheritance
+
+// White on white stays: it is a way to hide text on purpose.
+pub fn is_dark_on_dark(h: html_to_docx.js.Heap, color: html_to_docx.js.Val, background: html_to_docx.js.Val) -> bool {
+    if !(color.truthy() && background.truthy()) { return false }
+    let c = match color { .Str(s) => s.clone(), _ => return false }
+    let b = match background { .Str(s) => s.clone(), _ => return false }
+    if html_to_docx.color_conversion.is_light_color(b.clone()) { return false }
+    html_to_docx.color_conversion.contrast_of([c, b]) < html_to_docx.color_conversion.MINIMUM_CONTRAST
+}
+
+// The last background a style writes; one that cannot be read, such as `none`, is black.
+pub fn written_background(h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if !style.truthy() { return .Undefined }
+    let found: html_to_docx.js.Val = .Undefined
+    for key in h.keys(style) {
+        if key != "background" && key != "background-color" { continue }
+        let value = h.get(style, key)
+        let colorless = match value { .Str(s) => tb_is_colorless(s), _ => false }
+        if colorless { continue }
+        found = value
+    }
+    if found is .Undefined { return .Undefined }
+    if !found.truthy() { return found }
+    .Str { value: html_to_docx.color_conversion.fixup_color_code(h.text(found)) }
+}
+
+priv fn tb_writes_background(tag: str) -> bool {
+    match tag {
+        "p" | "pre" | "ul" | "ol" | "li" | "tr" | "td" | "th" | "span" | "a" | "b" | "strong" |
+        "i" | "em" | "u" | "ins" | "s" | "strike" | "del" | "sub" | "sup" | "mark" | "code" => true,
+        _ => tag.starts_with("h") && tag.len() == 2 && tag.byte(1) >= 49u8 && tag.byte(1) <= 54u8,
+    }
+}
+
+// The background of any other element is not written: what is in it is on white paper.
+pub fn can_inherit_color(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, color: html_to_docx.js.Val) -> bool {
+    let tag = h.text(h.get(v_node, "tagName"))
+    let background = "ffffff".clone()
+    if tb_writes_background(tag) {
+        let props = h.get(v_node, "properties")
+        let style = h.get(props, "style")
+        let written = written_background(h, style)
+        if written.truthy() { background = h.text(written) }
+    }
+    let fore = html_to_docx.color_conversion.fixup_color_code(h.text(color))
+    html_to_docx.color_conversion.contrast_of([fore, background]) >= html_to_docx.color_conversion.MINIMUM_CONTRAST
+}
+
+priv fn tb_percentage_number(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> Option<str> {
+    let text = html_to_docx.js.trim(h.text(value))
+    if !text.ends_with("%") { return .None }
+    let body = text[0..text.len() - 1].clone()
+    if body.is_empty() { return .None }
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || b == 46u8) { return .None }
+    }
+    .Some(body)
+}
+
+// browserLayout only: 1.23.3 dropped inherited styles. Font sizes become absolute on the way down.
+pub fn cascade_styles(mut h: html_to_docx.js.Heap, parent_vnode: html_to_docx.js.Val, child_vnodes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) {
+    let parent_props = h.get(parent_vnode, "properties")
+    let parent_style = h.get(parent_props, "style")
+    let inherited = html_to_docx.style.pick_inherited_styles(mut h, parent_style)
+    if !inherited.truthy() { return }
+    if !h.get(layout_of(mut h, docx_document_instance.clone()), "browserLayout").truthy() { return }
+    let inherited_font_size = resolve_font_size(h, h.get(inherited, "font-size"), docx_document_instance.clone(), .Undefined)
+    if inherited_font_size.truthy() {
+        let half = h.number(inherited_font_size.clone()) / 2.0
+        h.set(inherited, "font-size", .Str { value: "${html_to_docx.js.number_text(half)}pt" })
+    }
+    let inherited_indent = h.get(inherited, "text-indent")
+    if inherited_indent.truthy() {
+        let font_size = if inherited_font_size.truthy() {
+            inherited_font_size.clone()
+        } else {
+            default_font_size_of(h, h.get(parent_vnode, "tagName"), docx_document_instance.clone())
+        }
+        let text_indent = text_indent_to_twip(h, inherited_indent, font_size, docx_document_instance.clone())
+        if !(text_indent is .Undefined) {
+            let points = h.number(text_indent) / 20.0
+            h.set(inherited, "text-indent", .Str { value: "${html_to_docx.js.number_text(points)}pt" })
+        }
+    }
+    let color = h.get(inherited, "color")
+    let without_color = h.object()
+    for key in h.keys(inherited) {
+        if key == "color" { continue }
+        h.set(without_color, key, h.get(inherited, key))
+    }
+    let kids = h.items(child_vnodes)
+    for child in kids {
+        if !html_to_docx.vdom.is_vnode(h, child) { continue }
+        let own_style = h.get(h.get(child, "properties"), "style")
+        if inherited_font_size.truthy() && own_style.truthy() && h.get(own_style, "font-size").truthy() {
+            let own_fs = h.get(own_style, "font-size")
+            let percentage = tb_percentage_number(h, own_fs.clone())
+            let size_string: html_to_docx.js.Val = match percentage {
+                .Some(p) => {
+                    let fraction = html_to_docx.js.text_number(p) / 100.0
+                    .Str { value: "${html_to_docx.js.number_text(fraction)}em" }
+                },
+                .None => own_fs,
+            }
+            let own_size = resolve_font_size(h, size_string, docx_document_instance.clone(), inherited_font_size.clone())
+            let chosen = if own_size.truthy() { own_size } else { inherited_font_size.clone() }
+            let half = h.number(chosen) / 2.0
+            h.set(own_style, "font-size", .Str { value: "${html_to_docx.js.number_text(half)}pt" })
+        }
+        let use_inherited = if color.truthy() && !can_inherit_color(h, child, color.clone()) { without_color.clone() } else { inherited.clone() }
+        html_to_docx.style.apply_inherited_styles(mut h, child, use_inherited)
+    }
+}
+
+// ---------------------------------------------------------------- borders: padding, paragraphs, rules
+
+/// `/\s+/` split after JavaScript trim.
+priv fn tb_split_js_space(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let trimmed = html_to_docx.js.trim(s)
+    if trimmed.is_empty() {
+        out.push("".clone())
+        return out
+    }
+    let at: u64 = 0
+    while at < trimmed.len() {
+        let d = std.text.decode_char(trimmed, at)
+        let c: u32 = d.c
+        if html_to_docx.js.is_space(c) { at += d.len; continue }
+        let start = at
+        while at < trimmed.len() {
+            let e = std.text.decode_char(trimmed, at)
+            let cp: u32 = e.c
+            if html_to_docx.js.is_space(cp) { break }
+            at += e.len
+        }
+        out.push(trimmed[start..at].clone())
+    }
+    out
+}
+
+pub fn parse_cell_padding(mut h: html_to_docx.js.Heap, property_name: html_to_docx.js.Val, value: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let name = h.text(property_name)
+    if name != "padding" {
+        let side_margin = absolute_length_to_twip(h, value)
+        if side_margin is .Undefined { return .Undefined }
+        let raw_from = if name.len() >= 8 { 8 } else { name.len() }
+        let from = name.floor_char_boundary(raw_from)
+        let key = name[from..name.len()].clone()
+        let out = h.object()
+        h.set(out, key, side_margin)
+        return out
+    }
+    let parts = tb_split_js_space(h.text(value))
+    if parts.len() > 4 { return .Undefined }
+    // A broken declaration is dropped whole rather than applied by halves.
+    let lengths: Vec<html_to_docx.js.Val> = []
+    for part in parts {
+        let length = absolute_length_to_twip(h, .Str { value: part.clone() })
+        if length is .Undefined { return .Undefined }
+        lengths.push(length)
+    }
+    let top = lengths[0].clone()
+    let right = if lengths.len() >= 2 { lengths[1].clone() } else { top.clone() }
+    let bottom = if lengths.len() >= 3 { lengths[2].clone() } else { top.clone() }
+    let left = if lengths.len() >= 4 { lengths[3].clone() } else { right.clone() }
+    let out = h.object()
+    h.set(out, "top", top)
+    h.set(out, "right", right)
+    h.set(out, "bottom", bottom)
+    h.set(out, "left", left)
+    out
+}
+
+pub fn border_width_to_eighth_points(h: html_to_docx.js.Heap, token: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let text = h.text(token)
+    if text == "thin" { return .Num { value: 6.0 } }
+    if text == "medium" { return .Num { value: 18.0 } }
+    if text == "thick" { return .Num { value: 30.0 } }
+    let parsed = match tb_unsigned_decimal(text, 0) { .Some(p) => p, .None => return .Undefined }
+    let count = parsed.0
+    let at = parsed.1
+    let unit = ""
+    if at == text.len() {
+        unit = ""
+    } else if at + 2 == text.len() && (tb_match_ci(text, at, "px") || tb_match_ci(text, at, "pt") || tb_match_ci(text, at, "cm") || tb_match_ci(text, at, "in")) {
+        unit = std.text.ascii_lower_str(text[at..at + 2].clone())
+    } else {
+        return .Undefined
+    }
+    let value = html_to_docx.js.text_number(count)
+    if unit.is_empty() && value != 0.0 { return .Undefined }
+    let points_per_unit = if unit == "px" { 0.75 } else if unit == "pt" { 1.0 } else if unit == "cm" { 72.0 / 2.54 } else if unit == "in" { 72.0 } else { 0.0 }
+    .Num { value: value * points_per_unit * 8.0 }
+}
+
+/// `/[^\s(]+\([^)]*\)|[^\s]+/g`
+priv fn tb_paragraph_border_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = tb_skip_js_space(s, 0)
+    while at < s.len() {
+        let start = at
+        let j = at
+        while j < s.len() {
+            let d = std.text.decode_char(s, j)
+            let c: u32 = d.c
+            if html_to_docx.js.is_space(c) || c == 40u32 { break }
+            j += d.len
+        }
+        if j > start && j < s.len() && s.byte(j) == 40u8 {
+            let k = j + 1
+            let close: Option<u64> = .None
+            while k < s.len() {
+                if s.byte(k) == 41u8 { close = .Some(k); break }
+                k += 1
+            }
+            if close is .Some(pos) {
+                out.push(s[start..pos + 1].clone())
+                at = tb_skip_js_space(s, pos + 1)
+                continue
+            }
+        }
+        let k = start
+        while k < s.len() {
+            let d = std.text.decode_char(s, k)
+            let c: u32 = d.c
+            if html_to_docx.js.is_space(c) { break }
+            k += d.len
+        }
+        out.push(s[start..k].clone())
+        at = tb_skip_js_space(s, k)
+    }
+    out
+}
+
+// Parses CSS `<width> <style> <color>` in any order; none/hidden or a missing style draws no border.
+pub fn parse_paragraph_border(mut h: html_to_docx.js.Heap, border_string: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let text = h.text(border_string)
+    let tokens = tb_paragraph_border_tokens(text)
+    let has_stroke = false
+    let stroke = ""
+    let size = 18.0
+    let color = "auto".clone()
+    for token in tokens {
+        let lower = std.text.lower(token.clone())
+        let width = border_width_to_eighth_points(h, .Str { value: lower.clone() })
+        if lower == "none" || lower == "hidden" {
+            has_stroke = false
+        } else if lower == "solid" {
+            has_stroke = true; stroke = "single".clone()
+        } else if lower == "dashed" {
+            has_stroke = true; stroke = "dashed".clone()
+        } else if lower == "dotted" {
+            has_stroke = true; stroke = "dotted".clone()
+        } else if lower == "double" {
+            has_stroke = true; stroke = "double".clone()
+        } else if lower == "groove" || lower == "ridge" || lower == "inset" || lower == "outset" {
+            has_stroke = true; stroke = "single".clone()
+        } else if width is .Num {
+            match width { .Num { value } => size = value, _ => {} }
+        } else if html_to_docx.color_conversion.is_color_code(token.clone()) {
+            color = std.text.upper(html_to_docx.color_conversion.fixup_color_code(token))
+        }
+    }
+    if !has_stroke || size <= 0.0 { return .Null }
+    let rounded = html_to_docx.js.round(size)
+    let bounded = if rounded != rounded { rounded } else if rounded < 2.0 { 2.0 } else if rounded > 96.0 { 96.0 } else { rounded }
+    let out = h.object()
+    h.set(out, "stroke", .Str { value: stroke })
+    h.set(out, "size", .Num { value: bounded })
+    h.set(out, "spacing", .Num { value: 1.0 })
+    h.set(out, "color", .Str { value: color })
+    out
+}
+
+/// `/[^\s(]+(?:\([^()]*\))?/g`
+priv fn tb_border_longhand_values(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let d0 = std.text.decode_char(s, at)
+        let c0: u32 = d0.c
+        if html_to_docx.js.is_space(c0) || c0 == 40u32 {
+            at += d0.len
+            continue
+        }
+        let start = at
+        while at < s.len() {
+            let d = std.text.decode_char(s, at)
+            let c: u32 = d.c
+            if html_to_docx.js.is_space(c) || c == 40u32 { break }
+            at += d.len
+        }
+        if at < s.len() && s.byte(at) == 40u8 {
+            let j = at + 1
+            let close: Option<u64> = .None
+            while j < s.len() {
+                let d = std.text.decode_char(s, j)
+                let c: u32 = d.c
+                if c == 40u32 { break }
+                if c == 41u32 { close = .Some(j); break }
+                j += d.len
+            }
+            if close is .Some(pos) { at = pos + 1 }
+        }
+        out.push(s[start..at].clone())
+    }
+    out
+}
+
+/// `/^border(?:-(top|bottom))?(-(?:width|style|color))?$/`
+priv fn tb_border_property(property: str) -> Option<(str, bool)> {
+    if !property.starts_with("border") { return .None }
+    let rest = property[6..property.len()].clone()
+    if rest.is_empty() { return .Some(("".clone(), false)) }
+    if rest == "-width" || rest == "-style" || rest == "-color" { return .Some(("".clone(), true)) }
+    for side in ["top", "bottom"] {
+        let prefix = "-${side}"
+        if rest == prefix { return .Some((side.clone(), false)) }
+        if rest.starts_with(prefix) {
+            let tail_at = prefix.len()
+            if tail_at < rest.len() && rest.byte(tail_at) == 45u8 {
+                let tail = rest[tail_at + 1..rest.len()].clone()
+                if tail == "width" || tail == "style" || tail == "color" { return .Some((side.clone(), true)) }
+            }
+        }
+    }
+    .None
+}
+
+// A browser draws an <hr> as an empty box: a bar with height and fill, else its top or bottom border.
+pub fn horizontal_rule_line(mut h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let height_text = html_to_docx.js.trim(h.text(h.get(style, "height")))
+    let height_val = border_width_to_eighth_points(h, .Str { value: height_text })
+    let height = match height_val { .Num { value } => value, _ => std.f64.NAN }
+    let fill: html_to_docx.js.Val = .Undefined
+    let has_fill = false
+    for key in ["background-color", "background"] {
+        let color = h.get(style, key)
+        if !color.truthy() { continue }
+        let colorless = match color { .Str(s) => tb_is_colorless(s), _ => false }
+        if colorless { continue }
+        let code = match color { .Str(s) => html_to_docx.color_conversion.is_color_code(s), _ => false }
+        if code { fill = color; has_fill = true; break }
+    }
+    if height > 0.0 && has_fill {
+        let border_str = "${html_to_docx.js.number_text(height / 8.0)}pt solid ${h.text(fill)}"
+        return parse_paragraph_border(mut h, .Str { value: border_str })
+    }
+    let style_color = h.get(style, "color")
+    let color_text = if style_color.truthy() { h.text(style_color) } else { "gray".clone() }
+    let top = "1px solid $color_text"
+    let bottom = top.clone()
+    for property in h.keys(style) {
+        let matched = tb_border_property(property.clone())
+        let (side, longhand) = match matched { .Some(pair) => pair, .None => continue }
+        let value = h.get(style, property)
+        let tokens = tb_border_longhand_values(h.text(value))
+        let first_token: html_to_docx.js.Val = if tokens.len() > 0 { .Str { value: tokens[0].clone() } } else { .Undefined }
+        let per_side = longhand && side.is_empty()
+        let top_value: html_to_docx.js.Val = if per_side {
+            if tokens.len() > 0 { .Str { value: tokens[0].clone() } } else { .Undefined }
+        } else { value.clone() }
+        let bottom_value: html_to_docx.js.Val = if per_side {
+            if tokens.len() > 2 { .Str { value: tokens[2].clone() } } else { .Undefined }
+        } else { value.clone() }
+        let sides: Vec<str> = if side.is_empty() { ["top".clone(), "bottom".clone()].to_vec() } else { [side.clone()].to_vec() }
+        for key in sides {
+            let by_side = if key == "top" { top_value.clone() } else { bottom_value.clone() }
+            let added_val = if by_side.truthy() { by_side } else { first_token.clone() }
+            let added = h.text(added_val)
+            if longhand {
+                if key == "top" { top = "$top $added" } else { bottom = "$bottom $added" }
+            } else {
+                let composed = "$color_text $added"
+                if key == "top" { top = composed } else { bottom = composed }
+            }
+        }
+    }
+    let first = parse_paragraph_border(mut h, .Str { value: top })
+    if first.truthy() { return first }
+    parse_paragraph_border(mut h, .Str { value: bottom })
+}
+
+/// JavaScript `substring` by UTF-16 units, with clamping and swapping.
+priv fn tb_substring_utf16(s: str, start_in: i64, end_in: i64) -> str {
+    let total = html_to_docx.js.length(s).to_i64()
+    let a = if start_in < 0 { 0 } else if start_in > total { total } else { start_in }
+    let b = if end_in < 0 { 0 } else if end_in > total { total } else { end_in }
+    if a > b {
+        let t = a
+        a = b
+        b = t
+    }
+    let out = ""
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        let width: u64 = if c > 65535u32 { 2 } else { 1 }
+        let next = units + width
+        if units.to_i64() >= a && next.to_i64() <= b {
+            out.push(s[at..at + d.len])
+        }
+        units = next
+        at += d.len
+    }
+    out
+}
+
+priv fn tb_utf16_find(s: str, target: u8) -> i64 {
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        if c == target.to_u32() { return units.to_i64() }
+        units += if c > 65535u32 { 2 } else { 1 }
+        at += d.len
+    }
+    -1
+}
+
+pub fn horizontal_rule_paragraph(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let props = h.get(v_node, "properties")
+    let style = if props.truthy() { h.get(props, "style") } else { html_to_docx.js.Val.Undefined }
+    let actual_style = if style.truthy() { style } else { h.object() }
+    let paragraph_attributes = h.object()
+    if attributes.truthy() {
+        for key in h.keys(attributes) {
+            if key == "lineHeight" || key == "lineRule" { continue }
+            h.set(paragraph_attributes, key, h.get(attributes, key))
+        }
+    }
+    let border = horizontal_rule_line(mut h, actual_style.clone())
+    // Equal borders at spacing 0 are joined by Word; the one between two rules keeps both.
+    let line: html_to_docx.js.Val = if border.truthy() {
+        let made = h.object()
+        for key in h.keys(border) { h.set(made, key, h.get(border, key)) }
+        h.set(made, "spacing", .Num { value: 0.0 })
+        made
+    } else {
+        border.clone()
+    }
+    let resolved = resolve_font_size(h, h.get(actual_style, "font-size"), docx_document_instance.clone(), h.get(paragraph_attributes, "fontSize"))
+    let attr_font = h.get(paragraph_attributes, "fontSize")
+    let doc_font = h.get(docx_document_instance, "fontSize")
+    let font_size = if resolved.truthy() { resolved } else if attr_font.truthy() { attr_font } else { doc_font }
+    // The marker of a list item takes the size of the paragraph it is in.
+    let numbering = h.get(paragraph_attributes, "numbering")
+    let checklist = h.get(paragraph_attributes, "checklist")
+    let is_continuation = h.get(paragraph_attributes, "isContinuation")
+    let has_marker = (numbering.truthy() || checklist.truthy()) && !is_continuation.truthy()
+    let half_an_em = "${html_to_docx.js.number_text(h.number(font_size) / 4.0)}pt"
+    let style_out = h.object()
+    h.set(style_out, "margin-top", .Str { value: half_an_em.clone() })
+    h.set(style_out, "margin-bottom", .Str { value: half_an_em.clone() })
+    if !has_marker { h.set(style_out, "font-size", .Str { value: "1pt".clone() }) }
+    for property in h.keys(actual_style) {
+        if property.starts_with("margin") || property.starts_with("page-break") {
+            h.set(style_out, property, h.get(actual_style, property))
+        }
+    }
+    let vnode_props = h.object()
+    h.set(vnode_props, "style", style_out)
+    let new_vnode = html_to_docx.vdom.vnode(mut h, .Str { value: "p".clone() }, vnode_props, .Undefined)
+    let attributes_out = h.object()
+    for key in h.keys(paragraph_attributes) { h.set(attributes_out, key, h.get(paragraph_attributes, key)) }
+    if line.truthy() {
+        let borders = h.object()
+        h.set(borders, "bottom", line.clone())
+        h.set(borders, "between", line.clone())
+        h.set(attributes_out, "paragraphBorders", borders)
+    }
+    let out = h.object()
+    h.set(out, "vNode", new_vnode)
+    h.set(out, "attributes", attributes_out)
+    out
+}
+
+pub fn border_style_parser(h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let s = match style { .Str(value) => value.clone(), _ => return .Str { value: "single".clone() } }
+    if tb_is_listed(s.clone(), ["dashed", "dotted", "double", "inset", "outset", "none"]) {
+        return .Str { value: s }
+    }
+    if s == "hidden" { return .Str { value: "nil".clone() } }
+    .Str { value: "single".clone() }
+}
+
+pub fn border_size_parser(h: html_to_docx.js.Heap, border_size: html_to_docx.js.Val, exact_pixel_borders: bool) -> html_to_docx.js.Val {
+    let text = h.text(border_size)
+    if html_to_docx.unit_conversion.point_match(text.clone()) is .Some(m) {
+        return .Num { value: html_to_docx.unit_conversion.point_to_eip(html_to_docx.js.text_number(m)) }
+    }
+    if html_to_docx.unit_conversion.pixel_match(text) is .Some(m) {
+        let value = html_to_docx.js.text_number(m)
+        if exact_pixel_borders { return .Num { value: html_to_docx.unit_conversion.pixel_to_eip_exact(value) } }
+        return .Num { value: html_to_docx.unit_conversion.pixel_to_eip(value) }
+    }
+    border_size.clone()
+}
+
+/// `borderString.split(' ')`
+priv fn tb_split_single_space(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        if s.byte(at) == 32u8 {
+            out.push(s[start..at].clone())
+            start = at + 1
+        }
+        at += 1
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+pub fn css_border_parser(mut h: html_to_docx.js.Heap, border_string: html_to_docx.js.Val, default_border_options: html_to_docx.js.Val, exact_pixel_borders: bool) -> html_to_docx.js.Val {
+    let text = h.text(border_string)
+    let tokens = tb_split_single_space(text.clone())
+    let defaults: html_to_docx.js.Val = if default_border_options is .Undefined {
+        let made = h.object()
+        h.set(made, "size", .Num { value: 0.0 })
+        h.set(made, "stroke", .Str { value: "single".clone() })
+        h.set(made, "color", .Str { value: "000000".clone() })
+        made
+    } else {
+        default_border_options.clone()
+    }
+    let out_size = h.get(defaults, "size")
+    let out_stroke = h.get(defaults, "stroke")
+    let out_color = h.get(defaults, "color")
+    let accepted = ["solid", "dashed", "dotted", "double", "groove", "ridges", "inset", "outset", "hidden", "none", "windowtext"]
+    for token in tokens.clone() {
+        if tb_is_listed(token.clone(), accepted) {
+            out_stroke = border_style_parser(h, .Str { value: token.clone() })
+        } else if html_to_docx.unit_conversion.point_match(token.clone()) is .Some(m) {
+            out_size = .Num { value: html_to_docx.unit_conversion.point_to_eip(html_to_docx.js.text_number(m)) }
+        } else if html_to_docx.unit_conversion.pixel_match(token.clone()) is .Some(m) {
+            let value = html_to_docx.js.text_number(m)
+            if exact_pixel_borders {
+                out_size = .Num { value: html_to_docx.unit_conversion.pixel_to_eip_exact(value) }
+            } else {
+                out_size = .Num { value: html_to_docx.unit_conversion.pixel_to_eip(value) }
+            }
+        } else {
+            out_color = .Str { value: std.text.upper(html_to_docx.color_conversion.fixup_color_code(token.clone())) }
+        }
+    }
+    let color = if tokens.len() != 3 {
+        let opening = tb_utf16_find(text.clone(), 40u8)
+        let closing = tb_utf16_find(text.clone(), 41u8)
+        let sub = tb_substring_utf16(text, opening - 3i64, closing + 1i64)
+        html_to_docx.js.Val.Str { value: std.text.upper(html_to_docx.color_conversion.fixup_color_code(sub)) }
+    } else {
+        out_color
+    }
+    let items: Vec<html_to_docx.js.Val> = [out_size, out_stroke, color]
+    h.list(items)
+}
+
+priv fn tb_colorless_val(v: html_to_docx.js.Val) -> bool {
+    match v { .Str(s) => tb_is_colorless(s), _ => false }
+}
+
+priv fn tb_val_listed(v: html_to_docx.js.Val, names: [str]) -> bool {
+    match v { .Str(s) => tb_is_listed(s, names), _ => false }
+}
+
+priv fn tb_is_zero_or_truthy(v: html_to_docx.js.Val) -> bool {
+    match v {
+        .Num { value } => value == 0.0 || (value == value && value != 0.0),
+        _ => v.truthy(),
+    }
+}
+
+/// `/^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*(px|pt|cm|in)\s*$/i`
+priv fn tb_absolute_line_height(s: str) -> bool {
+    let start = tb_skip_js_space(s, 0)
+    let parsed = match tb_unsigned_decimal(s, start) { .Some(p) => p, .None => return false }
+    let at = tb_skip_js_space(s, parsed.1)
+    if at + 2 > s.len() { return false }
+    if !(tb_match_ci(s, at, "px") || tb_match_ci(s, at, "pt") || tb_match_ci(s, at, "cm") || tb_match_ci(s, at, "in")) {
+        return false
+    }
+    tb_skip_js_space(s, at + 2) == s.len()
+}
+
+priv fn tb_create_font(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val, font_family: str) -> html_to_docx.js.Val {
+    let fallback = h.get(docx_document_instance, "font")
+    let found = html_to_docx.font_family_conversion.font_family_to_table_object(font_family, h.text(fallback))
+    let end: u64 = 0
+    let units: u64 = 0
+    while end < found.font_name.len() {
+        let c = std.text.decode_char(found.font_name, end)
+        units += if c.len == 4 { 2 } else { 1 }
+        if units > 100 { break }
+        end += c.len
+    }
+    let name = found.font_name[0..end].clone()
+    let object = h.object()
+    h.set(object, "fontName", .Str { value: name.clone() })
+    h.set(object, "genericFontName", .Str { value: found.generic_font_name.clone() })
+    let fonts = h.get(docx_document_instance, "fontTableObjects")
+    h.push(fonts, object)
+    .Str { value: name }
+}
+
+pub fn modified_style_attributes_builder(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let modified = h.spread(attributes)
+    let browser_layout = docx_document_instance.truthy() && h.get(docx_document_instance, "browserLayout").truthy()
+    let vnode = html_to_docx.vdom.is_vnode(h, v_node)
+    let props = h.get(v_node, "properties")
+    let vnode_style = if vnode && props.truthy() { h.get(props, "style") } else { html_to_docx.js.Val.Undefined }
+    if vnode && props.truthy() && vnode_style.truthy() {
+        let tag_name = h.text(h.get(v_node, "tagName"))
+        for vnode_style_key in h.keys(vnode_style) {
+            let vnode_style_value = h.get(vnode_style, vnode_style_key.clone())
+            if vnode_style_key == "color" {
+                if !tb_colorless_val(vnode_style_value.clone()) {
+                    h.set(modified, "color", .Str { value: html_to_docx.color_conversion.fixup_color_code(h.text(vnode_style_value)) })
+                }
+            } else if vnode_style_key == "background-color" {
+                if !tb_colorless_val(vnode_style_value.clone()) {
+                    h.set(modified, "backgroundColor", .Str { value: html_to_docx.color_conversion.fixup_color_code(h.text(vnode_style_value)) })
+                }
+            } else if vnode_style_key == "background" {
+                if !tb_colorless_val(vnode_style_value.clone()) {
+                    h.set(modified, "backgroundColor", .Str { value: html_to_docx.color_conversion.fixup_color_code(h.text(vnode_style_value)) })
+                }
+            } else if vnode_style_key == "vertical-align" {
+                if tb_val_listed(vnode_style_value.clone(), ["top", "middle", "bottom"]) {
+                    h.set(modified, "verticalAlign", vnode_style_value.clone())
+                }
+            } else if vnode_style_key == "text-align" {
+                if tb_val_listed(vnode_style_value.clone(), ["left", "right", "center", "justify"]) {
+                    h.set(modified, "textAlign", vnode_style_value.clone())
+                }
+            } else if vnode_style_key == "font-weight" && !browser_layout {
+                if vnode_style_value == html_to_docx.js.str_val("bold") {
+                    h.set(modified, "strong", vnode_style_value.clone())
+                }
+            } else if vnode_style_key == "font-weight" {
+                // Word has bold and not-bold: 600 and up is bold; not-bold stays false to switch off a heading.
+                let weight = tb_lower_trim(h, vnode_style_value.clone())
+                let numeric = html_to_docx.js.text_number(weight.clone())
+                if weight == "bold" || weight == "bolder" || numeric >= 600.0 {
+                    h.set(modified, "strong", vnode_style_value.clone())
+                } else if weight == "normal" || weight == "lighter" || numeric > 0.0 {
+                    h.set(modified, "strong", .Bool { value: false })
+                }
+            } else if vnode_style_key == "font-style" && browser_layout {
+                // `normal` stays false, as font-weight's does, to switch off an enclosing <em> or span.
+                let style = tb_lower_trim(h, vnode_style_value.clone())
+                if style == "italic" || style.starts_with("oblique") {
+                    h.set(modified, "i", .Bool { value: true })
+                } else if style == "normal" {
+                    h.set(modified, "i", .Bool { value: false })
+                }
+            } else if vnode_style_key == "font-family" {
+                let font = tb_create_font(mut h, docx_document_instance.clone(), h.text(vnode_style_value))
+                h.set(modified, "font", font)
+                h.set(modified, "eastAsiaFont", .Bool { value: browser_layout })
+            } else if vnode_style_key == "font-size" && !browser_layout {
+                let fixed = fixup_font_size(h, vnode_style_value.clone(), docx_document_instance.clone())
+                h.set(modified, "fontSize", fixed)
+            } else if vnode_style_key == "font-size" {
+                let inherited = h.get(modified, "fontSize")
+                let size = resolve_font_size(h, vnode_style_value.clone(), docx_document_instance.clone(), inherited)
+                if !(size is .Undefined) { h.set(modified, "fontSize", size) }
+            } else if vnode_style_key == "line-height" && !browser_layout {
+                let own_font_size = h.get(vnode_style, "font-size")
+                let font_size_val: html_to_docx.js.Val = if own_font_size.truthy() {
+                    fixup_font_size(h, own_font_size, docx_document_instance.clone())
+                } else { .Null }
+                let fixed = fixup_line_height_for_1233(h, vnode_style_value.clone(), font_size_val)
+                h.set(modified, "lineHeight", fixed)
+            } else if vnode_style_key == "line-height" {
+                let doc_font = if docx_document_instance.truthy() { h.get(docx_document_instance, "fontSize") } else { html_to_docx.js.Val.Undefined }
+                let document_font_size = if doc_font.truthy() { doc_font } else { html_to_docx.js.Val.Num { value: html_to_docx.constants.DEFAULT_FONT_SIZE } }
+                let em_line = resolve_em_line_height(mut h, vnode_style_value.clone(), document_font_size)
+                let line_value = if em_line.truthy() {
+                    h.get(em_line, "line")
+                } else {
+                    fixup_line_height(h, vnode_style_value.clone(), .Undefined)
+                }
+                h.set(modified, "lineHeight", line_value)
+                // An absolute line-height is a height, not a multiple of a line.
+                let rule_at_least = em_line.truthy() && h.get(em_line, "lineRule") == html_to_docx.js.str_val("atLeast")
+                if tb_absolute_line_height(h.text(vnode_style_value)) || rule_at_least {
+                    h.set(modified, "lineRule", .Str { value: "atLeast".clone() })
+                } else {
+                    h.delete(modified, "lineRule")
+                }
+            } else if vnode_style_key == "margin" {
+                let margin_parts = tb_split_single_space(h.text(vnode_style_value))
+                let v_top: html_to_docx.js.Val = .Num { value: 0.0 }
+                let v_bottom: html_to_docx.js.Val = .Num { value: 0.0 }
+                let v_left: html_to_docx.js.Val = .Num { value: 0.0 }
+                let v_right: html_to_docx.js.Val = .Num { value: 0.0 }
+                if margin_parts.len() == 1 {
+                    let fixed = fixup_margin(h, .Str { value: margin_parts.get_cloned(0) ?? "" })
+                    v_top = fixed.clone()
+                    v_bottom = fixed.clone()
+                    v_left = fixed.clone()
+                    v_right = fixed
+                } else if margin_parts.len() == 2 {
+                    let vertical = fixup_margin(h, .Str { value: margin_parts.get_cloned(0) ?? "" })
+                    let horizontal = fixup_margin(h, .Str { value: margin_parts.get_cloned(1) ?? "" })
+                    v_top = vertical.clone()
+                    v_bottom = vertical
+                    v_left = horizontal.clone()
+                    v_right = horizontal
+                } else if margin_parts.len() == 3 {
+                    v_top = fixup_margin(h, .Str { value: margin_parts.get_cloned(0) ?? "" })
+                    v_bottom = fixup_margin(h, .Str { value: margin_parts.get_cloned(2) ?? "" })
+                    v_right = fixup_margin(h, .Str { value: margin_parts.get_cloned(1) ?? "" })
+                    v_left = v_right.clone()
+                } else if margin_parts.len() == 4 {
+                    v_top = fixup_margin(h, .Str { value: margin_parts.get_cloned(0) ?? "" })
+                    v_right = fixup_margin(h, .Str { value: margin_parts.get_cloned(1) ?? "" })
+                    v_bottom = fixup_margin(h, .Str { value: margin_parts.get_cloned(2) ?? "" })
+                    v_left = fixup_margin(h, .Str { value: margin_parts.get_cloned(3) ?? "" })
+                }
+                let indentation = h.object()
+                h.set(indentation, "left", v_left.clone())
+                h.set(indentation, "right", v_right.clone())
+                if tb_is_zero_or_truthy(v_left.clone()) || tb_is_zero_or_truthy(v_right.clone()) {
+                    h.set(modified, "indentation", indentation)
+                }
+                if browser_layout && tb_is_listed(tag_name.clone(), ["p", "h1", "h2", "h3", "h4", "h5", "h6", "li"]) {
+                    let top_part = margin_parts.get_cloned(0) ?? ""
+                    let bottom_part = if margin_parts.len() >= 3 { margin_parts.get_cloned(2) ?? "" } else { top_part.clone() }
+                    let before_spacing = fixup_paragraph_spacing(h, .Str { value: top_part })
+                    let after_spacing = fixup_paragraph_spacing(h, .Str { value: bottom_part })
+                    if tb_is_zero_or_truthy(before_spacing.clone()) { h.set(modified, "beforeSpacing", before_spacing) }
+                    if tb_is_zero_or_truthy(after_spacing.clone()) { h.set(modified, "afterSpacing", after_spacing) }
+                } else if tb_is_zero_or_truthy(v_bottom.clone()) {
+                    h.set(modified, "afterSpacing", v_bottom)
+                }
+            } else if vnode_style_key == "margin-left" || vnode_style_key == "margin-right" {
+                let left_margin = fixup_margin(h, h.get(vnode_style, "margin-left"))
+                let right_margin = fixup_margin(h, h.get(vnode_style, "margin-right"))
+                let indentation = h.object()
+                if tb_is_zero_or_truthy(left_margin.clone()) { h.set(indentation, "left", left_margin.clone()) }
+                if tb_is_zero_or_truthy(right_margin.clone()) { h.set(indentation, "right", right_margin.clone()) }
+                if tb_is_zero_or_truthy(left_margin) || tb_is_zero_or_truthy(right_margin) {
+                    h.set(modified, "indentation", indentation)
+                }
+            } else if vnode_style_key == "margin-top" && browser_layout {
+                if tb_is_listed(tag_name.clone(), ["p", "h1", "h2", "h3", "h4", "h5", "h6", "li"]) {
+                    let before_spacing = fixup_paragraph_spacing(h, vnode_style_value.clone())
+                    if tb_is_zero_or_truthy(before_spacing.clone()) { h.set(modified, "beforeSpacing", before_spacing) }
+                }
+            } else if vnode_style_key == "margin-bottom" {
+                if tag_name == "p" && !browser_layout {
+                    h.set(modified, "afterSpacing", fixup_margin(h, h.get(vnode_style, "margin-bottom")))
+                } else if browser_layout && tb_is_listed(tag_name.clone(), ["p", "h1", "h2", "h3", "h4", "h5", "h6", "li"]) {
+                    let after_spacing = fixup_paragraph_spacing(h, vnode_style_value.clone())
+                    if tb_is_zero_or_truthy(after_spacing.clone()) { h.set(modified, "afterSpacing", after_spacing) }
+                }
+            // Sides merge one declaration at a time in source order; a `padding-left: 0` cancels only left.
+            } else if browser_layout && tb_is_listed(vnode_style_key.clone(), ["padding", "padding-top", "padding-right", "padding-bottom", "padding-left"]) {
+                if tag_name == "td" || tag_name == "th" {
+                    let padding_sides = parse_cell_padding(mut h, .Str { value: vnode_style_key.clone() }, vnode_style_value.clone())
+                    if padding_sides.truthy() {
+                        let existing = h.get(modified, "cellMargin")
+                        let base = if existing.truthy() { h.spread(existing) } else { h.object() }
+                        for side_key in h.keys(padding_sides) {
+                            h.set(base, side_key.clone(), h.get(padding_sides, side_key.clone()))
+                        }
+                        h.set(modified, "cellMargin", base)
+                    }
+                }
+            } else if browser_layout && tb_is_listed(vnode_style_key.clone(), ["border", "border-top", "border-left", "border-bottom", "border-right"]) {
+                if tb_is_listed(tag_name.clone(), ["p", "h1", "h2", "h3", "h4", "h5", "h6", "li"]) {
+                    let paragraph_border = parse_paragraph_border(mut h, vnode_style_value.clone())
+                    let existing = h.get(modified, "paragraphBorders")
+                    let paragraph_borders = if existing.truthy() { h.spread(existing) } else { h.object() }
+                    let sides: Vec<str> = if vnode_style_key == "border" {
+                        ["top".clone(), "left".clone(), "bottom".clone(), "right".clone()].to_vec()
+                    } else if vnode_style_key == "border-top" {
+                        ["top".clone()].to_vec()
+                    } else if vnode_style_key == "border-left" {
+                        ["left".clone()].to_vec()
+                    } else if vnode_style_key == "border-bottom" {
+                        ["bottom".clone()].to_vec()
+                    } else {
+                        ["right".clone()].to_vec()
+                    }
+                    for side in sides {
+                        if paragraph_border.truthy() {
+                            h.set(paragraph_borders, side, paragraph_border.clone())
+                        } else {
+                            h.delete(paragraph_borders, side)
+                        }
+                    }
+                    h.set(modified, "paragraphBorders", paragraph_borders)
+                }
+            } else if vnode_style_key == "display" {
+                h.set(modified, "display", vnode_style_value.clone())
+            } else if vnode_style_key == "width" {
+                h.set(modified, "width", vnode_style_value.clone())
+            } else if vnode_style_key == "text-transform" {
+                h.set(modified, "textTransform", vnode_style_value.clone())
+            } else if vnode_style_key == "text-decoration" {
+                let value_parts = tb_split_single_space(h.text(vnode_style_value))
+                let existing_td = h.get(modified, "textDecoration")
+                let value = if existing_td.truthy() { existing_td } else { h.object() }
+                for raw_part in value_parts {
+                    let value_part = std.text.lower(raw_part.clone())
+                    if html_to_docx.color_conversion.is_color_code(value_part.clone()) {
+                        h.set(value, "color", .Str { value: html_to_docx.color_conversion.fixup_color_code(value_part) })
+                    } else if is_text_decoration_style(value_part.clone()) {
+                        h.set(value, "style", fixup_text_decoration_style(h, .Str { value: value_part }))
+                    } else if is_text_decoration_line(value_part.clone()) {
+                        let new_value = fixup_text_decoration_line(h, .Str { value: value_part })
+                        let existing_line = h.get(value, "line")
+                        if existing_line.truthy() && existing_line != new_value {
+                            h.set(value, "line", .Str { value: "both".clone() })
+                        } else {
+                            h.set(value, "line", new_value)
+                        }
+                    }
+                }
+                if !(h.get(value, "line") == html_to_docx.js.str_val("none")) {
+                    h.set(modified, "textDecoration", value)
+                }
+            } else if vnode_style_key == "text-decoration-line" {
+                let value = fixup_text_decoration_line(h, vnode_style_value.clone())
+                if !(value == html_to_docx.js.str_val("none")) {
+                    let made = h.object()
+                    h.set(made, "line", value)
+                    h.set(modified, "textDecoration", made)
+                }
+            } else if vnode_style_key == "text-decoration-style" {
+                let made = h.object()
+                h.set(made, "style", vnode_style_value.clone())
+                h.set(made, "line", .Str { value: "underline".clone() })
+                h.set(modified, "textDecoration", made)
+            } else if vnode_style_key == "text-decoration-color" {
+                let made = h.object()
+                h.set(made, "color", .Str { value: html_to_docx.color_conversion.fixup_color_code(h.text(vnode_style_value)) })
+                h.set(made, "line", .Str { value: "underline".clone() })
+                h.set(modified, "textDecoration", made)
+            } else if vnode_style_key == "text-shadow" {
+                let trimmed = html_to_docx.js.trim(h.text(vnode_style_value.clone()))
+                if !trimmed.is_empty() && !(vnode_style_value == html_to_docx.js.str_val("none")) {
+                    h.set(modified, "textShadow", vnode_style_value.clone())
+                }
+            } else if vnode_style_key == "page-break-before" {
+                if vnode_style_value == html_to_docx.js.str_val("always") {
+                    h.set(modified, "pageBreakBefore", .Bool { value: true })
+                }
+            } else if vnode_style_key == "page-break-after" {
+                if vnode_style_value.truthy() {
+                    h.set(modified, "pageBreakAfter", .Bool { value: true })
+                }
+            }
+        }
+    }
+
+    let text_decoration = h.get(modified, "textDecoration")
+    // 1.23.3 named every underline's colour, black when the CSS named none.
+    if !browser_layout && text_decoration.truthy() {
+        let line = h.get(text_decoration, "line")
+        let color = h.get(text_decoration, "color")
+        if (line == html_to_docx.js.str_val("underline") || line == html_to_docx.js.str_val("both")) && !color.truthy() {
+            let replacement = h.spread(text_decoration)
+            h.set(replacement, "color", .Str { value: "000000".clone() })
+            h.set(modified, "textDecoration", replacement)
+        }
+    }
+
+    if !h.get(modified, "textAlign").truthy() && v_node.truthy() {
+        let node_props = h.get(v_node, "properties")
+        if node_props.truthy() {
+            let node_attrs = h.get(node_props, "attributes")
+            if node_attrs.truthy() {
+                let html_align = h.get(node_attrs, "align")
+                if html_align.truthy() {
+                    let lower = std.text.lower(h.text(html_align))
+                    if tb_is_listed(lower.clone(), ["left", "right", "center", "justify"]) {
+                        h.set(modified, "textAlign", .Str { value: lower })
+                    }
+                }
+            }
+        }
+    }
+
+    let options_truthy = options.truthy()
+    let is_paragraph = options_truthy && h.get(options, "isParagraph").truthy()
+    // Text must stay on the page: pages hide it from the screen with `text-indent: -9999px`.
+    if browser_layout && is_paragraph {
+        let text_indent = text_indent_of(h, v_node.clone(), modified.clone(), docx_document_instance.clone())
+        let indentation = h.get(modified, "indentation")
+        let indentation_left = h.get(indentation, "left")
+        let left_value = if indentation_left.truthy() { indentation_left } else { html_to_docx.js.Val.Num { value: 0.0 } }
+        let left_num = h.number(left_value)
+        let indent_num = h.number(text_indent)
+        let first_line = if indent_num != indent_num || left_num != left_num {
+            std.f64.NAN
+        } else if indent_num > -left_num {
+            indent_num
+        } else {
+            -left_num
+        }
+        let available = h.number(h.get(docx_document_instance, "availableDocumentSpace"))
+        if first_line != 0.0 && first_line == first_line && first_line < available {
+            let replacement = h.spread(indentation)
+            h.set(replacement, "firstLine", .Num { value: first_line })
+            h.set(modified, "indentation", replacement)
+        }
+    }
+
+    let own_style = h.get(h.get(v_node, "properties"), "style")
+    if browser_layout && !h.get(own_style, "color").truthy() {
+        let fore = h.get(modified, "color")
+        let background = written_background(h, own_style)
+        if is_dark_on_dark(h, fore, background) {
+            h.delete(modified, "color")
+        }
+    }
+
+    if is_paragraph {
+        if vnode && h.text(h.get(v_node, "tagName")) == "blockquote" {
+            let indentation = h.object()
+            h.set(indentation, "left", .Num { value: 284.0 })
+            h.set(modified, "indentation", indentation)
+            h.set(modified, "textAlign", .Str { value: "justify".clone() })
+        } else if vnode && h.text(h.get(v_node, "tagName")) == "code" {
+            h.set(modified, "highlightColor", .Str { value: "lightGray".clone() })
+        } else if vnode && h.text(h.get(v_node, "tagName")) == "pre" {
+            h.set(modified, "eastAsiaFont", .Bool { value: browser_layout })
+            h.set(modified, "font", .Str { value: "Courier".clone() })
+            h.set(modified, "preformatted", .Bool { value: true })
+        }
+    }
+
+    modified
+}
+
+// Order of HTML/JS attribute keys that map to <w:rPr> children, per ECMA-376 EG_RPrBase.
+pub fn build_formatting(mut d: html_to_docx.docx_document.Docx, html_tag: str, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> fails { html_to_docx.Error } {
+    match html_tag {
+        "strong" | "b" => {
+            let off = if options.truthy() { d.heap.get(options, "off").truthy() } else { false }
+            return .Some(build_bold(mut d, .Bool { value: off })?)
+        },
+        "em" | "i" => {
+            let off = if options.truthy() { d.heap.get(options, "off").truthy() } else { false }
+            return .Some(build_italics(mut d, .Bool { value: off })?)
+        },
+        "ins" | "u" => return .Some(build_underline(mut d, .Undefined)?),
+        "noUnderline" => return .Some(build_underline(mut d, .Str { value: "none".clone() })?),
+        "strike" | "del" | "s" => return .Some(build_strike(mut d)?),
+        "sub" => return .Some(build_vert_align(mut d, .Str { value: "subscript".clone() })?),
+        "sup" => return .Some(build_vert_align(mut d, .Str { value: "superscript".clone() })?),
+        "mark" => return .Some(build_highlight(mut d, .Undefined)?),
+        "code" => return .Some(build_highlight(mut d, .Str { value: "lightGray".clone() })?),
+        "highlightColor" => {
+            let color = if options.truthy() { d.heap.get(options, "color") } else { html_to_docx.js.Val.Undefined }
+            let chosen: html_to_docx.js.Val = if color.truthy() { color } else { .Str { value: "lightGray".clone() } }
+            return .Some(build_highlight(mut d, chosen)?)
+        },
+        "font" => {
+            let font = if options.truthy() { d.heap.get(options, "font") } else { html_to_docx.js.Val.Undefined }
+            let east_asia = if options.truthy() { d.heap.get(options, "eastAsiaFont") } else { html_to_docx.js.Val.Undefined }
+            let run_options = d.heap.object()
+            d.heap.set(run_options, "eastAsia", east_asia)
+            return .Some(build_run_font_fragment(mut d, font, run_options)?)
+        },
+        "pre" => return .Some(build_run_font_fragment(mut d, .Str { value: "Courier".clone() }, .Undefined)?),
+        "color" => {
+            let color = if options.truthy() { d.heap.get(options, "color") } else { html_to_docx.js.Val.Undefined }
+            let chosen: html_to_docx.js.Val = if color.truthy() { color } else { .Str { value: "black".clone() } }
+            return .Some(build_color(mut d, chosen)?)
+        },
+        "backgroundColor" => {
+            let color = if options.truthy() { d.heap.get(options, "color") } else { html_to_docx.js.Val.Undefined }
+            let chosen: html_to_docx.js.Val = if color.truthy() { color } else { .Str { value: "black".clone() } }
+            return .Some(build_shading(mut d, chosen)?)
+        },
+        "fontSize" => {
+            let size = if options.truthy() { d.heap.get(options, "fontSize") } else { html_to_docx.js.Val.Undefined }
+            let chosen: html_to_docx.js.Val = if size.truthy() { size } else { .Num { value: 10.0 } }
+            return .Some(build_font_size(mut d, chosen)?)
+        },
+        "hyperlink" => return .Some(build_run_style_fragment(mut d, .Str { value: "Hyperlink".clone() })?),
+        "textDecoration" => {
+            let decoration = if options.truthy() { d.heap.get(options, "textDecoration") } else { html_to_docx.js.Val.Undefined }
+            let chosen: html_to_docx.js.Val = if decoration.truthy() { decoration } else { d.heap.object() }
+            return .Some(build_text_decoration(mut d, chosen)?)
+        },
+        "textShadow" => return .Some(build_text_shadow(mut d)?),
+        _ => {},
+    }
+    .None
+}
+
+pub fn rpr_attribute_sort_index(key: str) -> u64 {
+    let order = [
+        "hyperlink", "font", "pre", "strong", "b", "em", "i", "strike", "del", "s",
+        "textShadow", "color", "fontSize", "mark", "code", "highlightColor", "ins",
+        "u", "textDecoration", "noUnderline", "backgroundColor", "sub", "sup",
+    ]
+    for i in 0..order.len() { if order[i] == key { return i } }
+    order.len()
+}
+
+// ECMA-376 EG_RPrBase child element sequence; unknown names sort last.
+pub fn rpr_element_sort_index(name: str) -> u64 {
+    let order = [
+        "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike",
+        "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish",
+        "webHidden", "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight",
+        "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang",
+        "eastAsianLayout", "specVanish", "oMath",
+    ]
+    for i in 0..order.len() { if order[i] == name { return i } }
+    order.len()
+}
+
+pub fn sort_rpr_children(mut d: html_to_docx.docx_document.Docx, fragment: html_to_docx.xml.Node) fails { html_to_docx.Error } {
+    let children = d.xml.children(fragment)
+    if children.len() <= 1 { return }
+    let order: Vec<u64> = []
+    for i in 0..children.len() { order.push(i) }
+    let i: u64 = 1
+    while i < order.len() {
+        let current = order[i]
+        let current_slot = rpr_element_sort_index(d.xml.local_name(children[current]))
+        let j = i
+        while j > 0 {
+            let previous = order[j - 1]
+            let previous_slot = rpr_element_sort_index(d.xml.local_name(children[previous]))
+            if previous_slot > current_slot {
+                order[j] = previous
+                j -= 1
+            } else {
+                break
+            }
+        }
+        order[j] = current
+        i += 1
+    }
+    // Appending a child that is already there moves it to the end, in turn the sorted order.
+    for index in order {
+        let child = children[index]
+        html_to_docx.xml.append_child(mut d.xml, fragment.id, child.id)?
+    }
+}
+
+priv fn tb_slot_of(name: str, order: [str]) -> u64 {
+    for i in 0..order.len() { if order[i] == name { return i } }
+    order.len()
+}
+
+pub fn build_ordered_properties(mut d: html_to_docx.docx_document.Docx, properties_fragment: html_to_docx.xml.Node, child_fragments: Vec<Child>, element_order: [str], sorted: bool) fails { html_to_docx.Error } {
+    let order: Vec<u64> = []
+    for i in 0..child_fragments.len() { order.push(i) }
+    if sorted {
+        let i: u64 = 1
+        while i < order.len() {
+            let current = order[i]
+            let current_slot = tb_slot_of(child_fragments[current].name.clone(), element_order)
+            let j = i
+            while j > 0 {
+                let previous = order[j - 1]
+                let previous_slot = tb_slot_of(child_fragments[previous].name.clone(), element_order)
+                if previous_slot > current_slot {
+                    order[j] = previous
+                    j -= 1
+                } else {
+                    break
+                }
+            }
+            order[j] = current
+            i += 1
+        }
+    }
+    for index in order {
+        d.import(properties_fragment, child_fragments[index].fragment)?
+    }
+}
+
+pub fn build_run_properties(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let rpr = d.w_ele(f, "rPr")?
+    let is_plain = attributes is .Object(_) && d.heap.class_of(attributes) == .Plain
+    if is_plain {
+        let keys = d.heap.keys(attributes)
+        let order: Vec<u64> = []
+        for i in 0..keys.len() { order.push(i) }
+        let i: u64 = 1
+        while i < order.len() {
+            let current = order[i]
+            let current_slot = rpr_attribute_sort_index(keys[current].clone())
+            let j = i
+            while j > 0 {
+                let previous = order[j - 1]
+                let previous_slot = rpr_attribute_sort_index(keys[previous].clone())
+                if previous_slot > current_slot {
+                    order[j] = previous
+                    j -= 1
+                } else {
+                    break
+                }
+            }
+            order[j] = current
+            i += 1
+        }
+        for index in order {
+            let key = keys[index].clone()
+            let value = d.heap.get(attributes, key.clone())
+            // A run has one <w:u>: an underline of its own wins over a link's "no underline".
+            if key == "noUnderline" {
+                let no_underline = d.heap.get(attributes, "noUnderline")
+                let u = d.heap.get(attributes, "u")
+                let decoration = d.heap.get(attributes, "textDecoration")
+                let decoration_line = d.heap.get(decoration, "line")
+                if !no_underline.truthy() || u.truthy() ||
+                    (decoration.truthy() && !(decoration_line == html_to_docx.js.str_val("line-through"))) {
+                    continue
+                }
+            }
+            let options = d.heap.object()
+            if key == "color" || key == "backgroundColor" || key == "highlightColor" {
+                d.heap.set(options, "color", value.clone())
+            }
+            if key == "fontSize" {
+                d.heap.set(options, "fontSize", value.clone())
+            }
+            if key == "font" {
+                d.heap.set(options, "font", value.clone())
+                d.heap.set(options, "eastAsiaFont", d.heap.get(attributes, "eastAsiaFont"))
+            }
+            if (key == "strong" || key == "i") && (value is .Bool { value: false }) {
+                d.heap.set(options, "off", .Bool { value: true })
+            }
+            if key == "textDecoration" {
+                d.heap.set(options, "textDecoration", value.clone())
+            }
+            if key == "textShadow" {
+                d.heap.set(options, "textShadow", value.clone())
+            }
+            let formatting = build_formatting(mut d, key.clone(), options)?
+            match formatting {
+                .Some(node) => d.import(rpr, node)?,
+                .None => {},
+            }
+        }
+    }
+    rpr
+}

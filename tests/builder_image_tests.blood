@@ -1,0 +1,190 @@
+/// Behaviour of the picture builders and image cache that the recordings do not cover.
+namespace html_to_docx.builder_image_checks
+
+
+
+priv layer html_to_docx.Host.SuccessHost(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        html_to_docx.Download { content_type: "image/png".clone(), body: html_to_docx.support.png_of_size(2, 1) }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "no raster" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        fail .Failed { message: "no math" }
+    }
+}
+
+priv layer html_to_docx.Host.NotFoundHost(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        fail .Failed { message: "undefined" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "no raster" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        fail .Failed { message: "no math" }
+    }
+}
+
+priv layer html_to_docx.Host.RefusedHost(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        fail .Failed { message: "10.0.0.1 is on a private network (see imageProcessing.allowPrivateNetwork)" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "no raster" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        fail .Failed { message: "no math" }
+    }
+}
+
+priv layer html_to_docx.Host.Test(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        fail .Failed { message: "no network" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "no raster" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        fail .Failed { message: "no math" }
+    }
+}
+
+priv fn download_with_cache(
+    mut d: html_to_docx.docx_document.Docx,
+    url: str,
+    options: html_to_docx.js.Val,
+) -> Option<str> {
+    provide { html_to_docx.Host.Test() } {
+        html_to_docx.image.download_and_cache_image(mut d, url, options) catch { _ => .None }
+    }
+}
+
+priv fn fresh_doc(options_text: str) -> html_to_docx.docx_document.Docx {
+    let h = html_to_docx.js.Heap.new()
+    let parsed = std.json.Value.parse(options_text) catch { _ => std.json.Value.Null }
+    let options = html_to_docx.js.from_json(mut h, parsed)
+    html_to_docx.docx_document.new(move h, options, .Null, "2027-01-01T00:00:00.000Z")
+}
+
+test "builder-image: decodeURIComponent decodes escapes and refuses malformed ones" {
+    assert html_to_docx.image.decode_uri_component_result("abc%20def") == .Ok("abc def".clone())
+    assert html_to_docx.image.decode_uri_component_result("%E2%82%AC") == .Ok("€".clone())
+    assert html_to_docx.image.decode_uri_component_result("%") == .Err("URI malformed".clone())
+    assert html_to_docx.image.decode_uri_component_result("%E0%A4%A") == .Err("URI malformed".clone())
+}
+
+test "builder-image: cache_get refreshes recency and cache_set keeps the limits" {
+    let d = fresh_doc(r#"{"imageProcessing":{"maxCacheEntries":2,"maxCacheSize":1000}}"#)
+    html_to_docx.image.cache_set(mut d, "a", "data:image/png;base64,aaaa")
+    html_to_docx.image.cache_set(mut d, "b", "data:image/png;base64,bbbb")
+    assert html_to_docx.image.cache_get(mut d, "a") == .Some("data:image/png;base64,aaaa".clone())
+    assert d.image_cache.keys() == ["b".clone(), "a".clone()]
+    html_to_docx.image.cache_set(mut d, "c", "data:image/png;base64,cccc")
+    assert d.image_cache.keys() == ["a".clone(), "c".clone()]
+    assert d.image_cache_size == 2 * 20
+}
+
+test "builder-image: cache_set counts FAILED as one and drops an oversized new entry" {
+    let d = fresh_doc(r#"{"imageProcessing":{"maxCacheEntries":100,"maxCacheSize":5}}"#)
+    html_to_docx.image.cache_set(mut d, "failed", "FAILED")
+    assert d.image_cache_size == 1
+    html_to_docx.image.cache_set(mut d, "small", "abc")
+    assert d.image_cache.keys() == ["failed".clone(), "small".clone()]
+    assert d.image_cache_size == 1 + 3
+    html_to_docx.image.cache_set(mut d, "too-big", "12345678")
+    assert d.image_cache.keys() == ["failed".clone(), "small".clone()]
+    assert d.image_cache_size == 4
+}
+
+test "builder-image: downloadAndCacheImage uses the cache and skips failed entries" {
+    let d = fresh_doc(r#"{"imageProcessing":{"verboseLogging":true}}"#)
+    let url = "https://example.com/image.png"
+    let cached = "data:image/png;base64,AAAA"
+    html_to_docx.image.cache_set(mut d, url, cached)
+    let hit = download_with_cache(mut d, url, .Undefined)
+    assert hit == .Some(cached.clone())
+    assert d.requests.len() == 0
+    assert d.logs[d.logs.len() - 1].message == "[CACHE] Using cached image data for: $url"
+
+    let failed_url = "https://example.com/failed.png"
+    html_to_docx.image.cache_set(mut d, failed_url, "FAILED")
+    let miss = download_with_cache(mut d, failed_url, .Undefined)
+    assert miss.is_none()
+    assert d.requests.len() == 0
+    assert d.logs[d.logs.len() - 1].message == "[CACHE] Skipping previously failed image in this document: $failed_url"
+}
+
+test "builder-image: downloadAndCacheImage downloads, caches and reports requests" {
+    provide { html_to_docx.Host.SuccessHost() } {
+        let d = fresh_doc(r#"{"imageProcessing":{"verboseLogging":true}}"#)
+        let url = "https://example.com/image.png"
+        let first = html_to_docx.image.download_and_cache_image(mut d, url, .Undefined) catch { _ => .None }
+        let expected = "data:image/png;base64,${std.enc.base64_str(html_to_docx.support.png_of_size(2, 1), .Standard)}"
+        assert first == .Some(expected.clone())
+        assert d.requests.len() == 1
+        assert d.requests[0].url == url
+        assert d.requests[0].timeout_ms == 5000
+        assert d.requests[0].max_bytes == 10485760
+        assert !d.requests[0].allow_private_network
+        assert d.image_cache.get_cloned(url) == .Some(expected.clone())
+        assert d.logs[0].message == "[RETRY] Attempt 1/2 for: $url"
+        assert d.logs[d.logs.len() - 1].message == "[CACHE] Cached new image data for: $url"
+        let second = html_to_docx.image.download_and_cache_image(mut d, url, .Undefined) catch { _ => .None }
+        assert second == .Some(expected)
+        assert d.requests.len() == 1
+    }
+}
+
+test "builder-image: downloadAndCacheImage retries, records attempts and caches FAILED" {
+    provide { html_to_docx.Host.NotFoundHost() } {
+        let d = fresh_doc(r#"{"imageProcessing":{"verboseLogging":true,"maxRetries":2}}"#)
+        let stats = d.heap.object()
+        d.heap.set(stats, "totalAttempts", .Num(0.0))
+        d.heap.set(stats, "successAfterRetry", .Num(0.0))
+        d.heap.set(stats, "finalFailures", .Num(0.0))
+        d.set("_retryStats", stats)
+        let url = "https://example.com/missing.png"
+        let out = html_to_docx.image.download_and_cache_image(mut d, url, .Undefined) catch { _ => .Some("threw".clone()) }
+        assert out.is_none()
+        assert d.requests.len() == 2
+        assert d.requests[0].timeout_ms == 5000
+        assert d.requests[1].timeout_ms == 10000
+        assert d.image_cache.get_cloned(url) == .Some("FAILED".clone())
+        let retry = d.get("_retryStats")
+        assert d.heap.number(d.heap.get(retry.clone(), "totalAttempts")) == 2.0
+        assert d.heap.number(d.heap.get(retry.clone(), "successAfterRetry")) == 0.0
+        assert d.heap.number(d.heap.get(retry, "finalFailures")) == 1.0
+        let expected_logs = [
+            "[RETRY] Attempt 1/2 for: $url",
+            "[RETRY] Attempt 1/2 failed for $url: HTTP 404: Not Found",
+            "[RETRY] Waiting 500ms before retry...",
+            "[RETRY] Attempt 2/2 for: $url",
+            "[RETRY] Attempt 2/2 failed for $url: HTTP 404: Not Found",
+            "[ERROR] downloadAndCacheImage: Failed to convert URL to base64 after 2 attempts: HTTP 404: Not Found - will skip duplicates in this document",
+        ]
+        assert d.logs.len() == expected_logs.len()
+        for i in 0..expected_logs.len() { assert d.logs[i].message == expected_logs[i] }
+    }
+}
+
+test "builder-image: downloadAndCacheImage stops at a refused private address" {
+    provide { html_to_docx.Host.RefusedHost() } {
+        let d = fresh_doc(r#"{"imageProcessing":{"maxRetries":3}}"#)
+        let url = "https://private.example/image.png"
+        let out = html_to_docx.image.download_and_cache_image(mut d, url, .Undefined) catch { _ => .Some("threw".clone()) }
+        assert out.is_none()
+        assert d.requests.len() == 1
+        assert d.image_cache.get_cloned(url) == .Some("FAILED".clone())
+        assert d.logs[d.logs.len() - 1].message == "[ERROR] downloadAndCacheImage: Failed to convert URL to base64 after 1 attempts: 10.0.0.1 is on a private network (see imageProcessing.allowPrivateNetwork) - will skip duplicates in this document"
+    }
+}

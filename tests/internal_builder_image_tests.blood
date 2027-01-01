@@ -5,6 +5,193 @@ pub fn call_builder_image(name: str, args: std.json.Value) -> Called needs { htm
     let _ = html_to_docx.Host.now_ms()
     let b = bench(args)
     match name {
-        _ => fail .NotImplemented
+        "helpers/xml-builder.calculateAbsoluteValues" => {
+            let attribute = b.arg(0)
+            let original = b.arg(1)
+            b.value(html_to_docx.xml_builder.calculate_absolute_values(b.d.heap, attribute, original), args)
+        },
+        "helpers/xml-builder.cropUnits" => {
+            b.value(.Num(html_to_docx.xml_builder.crop_units(b.d.heap, b.arg(0))), args)
+        },
+        "helpers/xml-builder.cropPart" => {
+            b.value(.Str(html_to_docx.xml_builder.crop_part(b.d.heap, b.arg(0))), args)
+        },
+        "helpers/xml-builder.imageCropOf" => {
+            b.value(html_to_docx.xml_builder.image_crop_of(mut b.d.heap, b.arg(0)), args)
+        },
+        "helpers/xml-builder.imageBorderOf" => {
+            b.value(html_to_docx.xml_builder.image_border_of(mut b.d.heap, b.arg(0)), args)
+        },
+        "helpers/xml-builder.imagePlacementOf" => {
+            b.value(html_to_docx.xml_builder.image_placement_of(mut b.d.heap, b.arg(0)), args)
+        },
+        "helpers/xml-builder.imageTransparencyOf" => {
+            b.value(.Num(html_to_docx.xml_builder.image_transparency_of(b.d.heap, b.arg(0))), args)
+        },
+        "helpers/xml-builder.lineReachOf" => {
+            b.value(html_to_docx.xml_builder.line_reach_of(b.d.heap, b.arg(0)), args)
+        },
+        "helpers/xml-builder.computeImageDimensions" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let browser_layout = b.arg(2).truthy()
+            html_to_docx.xml_builder.compute_image_dimensions(mut b.d.heap, v_node, attributes, browser_layout)
+            b.value(.Undefined, args)
+        },
+        "helpers/xml-builder.processImageSource" => {
+            let v_node = b.arg(1)
+            let image_source = b.arg(2)
+            let log_context = match b.arg(3) { .Str(s) => s, _ => "" }
+            let out = html_to_docx.xml_builder.process_image_source(mut b.d, v_node, image_source, log_context)?
+            b.value(out, args)
+        },
+        "helpers/xml-builder.buildPresetGeometry" => {
+            let n = html_to_docx.xml_builder.build_preset_geometry(mut b.d)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildExtents" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_extents(mut b.d, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildOffset" => {
+            let n = html_to_docx.xml_builder.build_offset(mut b.d)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildGraphicFrameTransform" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_graphic_frame_transform(mut b.d, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildShapeProperties" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_shape_properties(mut b.d, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildFillRect" => {
+            let n = html_to_docx.xml_builder.build_fill_rect(mut b.d)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildStretch" => {
+            let n = html_to_docx.xml_builder.build_stretch(mut b.d)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildSrcRectFragment" => {
+            let crop = b.arg(0)
+            let n = html_to_docx.xml_builder.build_src_rect_fragment(mut b.d, crop)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildBinaryLargeImageOrPicture" => {
+            let relationship_id = b.arg(0)
+            let is_svg = b.arg(1)
+            let transparency = b.arg(2)
+            let n = html_to_docx.xml_builder.build_binary_large_image_or_picture(mut b.d, relationship_id, is_svg, transparency)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildBinaryLargeImageOrPictureFill" => {
+            let relationship_id = b.arg(0)
+            let is_svg = b.arg(1)
+            let crop = b.arg(2)
+            let transparency = b.arg(3)
+            let n = html_to_docx.xml_builder.build_binary_large_image_or_picture_fill(mut b.d, relationship_id, is_svg, crop, transparency)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildNonVisualPictureDrawingProperties" => {
+            let n = html_to_docx.xml_builder.build_non_visual_picture_drawing_properties(mut b.d)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildNonVisualDrawingProperties" => {
+            let picture_id = b.arg(0)
+            let picture_name = b.arg(1)
+            let picture_description = b.arg(2)
+            let n = html_to_docx.xml_builder.build_non_visual_drawing_properties(mut b.d, picture_id, picture_name, picture_description)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildNonVisualPictureProperties" => {
+            let picture_id = b.arg(0)
+            let picture_name = b.arg(1)
+            let picture_description = b.arg(2)
+            let n = html_to_docx.xml_builder.build_non_visual_picture_properties(mut b.d, picture_id, picture_name, picture_description)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildPicture" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_picture(mut b.d, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildGraphicData" => {
+            let graphic_type = match b.arg(0) { .Str(s) => s, _ => "" }
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_graphic_data(mut b.d, graphic_type, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildGraphic" => {
+            let graphic_type = match b.arg(0) { .Str(s) => s, _ => "" }
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_graphic(mut b.d, graphic_type, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildDrawingObjectNonVisualProperties" => {
+            let picture_id = b.arg(0)
+            let picture_name = b.arg(1)
+            let picture_description = b.arg(2)
+            let n = html_to_docx.xml_builder.build_drawing_object_non_visual_properties(mut b.d, picture_id, picture_name, picture_description)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildWrapSquare" => {
+            let distances = b.arg(0)
+            let n = html_to_docx.xml_builder.build_wrap_square(mut b.d, distances)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildWrapNone" => {
+            let n = html_to_docx.xml_builder.build_wrap_none(mut b.d)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildEffectExtentFragment" => {
+            let border = b.arg(0)
+            let n = html_to_docx.xml_builder.build_effect_extent_fragment(mut b.d, border)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildExtent" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_extent(mut b.d, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildPositionH" => {
+            let placement = b.arg(0)
+            let border = b.arg(1)
+            let n = html_to_docx.xml_builder.build_position_h(mut b.d, placement, border)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildPositionV" => {
+            let placement = b.arg(0)
+            let border = b.arg(1)
+            let n = html_to_docx.xml_builder.build_position_v(mut b.d, placement, border)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildSimplePos" => {
+            let n = html_to_docx.xml_builder.build_simple_pos(mut b.d)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildAnchoredDrawing" => {
+            let graphic_type = match b.arg(0) { .Str(s) => s, _ => "" }
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_anchored_drawing(mut b.d, graphic_type, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildInlineDrawing" => {
+            let graphic_type = match b.arg(0) { .Str(s) => s, _ => "" }
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_inline_drawing(mut b.d, graphic_type, attributes)?
+            b.xml(n, args)?
+        },
+        "helpers/xml-builder.buildDrawing" => {
+            let inline_or_anchored = b.arg(0).truthy()
+            let graphic_type = match b.arg(1) { .Str(s) => s, _ => "" }
+            let attributes = b.arg(2)
+            let n = html_to_docx.xml_builder.build_drawing(mut b.d, inline_or_anchored, graphic_type, attributes)?
+            b.xml(n, args)?
+        },
+        _ => fail .NotImplemented,
     }
 }

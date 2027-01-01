@@ -106,6 +106,16 @@ pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_doc
                 .Err(e) => Called { throws: .Some(error_text(e)) },
             }
         }
+        "utils/image.buildImage" => {
+            let b = bench(args)
+            let v_node = b.arg(1)
+            let maximum_width = b.arg(2)
+            let options = b.arg(3)
+            match html_to_docx.image.build_image(mut b.d, v_node, maximum_width, options)? {
+                .Some(n) => b.xml(n, args)?,
+                .None => b.value(.Null, args),
+            }
+        }
         "utils/image.downloadImageToBase64" => {
             let url = match a {
                 .Str(s) => s.clone(),
