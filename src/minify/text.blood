@@ -295,69 +295,21 @@ pub fn truncate_js_space_runs(s: str, limit: u64) -> str {
 
 // ---------------------------------------------------------------- unique tokens
 
-fn is_base36_byte(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
-}
-
-fn base36_fixed(code: u64, width: u64) -> str {
-    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-    let out = ""
-    let x = code
-    let k: u64 = 0
-    while k < width {
-        let d = x % 36
-        let next = "${digits[d..d + 1]}${out}"
-        out = next
-        x = x / 36
-        k += 1
+/// A character that `source` does not hold, to mark what is set aside. The original uses random names. A fixed
+/// word would not do: what the minifier takes out can bring the halves of a word together, never a new character.
+pub fn fresh_mark(source: str) -> Option<str> {
+    let seen: Set<u32> = Set.new<u32>()
+    let at: u64 = 0
+    while at < source.len() {
+        if source.byte(at) < 0xf1 { at += 1; continue }
+        let d = std.text.decode_char(source, at)
+        let c: u32 = d.c
+        seen.insert(c)
+        at += d.len
     }
-    out
-}
-
-/// A token of the shape `base` + suffix that `source` does not contain. When `base` is free it is
-/// used alone; otherwise the suffix is the shortest fixed-width base36 name not found after any
-/// occurrence of `base`. Unlike `nanoid()`, this needs no randomness and stays linear.
-pub fn fresh_id_not_in(source: str, base: str) -> str {
-    let n = source.len()
-    // Smallest width with 36^width > n.
-    let width: u64 = 1
-    let power: u64 = 36
-    while power <= n {
-        if power > n / 36 {
-            width += 1
-            power = n + 1
-            break
-        }
-        power *= 36
-        width += 1
+    // Planes 4 to 16: no letters, digits or white space.
+    for c in 0x40000u32..0x110000u32 {
+        if !seen.contains(c) { return .Some(std.text.from_scalar(c)) }
     }
-    let seen: Set<str> = Set.new<str>()
-    let found_any = false
-    let search: u64 = 0
-    while search < n {
-        let at = match find_opt(source, base, search) {
-            .Some(v) => v,
-            .None => break,
-        }
-        found_any = true
-        let after = at + base.len()
-        if after + width <= n {
-            let ok = true
-            let k: u64 = 0
-            while k < width {
-                if !is_base36_byte(source.byte(after + k)) { ok = false; break }
-                k += 1
-            }
-            if ok { seen.insert(source[after..after + width].clone()) }
-        }
-        search = at + 1
-    }
-    if !found_any { return base.clone() }
-    let code: u64 = 0
-    while code < 18446744073709551615 {
-        let suffix = base36_fixed(code, width)
-        if !seen.contains(suffix.clone()) { return "${base}${suffix}" }
-        code += 1
-    }
-    base.clone()
+    .None
 }

@@ -224,9 +224,12 @@ fn minify_or_keep(html: str) -> str {
 
 /// `minifyHTMLString({ htmlString, keepMath })` for a string `htmlString`.
 pub fn minify_html_string(html: str, keep_math: bool) -> str {
-    let id = html_to_docx.minify.text.fresh_id_not_in(html.clone(), "h2dminmath")
-    let (protected, fragments) = protect_comments_and_math(html.clone(), keep_math, id.clone())
+    // Without a mark to put in their place, equations stay where they are.
+    let mark = html_to_docx.minify.text.fresh_mark(html)
+    let id = mark ?? ""
+    let (protected, fragments) = protect_comments_and_math(html, keep_math && mark.is_some(), id)
     let truncated = html_to_docx.minify.text.truncate_js_space_runs(protected, 1000)
     let minified = minify_or_keep(truncated)
+    if fragments.is_empty() { return minified }
     restore_math(minified, id, fragments)
 }

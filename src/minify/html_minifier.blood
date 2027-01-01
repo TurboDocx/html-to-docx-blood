@@ -29,8 +29,8 @@ pub struct State {
     /// The last run of `buffer` that `trim_trailing_whitespace` walked: end tags and nothing. It is not walked again.
     passed_from: u64,
     passed_to: u64,
-    /// How many of the first items of `buffer` are known not to start with this text.
-    without: Map<str, u64>,
+    /// For a text: how many items of `buffer` were searched for one that starts so, and how many go up to the last.
+    openings: Map<str, (u64, u64)>,
 }
 
 fn new_state() -> State {
@@ -50,7 +50,7 @@ fn new_state() -> State {
         ignored_custom: [],
         passed_from: 0,
         passed_to: 0,
-        without: Map.new<str, u64>(),
+        openings: Map.new<str, (u64, u64)>(),
     }
 }
 
@@ -874,14 +874,12 @@ fn on_chars(mut st: State, raw_text: str, prev_in: Option<str>, next_in: Option<
                 if html_to_docx.minify.text.starts_with_js_space(text.clone()) {
                     let len = st.buffer.len()
                     let needle = "<$p"
-                    let known = st.without.get_cloned(needle) ?? 0
+                    let (known, last) = st.openings.get_cloned(needle) ?? (0, 0)
                     let at = len
                     while at > known && !html_to_docx.minify.text.last_index_is_zero(st.buffer[at - 1], needle) { at -= 1 }
-                    if at > known {
-                        trim_trailing_whitespace(mut st, at.to_i64() - 2, .Some("br"))
-                    } else {
-                        st.without.insert(move needle, len)
-                    }
+                    let found = if at > known { at } else { last }
+                    st.openings.insert(move needle, (len, found))
+                    trim_trailing_whitespace(mut st, found.to_i64() - 2, .Some("br"))
                 }
             } else {
                 let check_tag = if p.starts_with("/") { p[1..p.len()].clone() } else { p.clone() }
@@ -989,7 +987,7 @@ fn on_doctype(mut st: State, text: str) {
 
 // ---------------------------------------------------------------- ignored blocks and fragments
 
-fn replace_ignore_blocks(mut st: State, value: str) -> str {
+fn replace_ignore_blocks(mut st: State, value: str) -> str fails { Failure } {
     let marker = "<!-- htmlmin:ignore -->"
     let out = ""
     let copied: u64 = 0
@@ -1006,7 +1004,7 @@ fn replace_ignore_blocks(mut st: State, value: str) -> str {
             .None => break,
         }
         if st.uid_ignore is .None {
-            st.uid_ignore = .Some(html_to_docx.minify.text.fresh_id_not_in(value.clone(), "h2dminign"))
+            st.uid_ignore = .Some(html_to_docx.minify.text.fresh_mark(value) ?? fail .Failed)
         }
         let uid = match st.uid_ignore.clone() { .Some(u) => u, .None => "".clone() }
         let idx = st.ignored_markup.len()
@@ -1043,7 +1041,7 @@ fn fragment_end(source: str, at: u64, mut flags: ScanFlags) -> Option<u64> {
     }
 }
 
-fn replace_custom_fragments(mut st: State, value: str) -> str {
+fn replace_custom_fragments(mut st: State, value: str) -> str fails { Failure } {
     let out = ""
     let n = value.len()
     let copied: u64 = 0
@@ -1094,7 +1092,7 @@ fn replace_custom_fragments(mut st: State, value: str) -> str {
             match_end += e.len
         }
         if st.uid_attr is .None {
-            st.uid_attr = .Some(html_to_docx.minify.text.fresh_id_not_in(value.clone(), "h2dminfrag"))
+            st.uid_attr = .Some(html_to_docx.minify.text.fresh_mark(value) ?? fail .Failed)
         }
         let uid = match st.uid_attr.clone() { .Some(u) => u, .None => "".clone() }
         let full = value[match_start..match_end].clone()
@@ -1158,8 +1156,8 @@ fn process_events(mut st: State, events: Vec<html_to_docx.minify.parser.Event>) 
 pub fn minify_once(html: str) -> str fails { Failure } {
     let st = new_state()
     let collapsed = html_to_docx.minify.text.collapse_whitespace(html, true, true, false, false)
-    let after_ignore = replace_ignore_blocks(mut st, collapsed)
-    let after_custom = replace_custom_fragments(mut st, after_ignore)
+    let after_ignore = replace_ignore_blocks(mut st, collapsed)?
+    let after_custom = replace_custom_fragments(mut st, after_ignore)?
     let events = html_to_docx.minify.parser.parse(after_custom) catch { _ => fail .Failed }
     process_events(mut st, events)?
 }
