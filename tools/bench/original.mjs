@@ -1,4 +1,4 @@
-// Times the original, as port.blood times the port: <package folder> <html file> <options file> <output file> <milliseconds>.
+// Times the original, as port.blood.txt times the port: <package folder> <html file> <options file> <output file> <milliseconds>.
 import { createRequire } from 'node:module';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

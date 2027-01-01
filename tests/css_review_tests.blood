@@ -1,0 +1,107 @@
+/// Faults the review of the style sheet, equation and SVG files found. The expected values are from v1.25.0.
+namespace html_to_docx.css_review
+
+priv fn styles(html: str, css: str) -> str fails { html_to_docx.Error } {
+    let dom = html_to_docx.htmlparser2.parse_document(html)?
+    html_to_docx.css_resolver.apply_stylesheet(mut dom, css)
+    let out: Vec<str> = []
+    for node in html_to_docx.css_select.all_nodes(dom, 0) {
+        if html_to_docx.css_select.is_tag(dom, node) { out.push(dom.nodes[node].attribs.get_cloned("style") ?? "none") }
+    }
+    std.text.join(out, "|")
+}
+
+test "css review: an escaped non-ASCII character in a string" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p { quotes: \"\\é\"; margin: 1px }")? == "quotes: \"é\"; margin: 1px; "
+}
+
+test "css review: an escaped non-ASCII character in a url" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p { list-style: url(\\é); margin: 1px }")? == "list-style: url(é); margin: 1px; "
+}
+
+test "css review: a string that the end of the sheet cuts after an escape" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p { quotes: \"abc\\\"")? == "quotes: \"abc\\\"; "
+}
+
+test "css review: a url that the end of the sheet cuts after an escape" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p { list-style: url(a\\)")? == "list-style: url(a\\)); "
+}
+
+test "css review: an escape in a bad url takes one more character" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p { list-style: url(a b\\x); margin: 1px }")? == "none"
+}
+
+test "css review: an escaped non-ASCII character in a bad url" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p { list-style: url(a b\\é)c); margin: 1px }")? == "list-style: url(a b\\é)c); margin: 1px; "
+}
+
+test "css review: modern at-rules are no errors" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "${"@media (width >= 40rem) { a { b: c } }\n@layer a.b { a { b: c } }\n".repeat(1200)}p { margin: 1px }")? == "margin: 1px; "
+}
+
+test "css review: a class that starts with a non-ASCII character" {
+    assert styles("<p class=\"é\">a</p>", ".é { margin: 1px }")? == "margin: 1px; "
+}
+
+test "css review: an id of non-ASCII characters" {
+    assert styles("<p id=\"日本\">a</p>", "#日本 { margin: 1px }")? == "margin: 1px; "
+}
+
+test "css review: a hex escape in upper case ends at a white space" {
+    assert styles("<p class=\"J\"><b>a</b></p>", "p.\\4A b { margin: 1px } .\\4a { margin: 2px }")? == "margin: 2px; |margin: 1px; "
+}
+
+test "css review: an empty word matches an empty attribute only" {
+    assert styles("<p class=\"x\" title=\"é\">a</p><p title=\"\">b</p><p title=\"a  b\">c</p>", "[title~=\"\"] { margin: 1px }")? == "none|margin: 1px; |margin: 1px; "
+}
+
+test "css review: a word without case folds as a regular expression does" {
+    assert styles("<p title=\"ſ\">a</p><p title=\"É\">b</p>", "[title~=\"s\" i] { margin: 1px } [title*=\"é\" i] { margin: 2px }")? == "none|margin: 2px; "
+}
+
+test "css review: what follows a part that matches nothing is not read" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p:not(:hover::before) { margin: 1px }")? == "margin: 1px; "
+}
+
+test "css review: everything in a list wins over an unknown part" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", ":is(*, :hover) { margin: 1px }")? == "margin: 1px; "
+}
+
+test "css review: a selector nested 300 levels deep" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p${":is(p".repeat(300)}${")".repeat(300)} { margin: 1px }")? == "margin: 1px; "
+}
+
+test "css review: a formula with a number that no integer holds" {
+    assert styles("<p class=\"x\" title=\"é\">a</p>", "p:nth-child(99999999999999999999n + 1) { margin: 1px }")? == "margin: 1px; "
+}
+
+test "css review: parentheses 200000 deep do not overflow the stack" {
+    let css = "p { margin: 1px } a { b: ${"(".repeat(200000)}"
+    assert styles("<p>a</p>", css)? == "margin: 1px; "
+}
+
+test "css review: two references that spell one character are one in an equation" {
+    assert html_to_docx.math.escape_omml_text("<m:t>&#xD83D;&#xDE00;</m:t>") == "<m:t>😀</m:t>"
+}
+
+priv layer html_to_docx.Host.NoHost(): html_to_docx.Host {
+    fn now_ms() -> i64 { 0 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } { fail .NotImplemented }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } { fail .NotImplemented }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } { fail .NotImplemented }
+}
+
+test "css review: the SVG of a log is cut at 200 characters with nothing added" {
+    provide { html_to_docx.Host.NoHost() } {
+        let h = html_to_docx.js.Heap.new()
+        let svg = html_to_docx.html_parser.convert_html(mut h, .Undefined, "<svg><text>${"a".repeat(300)}</text></svg>")?
+        let options = h.object()
+        h.set(options, "verboseLogging", .Bool { value: true })
+        let d = html_to_docx.docx_document.Docx { heap: h, xml: html_to_docx.xml.Xml.new(), this: .Undefined }
+        let _ = html_to_docx.svg.build_svg_element(mut d, svg, .Null, options)
+        let found = false
+        for log in d.logs { if log.message.contains("chars): <svg") { found = true; assert log.message.ends_with("aaa...") } }
+        assert found
+    }
+}

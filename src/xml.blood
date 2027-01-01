@@ -1375,3 +1375,18 @@ pub fn Xml.is_text(x: Xml, at: Node) -> bool { x.of(at.id).kind is .Text }
 pub fn Xml.local_name(x: Xml, at: Node) -> str { if x.is_element(at) { x.of(at.id).local.clone() } else { "" } }
 
 pub fn Xml.tag_name(x: Xml, at: Node) -> str { if x.is_element(at) { node_name(x, at.id) } else { "" } }
+
+/// `decodeParsedEntities(node)` of src/utils/math.js: the parser leaves references in texts and attributes.
+pub fn Xml.decode_entities(mut x: Xml, at: Node) {
+    let stack: Vec<u64> = [at.id]
+    while !stack.is_empty() {
+        let id = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let own = own_content(mut x, id)
+        if x.contents[own].data is .Some(text) { x.contents[own].data = .Some(html_to_docx.html_entities.decode_xml(text)) }
+        for i in 0..x.contents[own].attrs.len() {
+            x.contents[own].attrs[i].value = html_to_docx.html_entities.decode_xml(x.contents[own].attrs[i].value)
+        }
+        for child in x.children(Node { id }) { stack.push(child.id) }
+    }
+}

@@ -78,6 +78,39 @@ pub fn decode(text: str) -> str {
     out
 }
 
+/// `decode(text, { level: 'xml' })`: the five names of XML and the numbers, with their `;`.
+pub fn decode_xml(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let amp = text.find_from("&", at) catch { _ => break }
+        out.push(text[at..amp])
+        at = amp + 1
+        if at < text.len() && text.byte(at) == 35 {
+            if numeric_at(text, at) is .Some((code, end)) && text.byte(end - 1) == 59 {
+                let scalar = code
+                at = end
+                if code >= 0xd800 && code < 0xdc00 && text[end..text.len()].starts_with("&#") {
+                    // Two references can spell the UTF-16 halves of one character.
+                    if numeric_at(text, end + 1) is .Some((low, after)) && text.byte(after - 1) == 59 && low >= 0xdc00 && low < 0xe000 {
+                        scalar = 0x10000 + (code - 0xd800) * 1024 + (low - 0xdc00)
+                        at = after
+                    }
+                }
+                out.push_scalar(scalar)
+                continue
+            }
+        }
+        let known = false
+        for (name, character) in [("lt;", "<"), ("gt;", ">"), ("quot;", "\""), ("apos;", "'"), ("amp;", "&")] {
+            if text[at..text.len()].starts_with(name) { out.push(character); at += name.len(); known = true; break }
+        }
+        if !known { out.push("&") }
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
 priv fn is_alnum(b: u8) -> bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
 }

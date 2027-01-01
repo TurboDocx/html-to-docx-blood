@@ -2,6 +2,7 @@
 /**
  * Compares the speed of the committed port with the published @turbodocx/html-to-docx 1.25.0.
  * node tools/bench/run.mjs [rounds] [milliseconds per round]. Needs GNU time and unzip.
+ * port.blood.txt is no .blood file, because Blood would compile it as a part of this package.
  * Both must write the same word/document.xml for a document, or the run stops.
  */
 import { spawnSync } from 'node:child_process';
@@ -36,7 +37,7 @@ const DOCUMENTS = {
 const dir = mkdtempSync(path.join(tmpdir(), 'h2d-bench-'));
 try {
   mkdirSync(path.join(dir, 'src'));
-  copyFileSync(path.join(HERE, 'port.blood'), path.join(dir, 'src/bench.blood'));
+  copyFileSync(path.join(HERE, 'port.blood.txt'), path.join(dir, 'src/bench.blood'));
   writeFileSync(path.join(dir, 'package.blood'), 'Package {\n    name: "bench"\n    toolchain: "0.0.30"\n    caps: [.Fs, .Stdio, .Clock, .Env]\n}\n');
   const rev = run('git', ['-C', ROOT, 'rev-parse', 'HEAD']).stdout.trim();
   run('blood', ['pkg', 'add', `file://${path.resolve(ROOT)}`, '--name', 'html_to_docx', `--rev=${rev}`], { cwd: dir });
