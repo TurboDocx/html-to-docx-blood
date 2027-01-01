@@ -40,8 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-x86_64, runner: ubuntu-24.04 }
-          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: linux-x86_64, runner: ubuntu-22.04 }
+          - { target: linux-arm64, runner: ubuntu-22.04-arm }
           - { target: macos-arm64, runner: macos-latest }
           - { target: windows-x86_64, runner: windows-latest, exe: .exe }
     defaults:
@@ -52,6 +52,13 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - uses: ./.github/actions/blood
+      - if: runner.os == 'Linux'
+        name: A newer Clang on an old Ubuntu, so that the program runs on old and new Linux
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo 'deb https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-18 lld-18
+          echo BLOOD_CC=clang-18 >> "$GITHUB_ENV"
       - run: node tools/build.mjs cli "dist/html-to-docx${{ matrix.exe }}"
         env: { BLOOD_CPU: generic } # the default needs AVX2
       - name: Try it
@@ -61,8 +68,8 @@ jobs:
           head -c 2 page.docx | grep -q PK
           "./dist/html-to-docx${{ matrix.exe }}" --version
       - if: runner.os == 'Linux'
-        name: The oldest Linux it runs on
-        run: objdump -T dist/html-to-docx | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+        name: It runs with glibc 2.35
+        run: "! objdump -T dist/html-to-docx | grep -E 'GLIBC_2\\.(3[6-9]|[4-9][0-9])'"
       - name: Pack
         run: |
           cp LICENSE THIRD-PARTY-NOTICES.md dist/
