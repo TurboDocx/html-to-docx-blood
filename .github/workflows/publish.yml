@@ -1,4 +1,5 @@
 # Publishes the files of a release, without stored tokens: each registry trusts this workflow ("trusted publishing").
+# packages.yml starts it after a release. Start it by hand to try a registry again.
 name: Publish
 
 on:
