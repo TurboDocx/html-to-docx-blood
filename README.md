@@ -55,9 +55,9 @@ connects to, on every redirect too. `Host` and `Request` in
 | For | Where |
 |---|---|
 | Node.js, browsers and React, as WebAssembly | [`packages/npm`](packages/npm) |
-| Python | [`packages/python`](packages/python) |
+| Python | `pip install turbodocx-html-to-docx`, see [`packages/python`](packages/python) |
 | .NET | [`packages/dotnet`](packages/dotnet) |
-| The command line | [`cli`](cli) |
+| The command line | `brew install turbodocx/tap/html-to-docx`, see [`cli`](cli) |
 | Anything else that runs WebAssembly or calls C | [`binding`](binding) |
 
 [`examples/`](examples) has small programs for Blood, Node.js, React and Python.
