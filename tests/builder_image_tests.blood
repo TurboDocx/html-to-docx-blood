@@ -21,7 +21,7 @@ priv layer html_to_docx.Host.NotFoundHost(): html_to_docx.Host {
     fn now_ms() -> i64 { 1798761600000 }
     fn media_id(n: u64) -> str { "$n" }
     fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
-        fail .Failed { message: "undefined" }
+        fail .Failed { message: "HTTP 404: Not Found" }
     }
     fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
         fail .Failed { message: "no raster" }

@@ -139,7 +139,7 @@ test "html-entities decode matches its default branches" {
     assert html_to_docx.html_entities.decode("&#123abc;&#x1G;&#128;&#0;") == "{abc;\u{1}G;€\u{fffd}"
 }
 
-test "convert_html refuses the css text option and getVNodeKey" {
+test "convert_html takes the css text option and refuses getVNodeKey" {
     let h = html_to_docx.js.Heap.new()
     let css_opts = html_to_docx.js.Heap.object(mut h)
     html_to_docx.js.Heap.set(mut h, css_opts, "css", html_to_docx.js.str_val("p { color: red; }"))
@@ -150,7 +150,7 @@ test "convert_html refuses the css text option and getVNodeKey" {
         html_to_docx.Error.NotImplemented => "not implemented",
         _ => "other",
     }
-    assert css_result == "not implemented"
+    assert css_result == "ok"
     let key_opts = html_to_docx.js.Heap.object(mut h)
     html_to_docx.js.Heap.set(mut h, key_opts, "getVNodeKey", .Function)
     let key_result = try {
