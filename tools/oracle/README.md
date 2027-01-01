@@ -8,8 +8,8 @@ exists, and the port can be proven equal to the original afterwards.
 
 Recorded with the clock fixed at 2027-01-01T00:00:00Z and image names counted instead of random.
 
-To record again: check out v1.25.0, run `npm ci`, then the two scripts in `recorder/` with the
-checkout as their argument. Run its Jest suite with `REC_DIR` set to a folder that has a `unit/`
+To record again: check out v1.25.0, run `npm ci`, and apply `recorder.patch` with
+`patch -p1`. Run its Jest suite with `REC_DIR` set to a folder that has a `unit/`
 folder inside, then:
 
     node tools/oracle/build-fixtures.mjs <REC_DIR> tests/golden <checkout>

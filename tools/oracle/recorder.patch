@@ -1,0 +1,356 @@
+--- a/index.js
++++ b/index.js
+@@ -135,4 +135,45 @@
+   );
+ }
+ 
+-export default generateContainer;
++
++const recFs = require('fs');
++const recPath = require('path');
++const recB = require('buffer').Buffer;
++const ser = (k, v) => v;
++const enc = (v) => {
++  if (v instanceof Date) return { $date: Number.isNaN(v.getTime()) ? 'invalid' : v.toISOString() };
++  if (typeof v === 'function') return { $function: String(v).slice(0, 400) };
++  if (v === undefined) return { $undefined: true };
++  if (typeof v === 'number' && !Number.isFinite(v)) return { $number: String(v) };
++  if (v instanceof String) return { $String: String(v) };
++  if (Array.isArray(v)) return v.map(enc);
++  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).map((k) => [k, enc(v[k])]));
++  return v;
++};
++let recSeq = 0;
++async function recorded(...args) {
++  const st = expect.getState();
++  const rec = { file: recPath.relative(process.cwd(), st.testPath || ''), test: st.currentTestName || null, seq: recSeq++ };
++  try { rec.args = args.map(enc); } catch (e) { rec.argsError = String(e); }
++  const fetches = [];
++  globalThis.__recFetches = fetches;
++  const opts = args[2] && typeof args[2] === 'object' ? { ...args[2] } : args[2];
++  if (opts && opts.math && typeof opts.math.converter === 'function') {
++    const conv = opts.math.converter; rec.math = [];
++    opts.math = { ...opts.math, converter: async (m, c) => { const r = { mathml: m, context: c }; rec.math.push(r); try { const o = await conv(m, c); r.out = enc(o); return o; } catch (e) { r.error = String(e && e.message); throw e; } } };
++  }
++  const a = [...args]; if (args.length > 2) a[2] = opts;
++  rec.logs = [];
++  const saved = {};
++  for (const level of ['log', 'info', 'warn', 'error']) {
++    const old = console[level]; saved[level] = old;
++    console[level] = (...m) => { rec.logs.push([level, m.map((x) => (typeof x === 'string' ? x : x instanceof Error ? String(x) : JSON.stringify(x) ?? String(x)))]); return old.apply(console, m); };
++  }
++  const write = () => { for (const l of Object.keys(saved)) console[l] = saved[l]; rec.fetches = fetches; recFs.appendFileSync(recPath.join(process.env.REC_DIR, recPath.basename(rec.file) + '.jsonl'), JSON.stringify(rec) + '\n'); };
++  try {
++    const out = await generateContainer(...a);
++    rec.docx = recB.from(recB.isBuffer(out) ? out : await out.arrayBuffer()).toString('base64');
++    write(); return out;
++  } catch (e) { rec.error = String(e && e.message); write(); throw e; }
++}
++export default recorded;
+--- a/src/constants.js
++++ b/src/constants.js
+@@ -117,8 +117,8 @@
+   description: '',
+   lastModifiedBy: applicationName,
+   revision: 1,
+-  createdAt: new Date(),
+-  modifiedAt: new Date(),
++  createdAt: new Date('2027-01-01T00:00:00.000Z'),
++  modifiedAt: new Date('2027-01-01T00:00:00.000Z'),
+   headerType: 'default',
+   header: false,
+   footerType: 'default',
+--- a/src/docx-document.js
++++ b/src/docx-document.js
+@@ -285,8 +285,8 @@
+     this.description = properties.description || '';
+     this.lastModifiedBy = properties.lastModifiedBy || applicationName;
+     this.revision = properties.revision || 1;
+-    this.createdAt = properties.createdAt || new Date();
+-    this.modifiedAt = properties.modifiedAt || new Date();
++    this.createdAt = properties.createdAt || new Date('2027-01-01T00:00:00.000Z');
++    this.modifiedAt = properties.modifiedAt || new Date('2027-01-01T00:00:00.000Z');
+     this.headerType = properties.headerType || 'default';
+     this.header = properties.header || false;
+     this.footerType = properties.footerType || 'default';
+@@ -895,7 +895,7 @@
+     }
+ 
+     // Use deterministic IDs when deterministicIds option is enabled (for CI diff testing)
+-    const imageId = this.deterministicIds ? this.lastMediaId.toString() : nanoid();
++    const imageId = this.lastMediaId.toString();
+     const fileNameWithExtension = `image-${imageId}.${fileExtension}`;
+ 
+     this.lastMediaId += 1;
+--- a/src/schemas/core.js
++++ b/src/schemas/core.js
+@@ -16,8 +16,8 @@
+   description = '',
+   lastModifiedBy = applicationName,
+   revision = 1,
+-  createdAt = new Date(),
+-  modifiedAt = new Date()
++  createdAt = new Date('2027-01-01T00:00:00.000Z'),
++  modifiedAt = new Date('2027-01-01T00:00:00.000Z')
+ ) => {
+   // oxlint-disable-next-line unicorn/text-encoding-identifier-case -- the XML name is "UTF-8"
+   const coreProperties = create({ encoding: 'UTF-8', standalone: true })
+@@ -39,11 +39,11 @@
+   coreProperties
+     .ele(namespaces.dcterms, 'dcterms:created')
+     .att(namespaces.xsi, 'xsi:type', 'dcterms:W3CDTF')
+-    .txt(createdAt instanceof Date ? createdAt.toISOString() : new Date().toISOString());
++    .txt(createdAt instanceof Date ? createdAt.toISOString() : new Date('2027-01-01T00:00:00.000Z').toISOString());
+   coreProperties
+     .ele(namespaces.dcterms, 'dcterms:modified')
+     .att(namespaces.xsi, 'xsi:type', 'dcterms:W3CDTF')
+-    .txt(modifiedAt instanceof Date ? modifiedAt.toISOString() : new Date().toISOString());
++    .txt(modifiedAt instanceof Date ? modifiedAt.toISOString() : new Date('2027-01-01T00:00:00.000Z').toISOString());
+ 
+   return removeNotAllowedInXML(coreProperties.doc().toString({ prettyPrint: true }));
+ };
+--- a/src/utils/image.js
++++ b/src/utils/image.js
+@@ -267,6 +267,7 @@
+     }
+ 
+     const pngBuffer = await sharpInstance.png().toBuffer();
++    if (globalThis.__recFetches) globalThis.__recFetches.push({ raster: svgBuffer.toString('base64'), width: width ?? null, height: height ?? null, density, png: Buffer.from(pngBuffer).toString('base64') });
+     return pngBuffer;
+   } catch (error) {
+     throw new Error(`Failed to convert SVG to PNG: ${error.message}`);
+@@ -292,7 +293,9 @@
+   allowPrivateNetwork = false
+ ) {
+   try {
+-    const response = await axios.get(url, {
++    const recF = { url, timeout: timeout, max: maxSize, private: allowPrivateNetwork }; if (globalThis.__recFetches) globalThis.__recFetches.push(recF);
++    const recGet = async (...a) => { try { const r = await axios.get(...a); recF.headers = r && r.headers ? JSON.parse(JSON.stringify(r.headers)) : null; recF.data = r && r.data != null ? Buffer.from(r.data).toString('base64') : null; return r; } catch (e) { recF.error = String(e && e.message); recF.refused = !!(e && (e.isRefusedAddress || (e.cause && e.cause.isRefusedAddress))); throw e; } };
++    const response = await recGet(url, {
+       ...downloadOptions({ url, allowPrivateNetwork }),
+       responseType: 'arraybuffer',
+       timeout, // timeout in milliseconds
+--- a/tests/core-properties.test.js
++++ b/tests/core-properties.test.js
+@@ -6,8 +6,8 @@
+  */
+ import JSZip from 'jszip';
+ import HTMLtoDOCX from '../index';
+-import generateCoreXML from '../src/schemas/core';
+-import { applicationName } from '../src/constants';
++import generateCoreXML from '../src-rec/schemas_core';
++import { applicationName } from '../src-rec/constants';
+ 
+ const readCoreXml = async (options) => {
+   const docx = await HTMLtoDOCX('<p>body</p>', null, options);
+--- a/tests/css-resolver.test.js
++++ b/tests/css-resolver.test.js
+@@ -13,8 +13,8 @@
+ import { parseDocument } from 'htmlparser2';
+ import { selectAll } from 'css-select';
+ 
+-import { applyStylesheet, extractAndStripStyleTags } from '../src/helpers/css-resolver';
+-import createHTMLtoVDOM from '../src/helpers/html-parser';
++import { applyStylesheet, extractAndStripStyleTags } from '../src-rec/helpers_css-resolver';
++import createHTMLtoVDOM from '../src-rec/helpers_html-parser';
+ 
+ const convertHTML = createHTMLtoVDOM();
+ 
+--- a/tests/document-options.test.js
++++ b/tests/document-options.test.js
+@@ -1,6 +1,6 @@
+ import HTMLtoDOCX from '../index';
+-import { defaultDocumentOptions } from '../src/constants';
+-import createDocumentOptionsAndMergeWithDefaults from '../src/utils/options-utils';
++import { defaultDocumentOptions } from '../src-rec/constants';
++import createDocumentOptionsAndMergeWithDefaults from '../src-rec/utils_options-utils';
+ import { parseDOCX } from './helpers/docx-assertions';
+ 
+ describe('Document options', () => {
+--- a/tests/embedded-renderer.test.js
++++ b/tests/embedded-renderer.test.js
+@@ -1,6 +1,6 @@
+-import { VNode } from '../src/vdom/index';
+-import createHTMLtoVDOM from '../src/helpers/html-parser';
+-import { renderDocumentFile } from '../src/helpers';
++import { VNode } from '../src-rec/vdom_index';
++import createHTMLtoVDOM from '../src-rec/helpers_html-parser';
++import { renderDocumentFile } from '../src-rec/helpers';
+ 
+ // Code that embeds the renderer passes its own document object, which can lack newer settings.
+ describe('rendering with a document object that has no parserOptions', () => {
+--- a/tests/heading-integration.test.js
++++ b/tests/heading-integration.test.js
+@@ -1,5 +1,5 @@
+ import HTMLtoDOCX from '../index.js';
+-import { defaultHeadingOptions } from '../src/constants.js';
++import { defaultHeadingOptions } from '../src-rec/constants';
+ import { parseDOCX, assertParagraphCount, assertParagraphText } from './helpers/docx-assertions.js';
+ 
+ describe('Heading Styles Integration Tests', () => {
+--- a/tests/heading-styles.test.js
++++ b/tests/heading-styles.test.js
+@@ -1,5 +1,5 @@
+-import generateStylesXML from '../src/schemas/styles.js';
+-import { defaultHeadingOptions } from '../src/constants.js';
++import generateStylesXML from '../src-rec/schemas_styles';
++import { defaultHeadingOptions } from '../src-rec/constants';
+ 
+ describe('Heading Styles Generation', () => {
+   describe('Default heading styles', () => {
+--- a/tests/html-parser.test.js
++++ b/tests/html-parser.test.js
+@@ -3,8 +3,8 @@
+  * Tests the htmlparser2-based HTML to VNode conversion
+  */
+ 
+-import createHTMLtoVDOM from '../src/helpers/html-parser.js';
+-import { isVNode, isVText } from '../src/vdom/index.js';
++import createHTMLtoVDOM from '../src-rec/helpers_html-parser';
++import { isVNode, isVText } from '../src-rec/vdom_index';
+ 
+ const convertHTML = createHTMLtoVDOM();
+ 
+--- a/tests/htmlparser2-compatibility.test.js
++++ b/tests/htmlparser2-compatibility.test.js
+@@ -3,7 +3,7 @@
+  * Validates that our configuration matches v3.9.0 behavior
+  */
+ 
+-import createHTMLtoVDOM from '../src/helpers/html-parser.js';
++import createHTMLtoVDOM from '../src-rec/helpers_html-parser';
+ 
+ const convertHTML = createHTMLtoVDOM();
+ 
+--- a/tests/image-measurement.test.js
++++ b/tests/image-measurement.test.js
+@@ -1,4 +1,4 @@
+-import { measureImage } from '../src/utils/image';
++import { measureImage } from '../src-rec/utils_image';
+ 
+ /**
+  * Locks the pixel dimensions `measureImage` reports.
+--- a/tests/image-processing.test.js
++++ b/tests/image-processing.test.js
+@@ -8,9 +8,9 @@
+   guessMimeTypeFromBase64,
+   downloadImageToBase64,
+   parseDataUrl,
+-} from '../src/utils/image.js';
+-import { processImageSource } from '../src/helpers/xml-builder.js';
+-import { clearImageCache, getImageCacheStats } from '../src/helpers/render-document-file.js';
++} from '../src-rec/utils_image';
++import { processImageSource } from '../src-rec/helpers_xml-builder';
++import { clearImageCache, getImageCacheStats } from '../src-rec/helpers_render-document-file';
+ import { PNG_1x1_BASE64, JPEG_1x1_BASE64, GIF_1x1_BASE64, PNG_FIXTURE } from './fixtures/index.js';
+ import axios from 'axios';
+ 
+--- a/tests/images.test.js
++++ b/tests/images.test.js
+@@ -13,7 +13,7 @@
+   guessMimeTypeFromBase64,
+   measureImage,
+   parseSVGDimensions,
+-} from '../src/utils/image';
++} from '../src-rec/utils_image';
+ 
+ jest.mock('axios');
+ 
+--- a/tests/lengths.test.js
++++ b/tests/lengths.test.js
+@@ -6,7 +6,7 @@
+  */
+ import { descendants } from './helpers/ooxml-structure';
+ import { briefs, render } from './helpers/render';
+-import { fontFamilyToTableObject } from '../src/utils/font-family-conversion';
++import { fontFamilyToTableObject } from '../src-rec/utils_font-family-conversion';
+ import {
+   EIPToPixel,
+   EIPToPoint,
+@@ -19,7 +19,7 @@
+   cmToHIP,
+   inchToHIP,
+   pointToPixel,
+-} from '../src/utils/unit-conversion';
++} from '../src-rec/utils_unit-conversion';
+ 
+ const LAYOUTS = [
+   { layout: 'default layout', options: {}, lengthRule: 'auto' },
+--- a/tests/option-and-text-values.test.js
++++ b/tests/option-and-text-values.test.js
+@@ -8,7 +8,7 @@
+   percentageRegex,
+   pixelRegex,
+   pointRegex,
+-} from '../src/utils/unit-conversion';
++} from '../src-rec/utils_unit-conversion';
+ 
+ const MARKUP = '1" x="2"/><w:t>y</w:t><w:x y="';
+ 
+--- a/tests/svg-handling.test.js
++++ b/tests/svg-handling.test.js
+@@ -3,7 +3,7 @@
+ 
+ import HTMLtoDOCX from '../index.js';
+ import { parseDOCX } from './helpers/docx-assertions.js';
+-import { isSVG, convertSVGtoPNG, parseSVGDimensions } from '../src/utils/image.js';
++import { isSVG, convertSVGtoPNG, parseSVGDimensions } from '../src-rec/utils_image';
+ import { SVG_BASE64, SVG_FIXTURE, PNG_FIXTURE } from './fixtures/index.js';
+ 
+ // Mock sharp module
+--- a/tests/svg-sanitization.test.js
++++ b/tests/svg-sanitization.test.js
+@@ -1,6 +1,6 @@
+ /* eslint-disable no-undef */
+-const { sanitizeSVGVNode, validateSVGString } = require('../src/utils/svg-sanitizer');
+-const { VNode } = require('../src/vdom');
++const { sanitizeSVGVNode, validateSVGString } = require('../src-rec/utils_svg-sanitizer');
++const { VNode } = require('../src-rec/vdom');
+ 
+ describe('SVG Sanitization - Security Tests', () => {
+   describe('sanitizeSVGVNode - Blocking Dangerous Elements', () => {
+--- a/tests/untrusted-input.test.js
++++ b/tests/untrusted-input.test.js
+@@ -9,9 +9,9 @@
+ import JSZip from 'jszip';
+ 
+ import HTMLtoDOCX from '../index';
+-import { downloadImageToBase64 } from '../src/utils/image';
+-import { isPrivateAddress } from '../src/utils/private-network';
+-import { isValidUrl } from '../src/utils/url';
++import { downloadImageToBase64 } from '../src-rec/utils_image';
++import { isPrivateAddress } from '../src-rec/utils_private-network';
++import { isValidUrl } from '../src-rec/utils_url';
+ import { PNG_FIXTURE } from './fixtures/index';
+ 
+ const PNG = `data:image/png;base64,${PNG_FIXTURE.toString('base64')}`;
+--- a/tests/vdom-node.test.js
++++ b/tests/vdom-node.test.js
+@@ -2,7 +2,7 @@
+  * VNode counts what is under it the way virtual-dom does, hooks, widgets and thunks included.
+  * The HTML parser makes none of those three, so this builds them by hand.
+  */
+-import { VNode, VText, isVNode, isVText } from '../src/vdom';
++import { VNode, VText, isVNode, isVText } from '../src-rec/vdom';
+ 
+ // A hook has its methods on its prototype; an object that owns them is an ordinary value.
+ const hookWith = (methods) => Object.create(methods);
+--- a/tests/vdom.test.js
++++ b/tests/vdom.test.js
+@@ -3,7 +3,7 @@
+  * Tests the virtual DOM implementation that replaces virtual-dom package
+  */
+ 
+-import { VNode, VText, isVNode, isVText } from '../src/vdom/index.js';
++import { VNode, VText, isVNode, isVText } from '../src-rec/vdom_index';
+ 
+ describe('VNode class', () => {
+   describe('Basic construction', () => {
+--- a/tests/xml-escape.test.js
++++ b/tests/xml-escape.test.js
+@@ -1,4 +1,4 @@
+-import { escapeXml } from '../src/utils/xml-escape.js';
++import { escapeXml } from '../src-rec/utils_xml-escape';
+ 
+ describe('xml-escape utility', () => {
+   // https://github.com/TurboDocx/html-to-docx/pull/129
