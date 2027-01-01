@@ -46,3 +46,14 @@ test "builder document: names every JavaScript object has are found in the looku
     let line = "<p><span data-shape=\"line\" data-left=\"1\" data-top=\"2\" data-width=\"9\" data-stroke=\"#f00\" data-stroke-style=\"constructor\"></span></p>"
     assert document(line)?.contains("prstDash val=\"function Object() { [native code] }\"")
 }
+
+test "builder document: rows and runs share the column widths, and copy the rest" {
+    let h = html_to_docx.js.Heap.new()
+    let attributes = h.object()
+    h.set(attributes, "tableGridColumnWidths", h.list([.Num { value: 1.0 }]))
+    h.set(attributes, "tableBorder", h.object())
+    let copy = html_to_docx.xml_builder.clone_attributes(mut h, attributes)
+    assert h.get(copy, "tableGridColumnWidths") == h.get(attributes, "tableGridColumnWidths")
+    assert h.get(copy, "tableBorder") != h.get(attributes, "tableBorder")
+    assert h.keys(copy) == h.keys(attributes)
+}

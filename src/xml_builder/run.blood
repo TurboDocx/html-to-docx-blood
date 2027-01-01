@@ -31,6 +31,16 @@ pub fn collect_vnode_text(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) 
     out
 }
 
+/// `cloneDeep(attributes)`, but the table's column widths stay shared: nothing changes them, and as the heap is
+/// never freed, a copy for every row and run would take memory that grows with their number times the columns.
+pub fn clone_attributes(mut h: html_to_docx.js.Heap, attributes: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.spread(attributes)
+    for key in h.keys(attributes) {
+        if key != "tableGridColumnWidths" { let copy = h.clone_deep(h.get(attributes, key)); h.set(out, key, copy) }
+    }
+    out
+}
+
 priv enum FieldRunContent {
     Begin,
     Instruction { text: str },
@@ -47,7 +57,7 @@ priv fn build_field_run(
 ) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
     let f = d.w_fragment()?
     let run_ele = d.w_ele(f, "r")?
-    let cloned = d.heap.clone_deep(run_properties_attributes)
+    let cloned = clone_attributes(mut d.heap, run_properties_attributes)
     let rpr = build_run_properties(mut d, cloned)?
     sort_rpr_children(mut d, rpr)?
     d.import(run_ele, rpr)?
@@ -368,7 +378,7 @@ pub fn build_run(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js
 
     let run_fragment = d.w_fragment()?
     let run_element = d.w_ele(run_fragment, "r")?
-    let run_properties = build_run_properties(mut d, d.heap.clone_deep(attributes.clone()))?
+    let run_properties = build_run_properties(mut d, clone_attributes(mut d.heap, attributes))?
     let current_attributes = attributes.clone()
 
     let is_vnode = html_to_docx.vdom.is_vnode(d.heap, v_node.clone())
@@ -379,7 +389,7 @@ pub fn build_run(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js
         let run_fragments: Vec<html_to_docx.xml.Node> = []
         let v_nodes: Vec<html_to_docx.js.Val> = [v_node.clone()]
         // create temp run fragments to split the paragraph into different runs
-        let temp_attributes = d.heap.clone_deep(attributes.clone())
+        let temp_attributes = clone_attributes(mut d.heap, attributes)
         let temp_fragment = d.w_fragment()?
         let temp_run = d.w_ele(temp_fragment, "r")?
         let formatting_attributes = d.heap.object()
@@ -408,7 +418,7 @@ pub fn build_run(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js
                 run_fragments.push(temp_fragment)
 
                 // Sibling runs after </strong> do not inherit the previous inline element's color.
-                temp_attributes = d.heap.clone_deep(current_attributes.clone())
+                temp_attributes = clone_attributes(mut d.heap, current_attributes)
                 formatting_attributes = d.heap.object()
                 temp_fragment = d.w_fragment()?
                 temp_run = d.w_ele(temp_fragment, "r")?

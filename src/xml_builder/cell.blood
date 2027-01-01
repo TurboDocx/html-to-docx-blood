@@ -679,7 +679,7 @@ pub fn build_table_row(mut d: html_to_docx.docx_document.Docx, v_node: html_to_d
     if is_empty_table_row(d.heap, v_node.clone()) { return .None }
     let f = d.w_fragment()?
     let row = d.w_ele(f, "tr")?
-    let modified = d.heap.clone_deep(attributes.clone())
+    let modified = clone_attributes(mut d.heap, attributes)
     let is_v = html_to_docx.vdom.is_vnode(d.heap, v_node.clone())
     let properties = d.heap.get(v_node.clone(), "properties")
     let browser_layout = d.is("browserLayout")
