@@ -1,5 +1,5 @@
 /// Ported from reference/tests/image-container-width.test.js.
-namespace html_to_docx.image_container_width
+namespace html_to_docx.suites.image_container_width
 
 priv const SUITE: str = "image-container-width"
 

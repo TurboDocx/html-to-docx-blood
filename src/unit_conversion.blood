@@ -1,0 +1,99 @@
+/// A port of src/utils/unit-conversion.js.
+namespace html_to_docx.unit_conversion
+
+/// `/([\d.]{1,30})px/i`: the captured number text, when there is one.
+pub fn pixel_match(s: str) -> Option<str> { unit_match(s, "px") }
+
+/// `/([\d.]{1,30})%/i`
+pub fn percentage_match(s: str) -> Option<str> { unit_match(s, "%") }
+
+/// `/([\d.]{1,30})pt/i`
+pub fn point_match(s: str) -> Option<str> { unit_match(s, "pt") }
+
+/// `/([\d.]{1,30})cm/i`
+pub fn cm_match(s: str) -> Option<str> { unit_match(s, "cm") }
+
+/// `/([\d.]{1,30})in/i`
+pub fn inch_match(s: str) -> Option<str> { unit_match(s, "in") }
+
+priv fn is_number_dot(b: u8) -> bool { (b >= 48 && b <= 57) || b == 46 }
+
+/// Leftmost match of `[\d.]{1,30}` followed by `unit`, case-insensitively. Each run of digits and dots
+/// has at most one candidate end, so this is one pass over the text.
+priv fn unit_match(s: str, unit: str) -> Option<str> {
+    let i: u64 = 0
+    while i < s.len() {
+        if is_number_dot(s.byte(i)) {
+            let start = i
+            while i < s.len() && is_number_dot(s.byte(i)) { i += 1 }
+            let end = i
+            let count = end - start
+            if html_to_docx.js.word_at(s, end, unit) {
+                let from = if count > 30 { end - 30 } else { start }
+                return .Some(s[from..end].clone())
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+pub fn pixel_to_emu(pixel_value: f64) -> f64 { html_to_docx.js.round(pixel_value * 9525.0) }
+
+pub fn emu_to_pixel(emu_value: f64) -> f64 { html_to_docx.js.round(emu_value / 9525.0) }
+
+pub fn twip_to_emu(twip_value: f64) -> f64 { html_to_docx.js.round(twip_value * 635.0) }
+
+pub fn emu_to_twip(emu_value: f64) -> f64 { html_to_docx.js.round(emu_value / 635.0) }
+
+pub fn point_to_twip(point_value: f64) -> f64 { html_to_docx.js.round(point_value * 20.0) }
+
+pub fn twip_to_point(twip_value: f64) -> f64 { html_to_docx.js.round(twip_value / 20.0) }
+
+pub fn point_to_hip(point_value: f64) -> f64 { html_to_docx.js.round(point_value * 2.0) }
+
+pub fn hip_to_point(hip_value: f64) -> f64 { html_to_docx.js.round(hip_value / 2.0) }
+
+pub fn hip_to_twip(hip_value: f64) -> f64 { html_to_docx.js.round(hip_value * 10.0) }
+
+pub fn twip_to_hip(twip_value: f64) -> f64 { html_to_docx.js.round(twip_value / 10.0) }
+
+pub fn pixel_to_twip(pixel_value: f64) -> f64 { emu_to_twip(pixel_to_emu(pixel_value)) }
+
+pub fn twip_to_pixel(twip_value: f64) -> f64 { emu_to_pixel(twip_to_emu(twip_value)) }
+
+pub fn pixel_to_hip(pixel_value: f64) -> f64 { twip_to_hip(emu_to_twip(pixel_to_emu(pixel_value))) }
+
+pub fn hip_to_pixel(hip_value: f64) -> f64 { emu_to_pixel(twip_to_emu(hip_to_twip(hip_value))) }
+
+pub fn inch_to_point(inch_value: f64) -> f64 { html_to_docx.js.round(inch_value * 72.0) }
+
+pub fn inch_to_twip(inch_value: f64) -> f64 { point_to_twip(inch_to_point(inch_value)) }
+
+pub fn cm_to_inch(cm_value: f64) -> f64 { cm_value * 0.3937008 }
+
+pub fn cm_to_twip(cm_value: f64) -> f64 { inch_to_twip(cm_to_inch(cm_value)) }
+
+pub fn pixel_to_point(pixel_value: f64) -> f64 { hip_to_point(pixel_to_hip(pixel_value)) }
+
+pub fn point_to_pixel(point_value: f64) -> f64 { hip_to_pixel(point_to_hip(point_value)) }
+
+pub fn eip_to_point(eip_value: f64) -> f64 { html_to_docx.js.round(eip_value / 8.0) }
+
+pub fn point_to_eip(point_value: f64) -> f64 { html_to_docx.js.round(point_value * 8.0) }
+
+pub fn pixel_to_eip(pixel_value: f64) -> f64 { point_to_eip(pixel_to_point(pixel_value)) }
+
+/// A CSS pixel is 3/4 of a point: 6 eighths, exactly.
+pub fn pixel_to_eip_exact(pixel_value: f64) -> f64 { html_to_docx.js.round(pixel_value * 6.0) }
+
+pub fn eip_to_pixel(eip_value: f64) -> f64 { point_to_pixel(eip_to_point(eip_value)) }
+
+pub fn cm_to_hip(cm_value: f64) -> f64 { point_to_hip(cm_value * 28.3464567) }
+
+pub fn hip_to_cm(hip_value: f64) -> f64 { hip_to_point(hip_value) / 28.3464567 }
+
+pub fn inch_to_hip(inch_value: f64) -> f64 { point_to_hip(inch_value * 72.0) }
+
+pub fn hip_to_inch(hip_value: f64) -> f64 { hip_to_point(hip_value) / 72.0 }

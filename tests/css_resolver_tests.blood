@@ -1,5 +1,5 @@
 /// Ported from reference/tests/css-resolver.test.js.
-namespace html_to_docx.css_resolver
+namespace html_to_docx.suites.css_resolver
 
 priv const SUITE: str = "css-resolver"
 

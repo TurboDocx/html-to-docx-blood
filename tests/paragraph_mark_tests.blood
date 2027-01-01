@@ -1,5 +1,5 @@
 /// Ported from reference/tests/paragraph-mark.test.js.
-namespace html_to_docx.paragraph_mark
+namespace html_to_docx.suites.paragraph_mark
 
 priv const SUITE: str = "paragraph-mark"
 priv const OPTIONS: str = r#"{"browserLayout": true}"#

@@ -172,3 +172,81 @@ test('xml', async () => {
     await write('xml', 'xmlbuilder2.fragment', [part], () => fragment(part).toString());
   }
 });
+
+// The builder calls the converter makes, in random order: [register, method, ...arguments]. Each call adds
+// its result as the next register; `null` starts a new document. The answer is what every document is in
+// the end, and what the calls that read something read.
+const W = 'urn:w';
+const NAMESPACES = { w: W, r: 'urn:r', wp: 'urn:wp', a: 'urn:a', dc: 'http://purl.org/dc/elements/1.1/', x: 'urn:w' };
+const VALUES = ['', '0', 'a & b', '<&>"\'', '&amp;', '\u{1F600}\u00a0', 'two\nlines\t', ' ', 12, 0.5, -3, true, null];
+const PARTS = ['<w:p xmlns:w="urn:w"><w:r>t</w:r></w:p>', '<p a="1">x<b/>y</p>', '<a/><b/>', '<m:oMath xmlns:m="urn:m"><m:r m:v="1"/></m:oMath>', '<p xmlns="urn:w" xmlns:r="urn:r" r:id="3"><q/></p>'];
+const isBuilder = (v) => v !== null && typeof v === 'object';
+const apply = (registers, [at, method, ...args]) => {
+  const self = registers[at];
+  if (at === null) return { fragment, create }[method](...args);
+  if (method === 'import') return self.import(registers[args[0]]);
+  if (method === 'localName' || method === 'tagName') return self.node[method];
+  if (method === 'childCount') return self.node.childNodes.length;
+  return self[method](...args);
+};
+const starts = [
+  () => [null, 'fragment', { namespaceAlias: { w: W, r: 'urn:r', wp: 'urn:wp', a: 'urn:a' } }],
+  () => [null, 'fragment', { namespaceAlias: { w: W, r: 'urn:r' } }],
+  () => [null, 'fragment', { namespaceAlias: { w: W } }],
+  () => [null, 'fragment', { namespaceAlias: { a: 'urn:a' } }],
+  () => [null, 'fragment', { defaultNamespace: { ele: pick([W, 'urn:r']) } }],
+  () => [null, 'fragment'],
+  () => [null, 'fragment', pick(PARTS)],
+  () => [null, 'fragment', { namespaceAlias: { w: W } }, pick(PARTS)],
+  () => [null, 'create', { encoding: 'UTF-8', standalone: true }, pick([PARTS[0], PARTS[1], PARTS[4]])],
+];
+const alias = () => pick(['@w', '@w', '@w', '@r', '@a']);
+const local = () => pick(['p', 'r', 't', 'pPr', 'val']);
+const calls = [
+  [30, () => ['ele', alias(), local()]],
+  [4, () => ['ele', pick(['Override', 'p', 'w:p', 'x y'])]],
+  [4, () => { const p = pick(['dc', 'x', 'w', 'r']); return ['ele', NAMESPACES[p], `${p}:${pick(['title', 'p'])}`]; }],
+  [18, () => ['att', pick(['@w', '@w', '@w', '@r', '@xml']), pick(['val', 'id', 'space']), pick(VALUES)]],
+  [6, () => ['att', pick(['val', 'x', 'id', 'xmlns:q', 'xml:space']), pick(VALUES)]],
+  [3, () => ['att', pick(['urn:xsi', 'urn:r', W]), pick(['xsi:type', 'r:id', 'w:val']), pick(VALUES)]],
+  [1, () => ['att', 'http://www.w3.org/2000/xmlns/', pick(['xmlns:dc', 'xmlns:w']), pick(['urn:xsi', W])]],
+  [7, () => ['txt', pick(VALUES)]],
+  [14, () => ['up']],
+  [3, () => [pick(['first', 'last', 'root', 'doc'])]],
+  [1, () => ['remove']],
+  [3, () => [pick(['localName', 'tagName', 'childCount'])]],
+].flatMap(([weight, make]) => Array(weight).fill(make));
+const script = () => {
+  const ops = [];
+  const registers = [];
+  const roots = [];
+  for (let n = 4 + random(26); n > 0; n -= 1) {
+    const builders = registers.map((_, i) => i).filter((i) => isBuilder(registers[i]));
+    const at = random(5) ? builders[builders.length - 1] : pick(builders);
+    const others = roots.map((_, i) => i).filter((i) => roots[i] === i && i !== roots[at]);
+    const op = at === undefined || random(12) === 0 ? pick(starts)()
+      : others.length > 0 && random(8) === 0 ? [at, 'import', pick(others)] : [at, ...pick(calls)()];
+    try {
+      registers.push(apply(registers, op));
+    } catch {
+      if (random(12)) continue;
+      return [...ops, op];
+    }
+    ops.push(op);
+    roots.push(op[0] === null ? registers.length - 1 : roots[op[0]]);
+  }
+  return ops;
+};
+const run = (ops, prettyPrint) => {
+  const registers = [];
+  for (const op of ops) registers.push(apply(registers, op));
+  return registers.map((v, i) => (!isBuilder(v) ? v : ops[i][0] === null ? v.toString({ prettyPrint }) : null));
+};
+
+test('build', async () => {
+  for (let made = 0; made < 3000; made += 1) {
+    const ops = script();
+    const prettyPrint = random(3) === 0;
+    await write('build', 'xmlbuilder2.build', [ops, prettyPrint], () => run(ops, prettyPrint));
+  }
+});

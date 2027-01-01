@@ -1,0 +1,17 @@
+/// The recorded calls of src/vdom/index.js. See internal_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_vdom(name: str, args: std.json.Value) -> Called fails { html_to_docx.Error } {
+    let h = html_to_docx.js.Heap.new()
+    let a = arg(mut h, args, 0)
+    if name.ends_with(".VNode") {
+        let node = html_to_docx.vdom.vnode(mut h, a, arg(mut h, args, 1), arg(mut h, args, 2), arg(mut h, args, 3), arg(mut h, args, 4))
+        return Called { out: val_out(h, node) }
+    }
+    if name.ends_with(".VText") { return Called { out: val_out(h, html_to_docx.vdom.vtext(mut h, a)) } }
+    // `v && v.type === ...`: what is falsy comes back as it is.
+    if !a.truthy() { return Called { out: val_out(h, a) } }
+    if name.ends_with(".isVNode") { return Called { out: .Bool { value: html_to_docx.vdom.is_vnode(h, a) } } }
+    if name.ends_with(".isVText") { return Called { out: .Bool { value: html_to_docx.vdom.is_vtext(h, a) } } }
+    fail .NotImplemented
+}

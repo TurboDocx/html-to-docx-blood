@@ -1,5 +1,5 @@
 /// Ported from reference/tests/vdom.test.js.
-namespace html_to_docx.vdom
+namespace html_to_docx.suites.vdom
 
 priv const SUITE: str = "vdom"
 priv const HOOK: str = r#"{"hook":{"$function":true},"unhook":{"$function":true}}"#

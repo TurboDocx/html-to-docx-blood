@@ -1,5 +1,5 @@
 /// Ported from reference/tests/htmlparser2-compatibility.test.js.
-namespace html_to_docx.htmlparser2_compatibility
+namespace html_to_docx.suites.htmlparser2_compatibility
 
 priv const SUITE: str = "htmlparser2-compatibility"
 

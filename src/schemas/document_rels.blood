@@ -1,0 +1,28 @@
+/// A port of reference/src/schemas/document-rels.js.
+namespace html_to_docx.schemas
+
+pub fn document_rels_xml() -> str {
+    let out = ""
+    out.push(r#"
+  <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+  <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    <Relationship Id="rId1" Type=""#)
+    out.push(html_to_docx.namespaces.NUMBERING)
+    out.push(r#"" Target="numbering.xml"/>
+    <Relationship Id="rId2" Type=""#)
+    out.push(html_to_docx.namespaces.STYLES)
+    out.push(r#"" Target="styles.xml"/>
+    <Relationship Id="rId3" Type=""#)
+    out.push(html_to_docx.namespaces.SETTINGS_RELATION)
+    out.push(r#"" Target="settings.xml"/>
+    <Relationship Id="rId4" Type=""#)
+    out.push(html_to_docx.namespaces.WEB_SETTINGS_RELATION)
+    out.push(r#"" Target="webSettings.xml"/>
+    <Relationship Id="rId5" Type=""#)
+    out.push(html_to_docx.namespaces.FONT_TABLE)
+    out.push(r#"" Target="fontTable.xml"/>
+  </Relationships>
+"#)
+    out
+}

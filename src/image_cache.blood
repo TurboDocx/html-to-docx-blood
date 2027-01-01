@@ -1,0 +1,436 @@
+/// The end of src/utils/image.js, ported: pictures that a document downloads once and puts in its package.
+namespace html_to_docx.image
+
+// ---------------------------------------------------------------- URI decoding
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+/// `decodeURIComponent(text)`: the message "URI malformed" on a bad escape.
+pub fn decode_uri_component_result(text: str) -> Result<str, str> {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == 37u8 {
+            if at + 2 >= text.len() { return .Err("URI malformed".clone()) }
+            let high = match hex_value(text.byte(at + 1)) { .Some(v) => v, .None => return .Err("URI malformed".clone()) }
+            let low = match hex_value(text.byte(at + 2)) { .Some(v) => v, .None => return .Err("URI malformed".clone()) }
+            out.push_byte((high << 4u8) | low)
+            at += 3
+        } else {
+            let d = std.text.decode_char(text, at)
+            out.push_bytes(text[at..at + d.len].clone())
+            at += d.len
+        }
+    }
+    let decoded = std.text.from_utf8_slice(out.view_of()) catch { _ => return .Err("URI malformed".clone()) }
+    .Ok(decoded)
+}
+
+pub fn decode_uri_component(text: str) -> str fails { html_to_docx.Error } {
+    match decode_uri_component_result(text) {
+        .Ok(value) => value,
+        .Err(message) => fail .Failed { message },
+    }
+}
+
+// ---------------------------------------------------------------- the image cache (lru-cache 10.x behaviour)
+
+/// lru-cache's sizeCalculation: a data URL's decoded byte count, or 1 for a failure.
+priv fn cache_entry_size(value: str) -> u64 {
+    if value.is_empty() || value == "FAILED" { return 1 }
+    let units = html_to_docx.js.length(value)
+    // ceil(units * 3 / 4), without overflowing for a very long value.
+    let whole = units / 4
+    let rest = units % 4
+    whole * 3 + (rest * 3 + 3) / 4
+}
+
+pub fn cache_get(mut d: html_to_docx.docx_document.Docx, key: str) -> Option<str> {
+    match d.image_cache.remove(key.clone()) {
+        .Some(value) => {
+            d.image_cache.insert(key.clone(), value.clone())
+            .Some(value)
+        },
+        .None => .None,
+    }
+}
+
+priv fn positive_integer_option(v: html_to_docx.js.Val, fallback: u64) -> u64 {
+    match v {
+        .Num(n) => {
+            if std.f64.is_finite(n) && n >= 1.0 && n < 18446744073709551615.0 {
+                let whole = std.f64.trunc(n)
+                if whole == n { whole.to_u64() } else { fallback }
+            } else { fallback }
+        },
+        _ => fallback,
+    }
+}
+
+priv fn cache_limits(d: html_to_docx.docx_document.Docx) -> (u64, u64) {
+    let options = d.get("imageProcessing")
+    let entries = positive_integer_option(d.heap.get(options.clone(), "maxCacheEntries"), 100)
+    let size = positive_integer_option(d.heap.get(options, "maxCacheSize"), 20971520)
+    (entries, size)
+}
+
+priv fn cache_evict_oldest(mut d: html_to_docx.docx_document.Docx) {
+    let oldest = d.image_cache.key_at(0) catch { _ => return }
+    match d.image_cache.remove(oldest) {
+        .Some(value) => {
+            let size = cache_entry_size(value)
+            if d.image_cache_size >= size { d.image_cache_size -= size } else { d.image_cache_size = 0 }
+        },
+        .None => {},
+    }
+}
+
+/// lru-cache's `set`: updates a key, evicts the least recently used past the entry and size limits.
+pub fn cache_set(mut d: html_to_docx.docx_document.Docx, key: str, value: str) {
+    let limits = cache_limits(d)
+    let max_entries = limits.0
+    let max_size = limits.1
+    let size = cache_entry_size(value.clone())
+    if max_size == 0 || size > max_size {
+        // An entry larger than the cache is not stored, and replaces (deletes) any old value.
+        match d.image_cache.remove(key) {
+            .Some(old) => {
+                let old_size = cache_entry_size(old)
+                if d.image_cache_size >= old_size { d.image_cache_size -= old_size } else { d.image_cache_size = 0 }
+            },
+            .None => {},
+        }
+        return
+    }
+    match d.image_cache.remove(key.clone()) {
+        .Some(old) => {
+            let old_size = cache_entry_size(old)
+            if d.image_cache_size >= old_size { d.image_cache_size -= old_size } else { d.image_cache_size = 0 }
+        },
+        .None => {},
+    }
+    d.image_cache.insert(key.clone(), value.clone())
+    d.image_cache_size += size
+    while d.image_cache.len() > max_entries {
+        cache_evict_oldest(mut d)
+    }
+    while d.image_cache_size > max_size {
+        let before = d.image_cache.len()
+        cache_evict_oldest(mut d)
+        if d.image_cache.len() == before { break }
+    }
+}
+
+// ---------------------------------------------------------------- downloadAndCacheImage
+
+priv fn error_message(error: html_to_docx.Error) -> str {
+    match error {
+        .Failed { message } => message.clone(),
+        .NotImplemented => "NotImplemented".clone(),
+    }
+}
+
+priv fn first_truthy(a: html_to_docx.js.Val, b: html_to_docx.js.Val, c: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if a.truthy() { a.clone() } else if b.truthy() { b.clone() } else { c.clone() }
+}
+
+priv fn is_nullish(v: html_to_docx.js.Val) -> bool {
+    v is .Undefined | .Null
+}
+
+priv fn is_private_network_allowed(d: html_to_docx.docx_document.Docx, options: html_to_docx.js.Val) -> bool {
+    let own = d.heap.get(options, "allowPrivateNetwork")
+    if !is_nullish(own.clone()) { return own.truthy() }
+    let from_document = d.heap.get(d.get("imageProcessing"), "allowPrivateNetwork")
+    if !is_nullish(from_document.clone()) { return from_document.truthy() }
+    false
+}
+
+priv fn is_refused_address(message: str) -> bool {
+    message.ends_with("is on a private network (see imageProcessing.allowPrivateNetwork)")
+}
+
+priv fn safe_u64(n: f64) -> u64 {
+    if !std.f64.is_finite(n) || n <= 0.0 { return 0 }
+    if n >= 18446744073709551615.0 { return std.u64.MAX }
+    n.to_u64()
+}
+
+priv fn js_max(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a >= b { a } else { b }
+}
+
+priv fn js_min(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a <= b { a } else { b }
+}
+
+priv fn try_download(mut d: html_to_docx.docx_document.Docx, url: str, timeout_ms: u64, max_bytes: u64, allow_private: bool, attempt: u64) -> Result<str, html_to_docx.Error> needs { html_to_docx.Host } {
+    .Ok(html_to_docx.image.download_image_to_base64(url, timeout_ms, max_bytes, allow_private, attempt, mut d.requests) catch { e => return .Err(e) })
+}
+
+/// `downloadAndCacheImage(docxDocumentInstance, imageSource, options)`: a data URL, or nothing.
+pub fn download_and_cache_image(
+    mut d: html_to_docx.docx_document.Docx,
+    image_source: str,
+    options: html_to_docx.js.Val,
+) -> Option<str> needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let document_processing = d.get("imageProcessing")
+    let max_retries_value = first_truthy(
+        d.heap.get(options.clone(), "maxRetries"),
+        d.heap.get(document_processing.clone(), "maxRetries"),
+        .Num(2.0),
+    )
+    let raw_max_retries = d.heap.number(max_retries_value.clone())
+    let max_retries = if std.f64.is_finite(raw_max_retries) { raw_max_retries } else { 0.0 }
+    let max_retries_text = d.heap.text(max_retries_value)
+    let verbose = first_truthy(
+        d.heap.get(options.clone(), "verboseLogging"),
+        d.heap.get(document_processing, "verboseLogging"),
+        .Bool(false),
+    ).truthy()
+
+    // Check cache first.
+    if d.image_cache.contains(image_source.clone()) {
+        let cached = cache_get(mut d, image_source.clone())
+        let bad = match cached.clone() {
+            .None => true,
+            .Some(value) => value.is_empty() || value == "FAILED",
+        }
+        if bad {
+            if verbose { d.log("log", "[CACHE] Skipping previously failed image in this document: $image_source") }
+            return .None
+        }
+        if verbose { d.log("log", "[CACHE] Using cached image data for: $image_source") }
+        return cached
+    }
+
+    let base64_string: Option<str> = .None
+    let last_error: Option<str> = .None
+    let attempts: u64 = 0
+    let attempt: u64 = 1
+    while attempt.to_f64() <= max_retries && attempt > 0 {
+        attempts = attempt
+        let retry_stats = d.get("_retryStats")
+        if retry_stats.truthy() {
+            let total = d.heap.number(d.heap.get(retry_stats.clone(), "totalAttempts"))
+            d.heap.set(retry_stats.clone(), "totalAttempts", .Num(total + 1.0))
+        }
+        if verbose { d.log("log", "[RETRY] Attempt ${attempt}/${max_retries_text} for: $image_source") }
+
+        let download_timeout_value = d.heap.get(options.clone(), "downloadTimeout")
+        let download_timeout = if download_timeout_value.truthy() { d.heap.number(download_timeout_value) } else { 5000.0 }
+        let base_timeout = js_max(1000.0, js_min(download_timeout, 30000.0))
+        let timeout_ms = base_timeout * attempt.to_f64()
+        let max_size_value = d.heap.get(options.clone(), "maxImageSize")
+        let max_size = if max_size_value.truthy() { d.heap.number(max_size_value) } else { 10485760.0 }
+        let max_size_bytes = js_max(1024.0, max_size)
+        let allow_private = is_private_network_allowed(d, options.clone())
+
+        let downloaded: Result<str, html_to_docx.Error> = try_download(mut d, image_source, safe_u64(timeout_ms), safe_u64(max_size_bytes), allow_private, attempt)
+        match downloaded {
+            .Ok(base64) => {
+                base64_string = .Some(base64.clone())
+                if !base64.is_empty() {
+                    if attempt > 1 && retry_stats.truthy() {
+                        let succeeded = d.heap.number(d.heap.get(retry_stats.clone(), "successAfterRetry"))
+                        d.heap.set(retry_stats.clone(), "successAfterRetry", .Num(succeeded + 1.0))
+                        if verbose { d.log("log", "[RETRY] Success on attempt ${attempt} for: $image_source") }
+                    }
+                    break
+                }
+            },
+            .Err(error) => {
+                let message = error_message(error)
+                last_error = .Some(message.clone())
+                if verbose { d.log("log", "[RETRY] Attempt ${attempt}/${max_retries_text} failed for $image_source: $message") }
+                if is_refused_address(message) { break }
+                if attempt.to_f64() < max_retries {
+                    let delay = 500.0 * attempt.to_f64()
+                    if verbose { d.log("log", "[RETRY] Waiting ${html_to_docx.js.number_text(delay)}ms before retry...") }
+                }
+            },
+        }
+        if attempt == std.u64.MAX { break }
+        attempt += 1
+    }
+
+    let success = match base64_string.clone() {
+        .Some(value) => !value.is_empty(),
+        .None => false,
+    }
+    let retry_stats = d.get("_retryStats")
+    if !success && retry_stats.truthy() {
+        let failures = d.heap.number(d.heap.get(retry_stats.clone(), "finalFailures"))
+        d.heap.set(retry_stats, "finalFailures", .Num(failures + 1.0))
+    }
+    if success {
+        let base64 = match base64_string { .Some(value) => value, .None => "" }
+        let mime_type = match html_to_docx.image.get_mime_type(image_source.clone(), base64.clone())? {
+            .Some(kind) => kind,
+            .None => "false".clone(),
+        }
+        let base64_uri = "data:$mime_type;base64,$base64"
+        cache_set(mut d, image_source.clone(), base64_uri.clone())
+        if verbose { d.log("log", "[CACHE] Cached new image data for: $image_source") }
+        return .Some(base64_uri)
+    }
+
+    cache_set(mut d, image_source.clone(), "FAILED".clone())
+    let reason = match last_error {
+        .Some(message) => if message.is_empty() { "Unknown error".clone() } else { message },
+        .None => "Unknown error".clone(),
+    }
+    d.log("error", "[ERROR] downloadAndCacheImage: Failed to convert URL to base64 after ${html_to_docx.js.number_text(attempts.to_f64())} attempts: $reason - will skip duplicates in this document")
+    .None
+}
+
+// ---------------------------------------------------------------- buildImage
+
+priv fn error_display(error: html_to_docx.Error) -> str {
+    match error {
+        .Failed { message } => "Error: $message",
+        .NotImplemented => "Error: NotImplemented",
+    }
+}
+
+priv fn starts_with_html(bytes: [u8]) -> bool {
+    let doctype = byte_prefix(bytes, "<!DOCTYPE")
+    if doctype { return true }
+    byte_prefix(bytes, "<html")
+}
+
+priv fn byte_prefix(bytes: [u8], needle: str) -> bool {
+    if bytes.len() < needle.len() { return false }
+    for i in 0..needle.len() {
+        if bytes[i] != needle.byte(i) { return false }
+    }
+    true
+}
+
+priv fn acquire_media(
+    mut d: html_to_docx.docx_document.Docx,
+    v_node: html_to_docx.js.Val,
+    options: html_to_docx.js.Val,
+) -> Result<Option<html_to_docx.docx_document.MediaFile>, str> needs { html_to_docx.Host } {
+    let properties = d.heap.get(v_node.clone(), "properties")
+    let source = d.heap.get(properties.clone(), "src")
+    let base64_uri = ""
+    if html_to_docx.url.is_valid_url(source.clone()) {
+        let .Str(source_text) = source.clone() else { return .Ok(.None) }
+        let downloaded = html_to_docx.image.download_and_cache_image(mut d, source_text, options) catch {
+            e => return .Err(error_display(e)),
+        }
+        let .Some(data_url) = downloaded else { return .Ok(.None) }
+        d.heap.set(properties, "src", .Str(data_url.clone()))
+        base64_uri = data_url
+    } else {
+        let raw = d.heap.text(source)
+        match decode_uri_component_result(raw) {
+            .Ok(value) => base64_uri = value,
+            .Err(message) => return .Err("URIError: $message"),
+        }
+    }
+    if base64_uri.is_empty() {
+        d.log("error", "[ERROR] buildImage: No valid base64Uri generated")
+        return .Ok(.None)
+    }
+    let media = d.create_media_file(base64_uri) catch {
+        e => return .Err(error_display(e)),
+    }
+    .Ok(.Some(media))
+}
+
+/// `buildImage(docxDocumentInstance, vNode, maximumWidth, options)`: the picture's paragraph, or `null`.
+pub fn build_image(
+    mut d: html_to_docx.docx_document.Docx,
+    v_node: html_to_docx.js.Val,
+    maximum_width: html_to_docx.js.Val,
+    options: html_to_docx.js.Val,
+) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let media = match acquire_media(mut d, v_node.clone(), options) {
+        .Ok(value) => value,
+        .Err(text) => {
+            d.log("error", "[ERROR] buildImage: Error during image processing: $text")
+            return .None
+        },
+    }
+    let .Some(response) = media else { return .None }
+
+    let source = d.heap.text(d.heap.get(d.heap.get(v_node.clone(), "properties"), "src"))
+    if response.file_name.is_empty() {
+        d.log("error", "[ERROR] buildImage: Invalid response object for $source: [object Object]")
+        return .None
+    }
+    let image_buffer = response.content.clone()
+    d.add_file("word/media/", response.file_name.clone(), image_buffer.clone())
+    let relationship_id = d.create_document_relationships(
+        "image",
+        .Str("media/${response.file_name}"),
+        "Internal",
+    )
+    if image_buffer.len() == 0 {
+        d.log("error", "[ERROR] buildImage: Empty image buffer for $source")
+        return .None
+    }
+    if starts_with_html(image_buffer.view_of()) {
+        d.log("error", "[ERROR] buildImage: Received HTML instead of image data for $source")
+        return .None
+    }
+
+    let image_width: html_to_docx.js.Val = .Undefined
+    let image_height: html_to_docx.js.Val = .Undefined
+    if response.is_svg {
+        let properties = d.heap.get(v_node.clone(), "properties")
+        let width = d.heap.get(properties.clone(), "width")
+        let height = d.heap.get(properties, "height")
+        image_width = if width.truthy() { width } else { .Num(100.0) }
+        image_height = if height.truthy() { height } else { .Num(100.0) }
+    } else {
+        match html_to_docx.image.measure_image(image_buffer.view_of()) {
+            .Some(measured) => {
+                let bad = measured.width == 0.0 || measured.height == 0.0
+                    || std.f64.is_nan(measured.width) || std.f64.is_nan(measured.height)
+                if bad {
+                    d.log("error", "[ERROR] buildImage: Invalid image properties for $source: [object Object]")
+                    return .None
+                }
+                image_width = .Num(measured.width)
+                image_height = .Num(measured.height)
+            },
+            .None => {
+                d.log("error", "[ERROR] buildImage: Invalid image properties for $source: null")
+                return .None
+            },
+        }
+    }
+
+    let attributes = d.heap.object()
+    d.heap.set(attributes, "type", .Str("picture".clone()))
+    d.heap.set(attributes, "inlineOrAnchored", .Bool(true))
+    d.heap.set(attributes, "relationshipId", relationship_id)
+    d.heap.set(attributes, "id", .Num(response.id))
+    d.heap.set(attributes, "fileContent", .Str(std.enc.base64_str(image_buffer.view_of(), .Standard)))
+    d.heap.set(attributes, "fileNameWithExtension", .Str(response.file_name.clone()))
+    d.heap.set(attributes, "isSVG", .Bool(response.is_svg))
+    let properties = d.heap.get(v_node.clone(), "properties")
+    d.heap.set(attributes, "description", d.heap.get(properties, "alt"))
+    let max_width = if maximum_width.truthy() { maximum_width } else { d.get("availableDocumentSpace") }
+    d.heap.set(attributes, "maximumWidth", max_width)
+    d.heap.set(attributes, "originalWidth", image_width)
+    d.heap.set(attributes, "originalHeight", image_height)
+
+    let paragraph = html_to_docx.xml_builder.build_paragraph(mut d, v_node, attributes) catch {
+        e => {
+            d.log("error", "[ERROR] buildImage: Error during XML generation: ${error_display(e)}")
+            return .None
+        },
+    }
+    .Some(paragraph)
+}

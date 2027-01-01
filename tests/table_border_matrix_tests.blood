@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-border-matrix.test.js.
-namespace html_to_docx.table_border_matrix
+namespace html_to_docx.suites.table_border_matrix
 
 priv const SUITE: str = "table-border-matrix"
 priv const SIDES: [str; 4] = ["top", "right", "bottom", "left"]

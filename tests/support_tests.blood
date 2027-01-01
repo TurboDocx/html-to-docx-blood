@@ -176,7 +176,7 @@ priv fn replay_download(g: Golden, case: std.json.Value, url: str, attempt: u64)
         if (f.get_view("url") is .None) || str_field(f, "url")? != url { continue }
         seen += 1
         if seen < attempt { continue }
-        if f.get_view("error") is .Some(e) { fail problem(e.as_str() ?? "") }
+        if f.get_view("error") is .Some(e) { fail problem(download_failure(case, url, e.as_str() ?? "")) }
         let content_type = match f.get_view("headers") {
             .Some(h) => match h.get_view("content-type") { .Some(t) => t.as_str() ?? "", .None => "" },
             .None => "",
@@ -186,15 +186,38 @@ priv fn replay_download(g: Golden, case: std.json.Value, url: str, attempt: u64)
     fail problem("v1.25.0 never requested $url (attempt $attempt)")
 }
 
+/// The recording has the error axios threw; a Host gives what `downloadImageToBase64` made of it, which the
+/// recorded call threw or logged.
+priv fn download_failure(case: std.json.Value, url: str, error: str) -> str {
+    if (case.get_view("fn") ?? .Null).as_str() == .Some("utils/image.downloadImageToBase64") {
+        return (case.get_view("throws") ?? .Null).as_str() ?? ""
+    }
+    let logs = recorded_logs(case) catch { _ => return error.clone() }
+    for log in logs {
+        for start in [" failed for $url: ", "[ERROR] downloadAndCacheImage: Failed to convert URL to base64 after "] {
+            let at = log.message.find(start) catch { _ => continue }
+            let rest = log.message[at + start.len()..log.message.len()].clone()
+            if !start.starts_with("[ERROR]") { return rest }
+            let from = rest.find(" attempts: ") catch { _ => continue }
+            let to = rest.find(" - will skip duplicates") catch { _ => continue }
+            if from + 11 <= to { return rest[from + 11..to].clone() }
+        }
+    }
+    error.clone()
+}
+
 priv fn replay_raster(g: Golden, case: std.json.Value, svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Problem } {
     let fetches = field(case, "fetches")?
+    // Some recordings were made without sharp: they have no raster at all.
+    let drawn = false
     for i in 0..fetches.len() {
         let f = fetches.at(i) catch { _ => fail problem("bad raster") }
         if f.get_view("raster") is .None { continue }
+        drawn = true
         if field(f, "width")?.as_u64() != width || field(f, "height")?.as_u64() != height || field(f, "density")?.as_u64() != .Some(density) { continue }
         if g.blob(str_field(f, "raster")?)?.view_of() == svg { return g.blob(str_field(f, "png")?)? }
     }
-    fail problem("v1.25.0 never rasterized this SVG at this size")
+    fail problem(if drawn { "v1.25.0 never rasterized this SVG at this size" } else { "Sharp is not installed" })
 }
 
 priv fn replay_math(case: std.json.Value, mathml: str, display: bool) -> std.json.Value fails { Problem } {
@@ -306,17 +329,21 @@ pub fn recorded_call(c: std.json.Value) -> Called fails { Problem } {
     }
 }
 
-/// A constant the JavaScript exports, recorded like a call without arguments.
+/// A regular expression or a list of functions the JavaScript exports, recorded like a call without arguments.
+/// The functions that use it are recorded too, so the port has no such value of its own.
 pub fn is_constant(c: std.json.Value) -> bool fails { Problem } {
     let name = str_field(c, "fn")?
     let pattern = match c.get_view("out") { .Some(out) => out.get_view("$$regexp").is_some(), .None => false }
-    name.starts_with("constants.") || name == "utils/svg-sanitizer.default" || pattern
+    name == "utils/svg-sanitizer.default" || pattern
 }
 
 /// Runs the port's internal function with a recording's answers.
 pub fn live_call(g: Golden, c: std.json.Value, name: str, args: std.json.Value) -> Called fails { Problem } {
     provide { html_to_docx.Host.Replay(g, c) } {
-        dispatch(name, args) catch { e => fail problem("$name: $e") }
+        dispatch(name, args) catch {
+            html_to_docx.Error.Failed { message } => Called { throws: .Some(message) },
+            e => fail problem("$name: $e"),
+        }
     }
 }
 

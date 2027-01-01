@@ -1,5 +1,5 @@
 /// Ported from reference/tests/heading-styles.test.js.
-namespace html_to_docx.heading_styles
+namespace html_to_docx.suites.heading_styles
 
 priv const SUITE: str = "heading-styles"
 

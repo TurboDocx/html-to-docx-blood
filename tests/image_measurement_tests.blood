@@ -1,5 +1,5 @@
 /// Ported from reference/tests/image-measurement.test.js.
-namespace html_to_docx.image_measurement
+namespace html_to_docx.suites.image_measurement
 
 priv const SUITE: str = "image-measurement"
 

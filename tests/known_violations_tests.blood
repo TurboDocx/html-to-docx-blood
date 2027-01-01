@@ -1,6 +1,6 @@
 /// Ported from reference/tests/known-violations.test.js and its fixture known-violations.js: the
 /// structural faults v1.25.0 writes. The port writes them too.
-namespace html_to_docx.known_violations
+namespace html_to_docx.suites.known_violations
 
 priv const SUITE: str = "known-violations"
 

@@ -1,5 +1,5 @@
 /// Ported from reference/tests/pre-br.test.js.
-namespace html_to_docx.pre_br
+namespace html_to_docx.suites.pre_br
 
 priv const SUITE: str = "pre-br"
 

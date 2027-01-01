@@ -1,5 +1,5 @@
 /// Ported from reference/tests/container-style-inheritance.test.js.
-namespace html_to_docx.container_style_inheritance
+namespace html_to_docx.suites.container_style_inheritance
 
 priv const SUITE: str = "container-style-inheritance"
 priv const OPTIONS: str = r#"{"deterministicIds": true, "browserLayout": true}"#

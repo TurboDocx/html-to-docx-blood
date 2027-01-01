@@ -1,5 +1,5 @@
 /// Ported from reference/tests/underline-color.test.js.
-namespace html_to_docx.underline_color
+namespace html_to_docx.suites.underline_color
 
 priv const SUITE: str = "underline-color"
 

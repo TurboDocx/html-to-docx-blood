@@ -1,0 +1,112 @@
+/// The recorded calls of src/xml_builder/table.blood. See internal_tests.blood and internal_bench_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_builder_table(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let b = bench(args)
+    match name {
+        "helpers/xml-builder.buildTableGrid" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_table_grid(mut b.d, v_node, attributes)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableGridFromTableRow" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_table_grid_from_table_row(mut b.d, v_node, attributes)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableBorders" => {
+            let table_border = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_borders(mut b.d, table_border)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableWidth" => {
+            let table_width = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_width(mut b.d, table_width)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableCellMargins" => {
+            let margin = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_cell_margins(mut b.d, margin)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableIndent" => {
+            let table_indent = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_indent(mut b.d, table_indent)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableProperties" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_properties(mut b.d, attributes)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.tableChildrenInRenderOrder" => {
+            let table_vnode = b.arg(0)
+            let v = html_to_docx.xml_builder.table_children_in_render_order(mut b.d.heap, table_vnode)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.childrenNamed" => {
+            let v_node = b.arg(0)
+            let tag_names = b.arg(1)
+            let v = html_to_docx.xml_builder.children_named(mut b.d.heap, v_node, tag_names)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.tableGridColumnCountOf" => {
+            let table_vnode = b.arg(0)
+            let v = html_to_docx.xml_builder.table_grid_column_count_of(b.d.heap, table_vnode)
+            b.value(.Num { value: v }, args)
+        }
+        "helpers/xml-builder.limitColumnSpan" => {
+            let cell_vnode = b.arg(0)
+            let limit = b.arg(1)
+            let v = html_to_docx.xml_builder.limit_column_span(mut b.d.heap, cell_vnode, limit)
+            b.value(.Num { value: v }, args)
+        }
+        "helpers/xml-builder.spanAllowanceOf" => {
+            let owner = b.field("owner")
+            let cell_count = b.field("cellCount")
+            let v = html_to_docx.xml_builder.span_allowance_of(mut b.d.heap, owner, cell_count)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.resetSpanAllowance" => {
+            let doc = b.arg(0)
+            html_to_docx.xml_builder.reset_span_allowance(mut b.d.heap, doc)
+            b.value(.Undefined, args)
+        }
+        "helpers/xml-builder.limitSpans" => {
+            let table_vnode = b.field("tableVNode")
+            let doc = b.field("docxDocumentInstance")
+            let depth = b.field("depth")
+            html_to_docx.xml_builder.limit_spans(mut b.d.heap, table_vnode, doc, depth)
+            b.value(.Undefined, args)
+        }
+        "helpers/xml-builder.colWidthOf" => {
+            let col_vnode = b.field("colVNode")
+            let table_width = b.field("tableWidth")
+            let v = html_to_docx.xml_builder.col_width_of(b.d.heap, col_vnode, table_width)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.wholeWidths" => {
+            let widths = b.field("widths")
+            let total = b.field("total")
+            let v = html_to_docx.xml_builder.whole_widths(mut b.d.heap, widths, total)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.tableGridColumnWidthsOf" => {
+            let table_vnode = b.field("tableVNode")
+            let table_width = b.field("tableWidth")
+            let is_fixed = b.field("isFixedLayout").truthy()
+            let v = html_to_docx.xml_builder.table_grid_column_widths_of(mut b.d.heap, table_vnode, table_width, is_fixed)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.buildTable" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_table(mut b.d, v_node, attributes)?
+            b.xml(n, args)?
+        }
+        _ => fail .NotImplemented
+    }
+}

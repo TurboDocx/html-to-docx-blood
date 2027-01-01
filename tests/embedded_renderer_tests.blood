@@ -1,5 +1,5 @@
 // Ported from reference/tests/embedded-renderer.test.js.
-namespace html_to_docx.embedded_renderer
+namespace html_to_docx.suites.embedded_renderer
 
 priv const SUITE: str = "embedded-renderer"
 

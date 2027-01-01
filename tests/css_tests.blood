@@ -1,0 +1,198 @@
+/// Selector and broken-style-sheet checks of the CSS resolver. Expected answers come from Node with
+/// css-tree 3.2.1, css-select 5.2.2, css-what 6.2.2, nth-check 2.1.1 and domutils 3.2.2.
+namespace html_to_docx.css_checks
+
+priv fn styles_of_tag(
+    css: str,
+    html: str,
+    tag: str,
+) -> Vec<Option<str>> fails { html_to_docx.Error } {
+    let dom = html_to_docx.htmlparser2.parse_document(html)?
+    html_to_docx.css_resolver.apply_stylesheet(mut dom, css)
+    let out: Vec<Option<str>> = []
+    for node in html_to_docx.css_select.all_nodes(dom, 0) {
+        if !html_to_docx.css_select.is_tag(dom, node) { continue }
+        if dom.nodes[node].name != tag { continue }
+        out.push(dom.nodes[node].attribs.get_cloned("style"))
+    }
+    out
+}
+
+priv fn first_style(css: str, html: str, tag: str) -> Option<str> fails { html_to_docx.Error } {
+    let all = styles_of_tag(css, html, tag)?
+    if all.len() == 0 { return .None }
+    all[0].clone()
+}
+
+test "combinators child, adjacent, sibling and descendant" {
+    let rows: Vec<(str, str, str, Vec<Option<str>>)> = [
+        ("div > p { color: red; } div span { color: blue; }", "<div><p class=\"a\">x</p><span>y</span></div>", "p", [.Some("color: red; ".clone())]),
+        ("h1 + p { color: red; } p + p { color: blue; }", "<div><h1>a</h1><p>b</p><p>c</p></div>", "p", [.Some("color: red; ".clone()), .Some("color: blue; ".clone())]),
+        ("h1 ~ span { color: red; } h1 ~ p { color: blue; }", "<div><h1>a</h1><p>b</p><span>c</span></div>", "span", [.Some("color: red; ".clone())]),
+        ("h1 ~ span { color: red; } h1 ~ p { color: blue; }", "<div><h1>a</h1><p>b</p><span>c</span></div>", "p", [.Some("color: blue; ".clone())]),
+    ]
+    for row in rows {
+        assert styles_of_tag(row.0.clone(), row.1.clone(), row.2.clone())? == row.3.clone()
+    }
+}
+
+test "class and attribute selectors" {
+    assert styles_of_tag(".b { color: red; } [class~=\"a\"] { background: #eee; }", "<p class=\"a b\">x</p><p class=\"ab\">y</p>", "p")?
+        == [.Some("color: red; background: #eee; ".clone()), .None]
+    let html = "<a href=\"https://x/y.png\" title=\"big mid small\" lang=\"en-US\" data-v=\"Aa\">x</a>"
+    let css = "a[href^=\"https\"] { color: red; } a[href$=\".png\"] { background: #eee; } a[title*=\"mid\"] { text-align: center; } a[lang|=\"en\"] { font-size: 12pt; } a[data-v=\"aa\" i] { margin: 1px; } a[data-v=\"Aa\" s] { padding: 2px; }"
+    assert first_style(css, html, "a")?
+        == .Some("color: red; background: #eee; text-align: center; font-size: 12pt; margin: 1px; padding: 2px; ".clone())
+    assert styles_of_tag("[type=\"text\"] { color: red; }", "<input type=\"TEXT\"><input type=\"text\">", "input")?
+        == [.Some("color: red; ".clone()), .Some("color: red; ".clone())]
+    assert styles_of_tag("[data-x] { color: red; } [data-x=\"\"] { color: blue; }", "<p data-x>a</p><p data-x=\"\">b</p><p>c</p>", "p")?
+        == [.Some("color: blue; ".clone()), .Some("color: blue; ".clone()), .None]
+}
+
+test "positional pseudo-classes" {
+    assert styles_of_tag(
+        "li:first-child { color: red; } li:last-child { background: #eee; } li:nth-child(2n+1) { text-align: center; } li:nth-last-child(2) { font-size: 10pt; }",
+        "<ul><li>1</li><li>2</li><li>3</li><li>4</li></ul>",
+        "li",
+    )? == [
+        .Some("color: red; text-align: center; ".clone()),
+        .None,
+        .Some("text-align: center; font-size: 10pt; ".clone()),
+        .Some("background: #eee; ".clone()),
+    ]
+    assert styles_of_tag(
+        "p:first-of-type { color: red; } p:last-of-type { background: #eee; } p:nth-of-type(2) { text-align: center; } p:nth-last-of-type(2) { font-size: 10pt; }",
+        "<div><p>1</p><span>2</span><p>3</p><p>4</p></div>",
+        "p",
+    )? == [
+        .Some("color: red; ".clone()),
+        .Some("text-align: center; font-size: 10pt; ".clone()),
+        .Some("background: #eee; ".clone()),
+    ]
+    assert styles_of_tag(
+        "div > :only-child { color: red; } div > :only-of-type { background: #eee; }",
+        "<div><p>1</p><span>2</span></div><div><b>3</b></div>",
+        "p",
+    )? == [.Some("background: #eee; ".clone())]
+    assert styles_of_tag(
+        "div > :only-child { color: red; } div > :only-of-type { background: #eee; }",
+        "<div><p>1</p><span>2</span></div><div><b>3</b></div>",
+        "b",
+    )? == [.Some("color: red; background: #eee; ".clone())]
+}
+
+test "empty pseudo-class" {
+    assert styles_of_tag("p:empty { color: red; }", "<div><p></p><p> </p><p><!--x--></p><p><b>x</b></p></div>", "p")?
+        == [.Some("color: red; ".clone()), .None, .Some("color: red; ".clone()), .None]
+}
+
+test "not, is and where pseudo-classes" {
+    assert styles_of_tag(
+        "p:not(.a) { color: red; } p:is(.a, .b) { background: #eee; } p:where(.a) { margin: 1px; }",
+        "<p class=\"a\">x</p><p class=\"b\">y</p>",
+        "p",
+    )? == [
+        .Some("margin: 1px; background: #eee; ".clone()),
+        .Some("color: red; background: #eee; ".clone()),
+    ]
+}
+
+test "has pseudo-class including relative sibling selectors" {
+    assert styles_of_tag(
+        "div:has(> p) { color: red; } div:has(~ div.b) { background: #eee; }",
+        "<div class=\"a\"><p>x</p></div><div class=\"b\"><span>y</span></div>",
+        "div",
+    )? == [.Some("color: red; background: #eee; ".clone()), .None]
+}
+
+test "root means the html element and escaped selectors match names" {
+    assert styles_of_tag(":root { color: blue; } p { color: red; }", "<html><body><p>x</p></body></html>", "html")?
+        == [.Some("color: blue; ".clone())]
+    assert styles_of_tag(
+        "#a\\.b { color: red; } .x\\:y { background: #eee; }",
+        "<p id=\"a.b\" class=\"x:y\">t</p>",
+        "p",
+    )? == [.Some("background: #eee; color: red; ".clone())]
+    assert styles_of_tag("p:lang(en) { color: red; }", "<p lang=\"en-US\">a</p>", "p")? == [.None]
+}
+
+test "cascade and specificity with functional pseudo-classes" {
+    assert first_style("p { color: red; } .a { color: blue; } #x { color: green; }", "<p id=\"x\" class=\"a\">t</p>", "p")?
+        == .Some("color: green; ".clone())
+    assert first_style("p:not(.a) { color: red; } p { color: blue; }", "<p class=\"a\">t</p>", "p")?
+        == .Some("color: blue; ".clone())
+    assert first_style("* { color: red; }", "<p>x</p>", "p")? == .Some("color: red; ".clone())
+}
+
+test "broken style sheets recover like css-tree" {
+    let rows: Vec<(str, Option<str>)> = [
+        ("p { color: red;", .Some("color: red; ".clone())),
+        ("p { color red; color: blue; }", .Some("color: blue; ".clone())),
+        ("p { color: red background: blue; }", .Some("".clone())),
+        ("p { font-family: \"Arial; color: red }", .None),
+        ("p..x { color: red; } p { color: blue; }", .Some("color: blue; ".clone())),
+        ("p::before { color: red; } p { color: blue; }", .Some("color: blue; ".clone())),
+        ("p[x|y] { color: red; } p { color: blue; }", .Some("color: blue; ".clone())),
+        ("@media screen { p { color: red; } } p { color: blue; }", .Some("color: blue; ".clone())),
+        ("p { color: /*x*/ red; }", .Some("color: red; ".clone())),
+        ("p { color: red ! important; }", .Some("; color: red; ".clone())),
+        ("p { COLOR: red !IMPORTANT; }", .Some("; color: red; ".clone())),
+        ("p { color: red; } @unknown { p { color: blue; } }", .Some("color: red; ".clone())),
+        ("p { color: red; } } p { background: #eee; }", .Some("color: red; ".clone())),
+        ("p { --x: red; color: var(--x); }", .Some("".clone())),
+        ("p { color: red; /* unterminated", .Some("color: red; ".clone())),
+    ]
+    for row in rows {
+        assert first_style(row.0.clone(), "<p>t</p>", "p")? == row.1
+    }
+}
+
+test "color functions and important/shorthand cascade" {
+    assert first_style("p { color: rgb(255 0 0 / 50%); background: hsl(120, 100%, 50%); }", "<p>t</p>", "p")?
+        == .Some("color: #ff7f7f; background: #00ff00; ".clone())
+    assert first_style("p { color: #ff0000 !important; } p { color: #00ff00; }", "<p>t</p>", "p")?
+        == .Some("; color: #ff0000; ".clone())
+    assert first_style("p { margin: 1px 2px; } p { margin-left: 3px; margin: 4px; }", "<p>t</p>", "p")?
+        == .Some("margin: 4px; ".clone())
+    assert first_style("p { color: red !important; }", "<p style=\"color: purple !important\">t</p>", "p")?
+        == .Some("color: purple !important".clone())
+}
+
+test "nth formulas, has variants, aliases and inline interactions" {
+    let nth_rows: Vec<(str, Vec<Option<str>>)> = [
+        ("li:nth-child(odd) { color: red; }", [.Some("color: red; ".clone()), .None, .Some("color: red; ".clone())]),
+        ("li:nth-child(2n + 1) { color: red; }", [.Some("color: red; ".clone()), .None, .Some("color: red; ".clone())]),
+        ("li:nth-child(-n+2) { color: red; }", [.Some("color: red; ".clone()), .Some("color: red; ".clone()), .None]),
+        ("li:nth-child(n) { color: red; }", [.Some("color: red; ".clone()), .Some("color: red; ".clone()), .Some("color: red; ".clone())]),
+        ("li:nth-child(3) { color: red; }", [.None, .None, .Some("color: red; ".clone())]),
+        ("li:nth-child(+3) { color: red; }", [.None, .None, .Some("color: red; ".clone())]),
+        ("li:nth-child(n+2) { color: red; }", [.None, .Some("color: red; ".clone()), .Some("color: red; ".clone())]),
+        ("li:nth-child(2n of .a) { color: red; }", [.None, .None, .None]),
+        ("li:nth-child(bogus) { color: red; }", [.None, .None, .None]),
+    ]
+    for row in nth_rows {
+        assert styles_of_tag(row.0.clone(), "<ul><li>1</li><li>2</li><li>3</li></ul>", "li")? == row.1
+    }
+    assert styles_of_tag("div:has(+ div) { color: red; }", "<div><p>x</p></div><div>y</div>", "div")?
+        == [.Some("color: red; ".clone()), .None]
+    assert styles_of_tag("div:has(p) { color: red; }", "<div><p>x</p></div><div>y</div>", "div")?
+        == [.Some("color: red; ".clone()), .None]
+    assert styles_of_tag("div:not(:has(p)) { background: #eee; }", "<div><p>x</p></div><div>y</div>", "div")?
+        == [.None, .Some("background: #eee; ".clone())]
+    assert first_style("a:link { color: red; }", "<p><a href=\"x\">l</a></p>", "a")? == .Some("color: red; ".clone())
+    assert first_style("a:any-link { color: red; }", "<p><a href=\"x\">l</a></p>", "a")? == .Some("color: red; ".clone())
+    assert first_style("a:hover { color: red; }", "<p><a href=\"x\">l</a></p>", "a")? == .None
+    assert first_style("input:disabled { color: red; }", "<input disabled>", "input")? == .Some("color: red; ".clone())
+    assert first_style("p { color: red; } @media (min-width: 600px) { p { color: blue; } } p { background: #eee; }", "<p>x</p>", "p")?
+        == .Some("color: red; background: #eee; ".clone())
+    assert first_style("p { color: red !important; } p { color: blue !important; }", "<p>x</p>", "p")?
+        == .Some("; color: blue; ".clone())
+    assert first_style("p { color: red; }", "<p style=\"margin-left: 1px; margin: 0\">x</p>", "p")?
+        == .Some("color: red; margin-left: 1px; margin: 0".clone())
+    assert first_style("p { margin: 0 !important; color: red; }", "<p style=\"margin-left: 1px !important\">x</p>", "p")?
+        == .Some("color: red; margin-left: 1px !important; margin: 0; ".clone())
+    assert first_style("p { background: #036; }", "<p style=\"background-color: transparent\">x</p>", "p")?
+        == .Some("background: #036; background-color: transparent".clone())
+    assert first_style("p { background: #036; }", "<p style=\"background: transparent\">x</p>", "p")?
+        == .Some("background: transparent".clone())
+}

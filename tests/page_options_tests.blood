@@ -1,5 +1,5 @@
 /// Ported from reference/tests/page-options.test.js.
-namespace html_to_docx.page_options
+namespace html_to_docx.suites.page_options
 
 priv const SUITE: str = "page-options"
 

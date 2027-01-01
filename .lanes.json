@@ -4,11 +4,14 @@
     "mkdir -p /opt/blood && curl -fsSL -o /tmp/blood.tgz https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz && echo '634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  /tmp/blood.tgz' | sha256sum -c - && tar -xzf /tmp/blood.tgz -C /opt/blood && rm /tmp/blood.tgz",
     "ln -sf /opt/blood/blood /usr/bin/blood && blood --version && clang --version"
   ],
-  "keyFiles": ["package.blood", "package.lock"],
-  "install": "blood pkg fetch",
+  "keyFiles": [
+    "package.blood",
+    "package.lock"
+  ],
+  "install": "blood pkg fetch && npm install --prefix .deps --no-save --ignore-scripts --no-audit --no-fund html-minifier-terser@7.2.0 htmlparser2@10.0.0 domhandler@5.0.3 domutils@3.2.2 css-select@5.2.2 css-what@6.2.2 nth-check@2.1.1 css-tree@3.2.1 html-entities@2.6.0 xmlbuilder2@2.1.2 @oozcitak/dom@1.15.5 @oozcitak/infra@1.0.5 @oozcitak/util@8.3.3 probe-image-size@7.5.0 mime-types@2.1.35 color-name@1.1.4",
   "checks": {
     "test": "node tools/verify.mjs underline-color",
     "typecheck": "blood check --all-errors"
   },
-  "testCmd": "node tools/verify.mjs <suite>"
+  "testCmd": "node tools/stage.mjs <suite> <function>"
 }

@@ -1,0 +1,1392 @@
+/// A port of xmlbuilder2 2.1.2 (MIT, Copyright (c) 2019 Ozgur Ozcitak) and @oozcitak/dom 1.15.5
+/// (MIT, Copyright (c) 2019 Ozgur Ozcitak), and the parts of @oozcitak/infra 1.0.5 (MIT, Copyright
+/// (c) 2019 Ozgur Ozcitak) they use: the DOM tree, parser, namespace algorithms and string writer
+/// behind Xml.
+namespace html_to_docx.xml
+
+@derive(Copy, Eq)
+pub struct Node { pub id: u64 }
+
+priv const XML_NS: str = "http://www.w3.org/XML/1998/namespace"
+priv const XMLNS_NS: str = "http://www.w3.org/2000/xmlns/"
+priv const HTML_NS: str = "http://www.w3.org/1999/xhtml"
+
+/// How deep the elements of a parsed fragment may nest. The original runs out of stack while it prints one of
+/// about 1,900 levels, and an indented text grows with the square of its depth.
+priv const DEEPEST: u64 = 2000
+
+@derive(Copy, Eq)
+priv enum Kind { Document, Fragment, Element, Text, CData, Comment, Pi, Doctype }
+
+priv struct AttrData {
+    ns: Option<str> = .None,
+    prefix: Option<str> = .None,
+    local: str,
+    value: str,
+}
+
+/// What a node holds. Copies of a node share it until an attribute of one of them changes: the converter imports
+/// a fragment again at each level it nests, and the text of a page must not be there as many times.
+priv struct Content {
+    kind: Kind,
+    ns: Option<str> = .None,
+    prefix: Option<str> = .None,
+    /// An element's local name, a processing instruction's target or a doctype's name.
+    local: str = "",
+    /// A doctype has two: its public and its system identifier.
+    attrs: Vec<AttrData> = [],
+    data: Option<str> = .None,
+    shared: bool = false,
+}
+
+@derive(Copy)
+priv struct NodeData {
+    content: u64,
+    doc: u64,
+    parent: Option<u64> = .None,
+    first_child: Option<u64> = .None,
+    last_child: Option<u64> = .None,
+    prev: Option<u64> = .None,
+    next: Option<u64> = .None,
+}
+
+priv struct DocOptions {
+    encoding: Option<str> = .None,
+    standalone: Option<bool> = .None,
+    default_ns_ele: Option<str> = .None,
+    aliases: std.Map<str, str> = default_aliases(),
+    is_fragment: bool = false,
+}
+
+priv struct DocData {
+    opts: DocOptions,
+    has_namespaces: bool,
+    document_node: u64,
+}
+
+pub struct Xml {
+    priv nodes: Vec<NodeData>,
+    priv contents: Vec<Content>,
+    priv docs: Vec<DocData>,
+    /// Whether any node has a namespace: when none has, there is nothing to look up.
+    priv has_namespaces: bool,
+}
+
+pub fn Xml.new() -> Xml { Xml { nodes: [], contents: [], docs: [], has_namespaces: false } }
+
+priv fn xml_failed(message: str) -> html_to_docx.Error {
+    html_to_docx.Error.Failed { message: message.clone() }
+}
+
+priv fn invalid_char(message: str) -> html_to_docx.Error {
+    xml_failed("The string contains invalid characters. ${message}")
+}
+
+priv fn namespace_failed(message: str) -> html_to_docx.Error {
+    xml_failed("The operation is not allowed by Namespaces in XML. [XMLNS] ${message}")
+}
+
+priv fn hierarchy_failed(message: str) -> html_to_docx.Error {
+    xml_failed("The operation would yield an incorrect node tree. ${message}")
+}
+
+priv fn same(a: Option<str>, b: str) -> bool { match a { .Some(s) => s == b, .None => false } }
+
+/// `s || null`
+priv fn or_none(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+// ---------------------------------------------------------------- names and characters
+
+priv fn is_name_start(cp: u32) -> bool {
+    (cp >= 97 && cp <= 122) || (cp >= 65 && cp <= 90) || cp == 58 || cp == 95 ||
+    (cp >= 0xc0 && cp <= 0xd6) || (cp >= 0xd8 && cp <= 0xf6) || (cp >= 0xf8 && cp <= 0x2ff) ||
+    (cp >= 0x370 && cp <= 0x37d) || (cp >= 0x37f && cp <= 0x1fff) ||
+    (cp >= 0x200c && cp <= 0x200d) || (cp >= 0x2070 && cp <= 0x218f) ||
+    (cp >= 0x2c00 && cp <= 0x2fef) || (cp >= 0x3001 && cp <= 0xd7ff) ||
+    (cp >= 0xf900 && cp <= 0xfdcf) || (cp >= 0xfdf0 && cp <= 0xfffd) || (cp >= 0x10000 && cp <= 0xeffff)
+}
+
+priv fn is_name_char(cp: u32) -> bool {
+    cp == 45 || cp == 46 || (cp >= 48 && cp <= 57) || cp == 0xb7 ||
+    (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x203f && cp <= 0x2040)
+}
+
+priv fn xml_is_name(name: str) -> bool {
+    let first = true
+    for c in name.chars() {
+        let cp: u32 = c
+        if !(is_name_start(cp) || (!first && is_name_char(cp))) { return false }
+        first = false
+    }
+    true
+}
+
+priv fn xml_is_qname(name: str) -> bool {
+    let colon = name.find(":") catch { _ => return xml_is_name(name) }
+    xml_is_name(name) && colon > 0 && colon + 1 < name.len() && !name[colon + 1..name.len()].contains(":")
+}
+
+priv fn xml_is_legal_char(s: str) -> bool {
+    for c in s.chars() {
+        let cp: u32 = c
+        if !(cp == 9 || cp == 10 || cp == 13 || (cp >= 0x20 && cp <= 0xd7ff) ||
+            (cp >= 0xe000 && cp <= 0xfffd) || (cp >= 0x10000 && cp <= 0x10ffff)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn xml_is_pubid_char(s: str) -> bool {
+    for c in s.chars() {
+        let cp: u32 = c
+        if (cp >= 97 && cp <= 122) || (cp >= 65 && cp <= 90) || (cp >= 39 && cp <= 59) ||
+            cp == 0x20 || cp == 0xd || cp == 0xa || (cp >= 35 && cp <= 37) ||
+            cp == 33 || cp == 61 || cp == 63 || cp == 64 || cp == 95 {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn namespace_validate(qualified: str) fails { html_to_docx.Error } {
+    if !xml_is_name(qualified) { fail invalid_char("Invalid XML name: ${qualified}") }
+    if !xml_is_qname(qualified) { fail invalid_char("Invalid XML qualified name: ${qualified}.") }
+}
+
+/// `namespace_extractQName(qualified)`: the prefix and the local name
+priv fn namespace_extract_qname(qualified: str) -> (Option<str>, str) fails { html_to_docx.Error } {
+    namespace_validate(qualified)?
+    let at = qualified.find(":") catch { _ => return (.None, qualified.clone()) }
+    (.Some(qualified[0..at].clone()), qualified[at + 1..qualified.len()].clone())
+}
+
+priv fn namespace_validate_and_extract(ns_in: Option<str>, qualified: str) -> (Option<str>, Option<str>, str) fails { html_to_docx.Error } {
+    let ns: Option<str> = match ns_in { .Some(s) => or_none(s), .None => .None }
+    let (prefix, local_name) = namespace_extract_qname(qualified)?
+    if prefix.is_some() && ns.is_none() {
+        fail namespace_failed("Qualified name includes a prefix but the namespace is null.")
+    }
+    if same(prefix, "xml") && !same(ns, XML_NS) {
+        fail namespace_failed("Qualified name includes the \"xml\" prefix but the namespace is not the XML namespace.")
+    }
+    let declares = same(prefix, "xmlns") || qualified == "xmlns"
+    if declares && !same(ns, XMLNS_NS) {
+        fail namespace_failed("Qualified name includes the \"xmlns\" prefix but the namespace is not the XMLNS namespace.")
+    }
+    if !declares && same(ns, XMLNS_NS) {
+        fail namespace_failed("Qualified name does not include the \"xmlns\" prefix but the namespace is the XMLNS namespace.")
+    }
+    (ns, prefix, local_name)
+}
+
+// ---------------------------------------------------------------- nodes
+
+priv fn Xml.of(x: Xml, id: u64) -> view Content { x.contents[x.nodes[id].content] }
+
+priv fn push_node(mut x: Xml, doc: u64, move content: Content) -> u64 {
+    if content.ns.is_some() { x.has_namespaces = true }
+    x.contents.push(move content)
+    x.nodes.push(NodeData { content: x.contents.len() - 1, doc })
+    x.nodes.len() - 1
+}
+
+/// The place of a node's content, which no other node has after this.
+priv fn own_content(mut x: Xml, id: u64) -> u64 {
+    if x.of(id).shared {
+        let copy = x.of(id).to_owned()
+        copy.shared = false
+        x.contents.push(move copy)
+        x.nodes[id].content = x.contents.len() - 1
+    }
+    x.nodes[id].content
+}
+
+priv fn node_name(x: Xml, id: u64) -> str {
+    match x.of(id).kind {
+        .Element => match x.of(id).prefix {
+            .Some(p) => "${p}:${x.of(id).local}",
+            .None => x.of(id).local.clone(),
+        },
+        .Text => "#text",
+        .CData => "#cdata-section",
+        .Pi | .Doctype => x.of(id).local.clone(),
+        .Comment => "#comment",
+        .Document => "#document",
+        .Fragment => "#document-fragment",
+    }
+}
+
+priv fn debug_info(x: Xml, id: u64) -> str {
+    let parent = match x.nodes[id].parent { .Some(p) => node_name(x, p), .None => "" }
+    if parent.is_empty() { "node: <${node_name(x, id)}>" } else { "node: <${node_name(x, id)}>, parent: <${parent}>" }
+}
+
+priv fn default_aliases() -> std.Map<str, str> {
+    let aliases = std.Map.new<str, str>()
+    aliases.insert("html", HTML_NS.clone())
+    aliases.insert("xml", XML_NS.clone())
+    aliases.insert("xmlns", XMLNS_NS.clone())
+    aliases.insert("mathml", "http://www.w3.org/1998/Math/MathML")
+    aliases.insert("svg", "http://www.w3.org/2000/svg")
+    aliases.insert("xlink", "http://www.w3.org/1999/xlink")
+    aliases
+}
+
+/// A new document: its index and its document node.
+priv fn new_document(mut x: Xml, move opts: DocOptions) -> (u64, u64) {
+    let doc = x.docs.len()
+    let node = push_node(mut x, doc, Content { kind: .Document })
+    x.docs.push(DocData { opts, has_namespaces: false, document_node: node })
+    (doc, node)
+}
+
+/// `createElementNS(ns, qualified)`, or `createElement(qualified)` without a namespace.
+priv fn create_element(mut x: Xml, doc: u64, ns_in: Option<str>, qualified: str) -> u64 fails { html_to_docx.Error } {
+    if ns_in.is_none() {
+        if !xml_is_name(qualified) { fail invalid_char("") }
+        return push_node(mut x, doc, Content { kind: .Element, local: qualified.clone() })
+    }
+    let (ns, prefix, local) = namespace_validate_and_extract(ns_in, qualified)?
+    push_node(mut x, doc, Content { kind: .Element, ns, prefix, local })
+}
+
+priv fn create_doctype(mut x: Xml, doc: u64, name: str, move ids: Vec<AttrData>) -> u64 fails { html_to_docx.Error } {
+    namespace_validate(name)?
+    push_node(mut x, doc, Content { kind: .Doctype, local: name.clone(), attrs: ids })
+}
+
+priv fn find_document_element(x: Xml, doc_node: u64) -> Option<u64> {
+    let cur = x.nodes[doc_node].first_child
+    while cur is .Some(ch) {
+        if x.of(ch).kind is .Element { return cur }
+        cur = x.nodes[ch].next
+    }
+    .None
+}
+
+/// `node.lookupNamespaceURI(prefix)`
+pub fn lookup_namespace_uri(x: Xml, at: u64, prefix: Option<str>) -> Option<str> {
+    if !x.has_namespaces { return .None }
+    let cur: Option<u64> = if x.of(at).kind is .Document { find_document_element(x, at) } else { .Some(at) }
+    while cur is .Some(id) {
+        if x.of(id).kind is .Element {
+            if x.of(id).ns.is_some() && x.of(id).prefix == prefix { return x.of(id).ns.clone() }
+            for i in 0..x.of(id).attrs.len() {
+                let attr = x.of(id).attrs[i]
+                if !same(attr.ns, XMLNS_NS) { continue }
+                let declares = match prefix {
+                    .Some(p) => attr.prefix.is_some() && attr.local == p,
+                    .None => attr.prefix.is_none(),
+                }
+                if declares { return or_none(attr.value) }
+            }
+        }
+        cur = x.nodes[id].parent
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- tree mutations
+
+priv fn mark_namespaces(mut x: Xml, id: u64) {
+    if x.of(id).ns.is_some() || x.of(id).prefix.is_some() { x.docs[x.nodes[id].doc].has_namespaces = true }
+}
+
+/// Puts a node that has no parent between two neighbours.
+priv fn link(mut x: Xml, parent: u64, node: u64, prev: Option<u64>, next: Option<u64>) {
+    x.nodes[node].parent = .Some(parent)
+    x.nodes[node].prev = prev
+    x.nodes[node].next = next
+    match prev { .Some(p) => x.nodes[p].next = .Some(node), .None => x.nodes[parent].first_child = .Some(node) }
+    match next { .Some(n) => x.nodes[n].prev = .Some(node), .None => x.nodes[parent].last_child = .Some(node) }
+    mark_namespaces(mut x, node)
+}
+
+priv fn link_last(mut x: Xml, parent: u64, node: u64) {
+    let last = x.nodes[parent].last_child
+    link(mut x, parent, node, last, .None)
+}
+
+priv fn unlink(mut x: Xml, node: u64) {
+    let .Some(parent) = x.nodes[node].parent else { return }
+    let prev = x.nodes[node].prev
+    let next = x.nodes[node].next
+    x.nodes[node].parent = .None
+    x.nodes[node].prev = .None
+    x.nodes[node].next = .None
+    match prev { .Some(p) => x.nodes[p].next = next, .None => x.nodes[parent].first_child = next }
+    match next { .Some(n) => x.nodes[n].prev = prev, .None => x.nodes[parent].last_child = prev }
+}
+
+/// Puts a new node in the place of another.
+priv fn replace(mut x: Xml, old: u64, node: u64) {
+    let .Some(parent) = x.nodes[old].parent else { return }
+    let prev = x.nodes[old].prev
+    let next = x.nodes[old].next
+    unlink(mut x, old)
+    link(mut x, parent, node, prev, next)
+}
+
+priv fn set_doc_subtree(mut x: Xml, root: u64, doc: u64) {
+    let stack: Vec<u64> = [root]
+    while stack.len() > 0 {
+        let id = stack.pop() catch { _ => return }
+        x.nodes[id].doc = doc
+        let cur = x.nodes[id].first_child
+        while cur is .Some(ch) {
+            stack.push(ch)
+            cur = x.nodes[ch].next
+        }
+    }
+}
+
+priv fn has_child(x: Xml, parent: u64, kind: Kind) -> bool {
+    let cur = x.nodes[parent].first_child
+    while cur is .Some(ch) {
+        if x.of(ch).kind == kind { return true }
+        cur = x.nodes[ch].next
+    }
+    false
+}
+
+/// `parent.appendChild(node)` with the validity checks of mutation_preInsert. `node` is no document or fragment.
+pub fn append_child(mut x: Xml, parent: u64, node: u64) fails { html_to_docx.Error } {
+    let in_document = x.of(parent).kind is .Document
+    if !in_document && !(x.of(parent).kind is .Fragment) && !(x.of(parent).kind is .Element) {
+        fail hierarchy_failed("Only document, document fragment and element nodes can contain child nodes. Parent node is ${node_name(x, parent)}.")
+    }
+    if node == parent || x.nodes[node].first_child.is_some() {
+        let cur: Option<u64> = .Some(parent)
+        while cur is .Some(id) {
+            if id == node {
+                fail hierarchy_failed("The node to be inserted cannot be an inclusive ancestor of parent node. Node is ${node_name(x, node)}, parent node is ${node_name(x, parent)}.")
+            }
+            cur = x.nodes[id].parent
+        }
+    }
+    match x.of(node).kind {
+        .Text => if in_document { fail hierarchy_failed("Cannot insert a text node as a child of a document node. Node is #text.") },
+        .Doctype => {
+            if !in_document { fail hierarchy_failed("A document type node can only be inserted under a document node. Parent node is ${node_name(x, parent)}.") }
+            if has_child(x, parent, .Doctype) { fail hierarchy_failed("Document already has a document type node. Node is ${node_name(x, node)}.") }
+            if has_child(x, parent, .Element) { fail hierarchy_failed("Cannot insert a document type node before an element node. Node is ${node_name(x, node)}.") }
+        },
+        .Element => if in_document && has_child(x, parent, .Element) {
+            fail hierarchy_failed("Document already has a document element node. Node is ${node_name(x, node)}.")
+        },
+        _ => {},
+    }
+    unlink(mut x, node)
+    let doc = x.nodes[parent].doc
+    if x.nodes[node].doc != doc { set_doc_subtree(mut x, node, doc) }
+    link_last(mut x, parent, node)
+}
+
+// ---------------------------------------------------------------- attributes
+
+priv fn attr_is_named(a: AttrData, qualified: str) -> bool {
+    match a.prefix {
+        .Some(p) => qualified.len() == p.len() + 1 + a.local.len() && qualified.byte(p.len()) == 58 && qualified.starts_with(p) && qualified.ends_with(a.local),
+        .None => a.local == qualified,
+    }
+}
+
+priv fn push_attr(mut x: Xml, ele: u64, move attr: AttrData) {
+    if attr.ns.is_some() { x.has_namespaces = true }
+    if attr.ns.is_some() || attr.local == "xmlns" { x.docs[x.nodes[ele].doc].has_namespaces = true }
+    let own = own_content(mut x, ele)
+    x.contents[own].attrs.push(move attr)
+}
+
+priv fn set_value(mut x: Xml, ele: u64, i: u64, value: str) {
+    let own = own_content(mut x, ele)
+    x.contents[own].attrs[i].value = value.clone()
+}
+
+priv fn set_attribute(mut x: Xml, ele: u64, qualified: str, value: str) fails { html_to_docx.Error } {
+    if !xml_is_name(qualified) { fail invalid_char("") }
+    let found: Option<u64> = .None
+    let attrs = x.of(ele).attrs
+    for i in 0..attrs.len() { if attr_is_named(attrs[i], qualified) { found = .Some(i); break } }
+    if found is .Some(i) { return set_value(mut x, ele, i, value) }
+    push_attr(mut x, ele, AttrData { local: qualified.clone(), value: value.clone() })
+}
+
+priv fn set_attribute_ns(mut x: Xml, ele: u64, ns_in: Option<str>, qualified: str, value: str) fails { html_to_docx.Error } {
+    let (ns, prefix, local) = namespace_validate_and_extract(ns_in, qualified)?
+    let found: Option<u64> = .None
+    let attrs = x.of(ele).attrs
+    for i in 0..attrs.len() { if attrs[i].local == local && attrs[i].ns == ns { found = .Some(i); break } }
+    if found is .Some(i) { return set_value(mut x, ele, i, value) }
+    push_attr(mut x, ele, AttrData { ns, prefix, local, value: value.clone() })
+}
+
+// ---------------------------------------------------------------- the XML lexer
+
+@derive(Copy)
+priv enum TokenKind { Eof, Declaration, DocType, CData, Comment, Pi, Text, Element, ClosingTag }
+
+priv struct Token {
+    kind: TokenKind,
+    /// The name of an element, a doctype or a processing instruction.
+    name: str = "",
+    /// Text; the version of a declaration.
+    data: str = "",
+    pub_id: str = "",
+    sys_id: str = "",
+    attrs: Vec<(str, str)> = [],
+    self_closing: bool = false,
+}
+
+/// What the lexer looks for is ASCII, so `pos` is always at the start of a character.
+priv struct Lexer { text: str, pos: u64 }
+
+priv fn lex_space_byte(b: u8) -> bool { b == 32 || b == 10 || b == 13 || b == 9 }
+
+priv fn lex_eof(l: Lexer) -> bool { l.pos >= l.text.len() }
+
+priv fn lex_skip_if_starts(mut l: Lexer, needle: str) -> bool {
+    if l.pos + needle.len() > l.text.len() { return false }
+    for i in 0..needle.len() {
+        if l.text.byte(l.pos + i) != needle.byte(i) { return false }
+    }
+    l.pos += needle.len()
+    true
+}
+
+/// Takes what comes before any byte of `stops`, or before white space.
+priv fn lex_take_until(mut l: Lexer, stops: str, space: bool = false) -> str {
+    let start = l.pos
+    while !lex_eof(l) {
+        let b = l.text.byte(l.pos)
+        if space && lex_space_byte(b) { break }
+        let stop = false
+        for i in 0..stops.len() { if stops.byte(i) == b { stop = true } }
+        if stop { break }
+        l.pos += 1
+    }
+    l.text[start..l.pos].clone()
+}
+
+/// With `space`, white space ends it too, even when it is met while comparing: `<?a? b?>` has the target `a`.
+priv fn lex_take_until_starts(mut l: Lexer, needle: str, space: bool = false) -> str {
+    let start = l.pos
+    while !lex_eof(l) {
+        let i: u64 = 0
+        while i < needle.len() && l.pos + i < l.text.len() {
+            let b = l.text.byte(l.pos + i)
+            if space && lex_space_byte(b) { return l.text[start..l.pos].clone() }
+            if b != needle.byte(i) { break }
+            i += 1
+        }
+        if i == needle.len() { break }
+        l.pos += 1
+    }
+    l.text[start..l.pos].clone()
+}
+
+priv fn lex_skip_space(mut l: Lexer) {
+    while !lex_eof(l) && lex_space_byte(l.text.byte(l.pos)) { l.pos += 1 }
+}
+
+/// The error at the lexer's place, `past` UTF-16 units further on.
+priv fn lexer_failed(l: Lexer, message: str, past: u64 = 0) -> html_to_docx.Error {
+    let index = html_to_docx.js.length(l.text[0..l.pos]) + past
+    let line: u64 = 0
+    // Where the line starts and ends, in bytes; where it starts in UTF-16 units.
+    let from: u64 = 0
+    let to = l.text.len()
+    let first: u64 = 0
+    let at: u64 = 0
+    let units: u64 = 0
+    while at < l.text.len() {
+        let d = std.text.decode_char(l.text, at)
+        if d.c == 13 || d.c == 10 {
+            let width: u64 = if d.c == 13 && at + 1 < l.text.len() && l.text.byte(at + 1) == 10 { 2 } else { 1 }
+            line += 1
+            if units < index { first = units + width; from = at + width }
+            if units > index { to = at; break }
+            at += width
+            units += width
+        } else {
+            at += d.len
+            units += if d.c > 0xffff { 2 } else { 1 }
+        }
+    }
+    // `substring` swaps its arguments when the first is the larger.
+    let input = if from <= to { l.text[from..to] } else { l.text[to..from] }
+    xml_failed("${message}\nIndex: ${index}\nLn: ${line}, Col: ${index.to_i64() - first.to_i64()}\nInput: ${input}")
+}
+
+priv fn lex_quoted_string(mut l: Lexer) -> str fails { html_to_docx.Error } {
+    lex_skip_space(mut l)
+    let quote = if lex_skip_if_starts(mut l, "\"") { "\"" } else if lex_skip_if_starts(mut l, "'") { "'" } else {
+        // The original has taken the character by then.
+        fail lexer_failed(l, "Missing start quote character before quoted value", 1)
+    }
+    let value = lex_take_until(mut l, quote)
+    if !lex_skip_if_starts(mut l, quote) {
+        fail lexer_failed(l, "Missing end quote character after quoted value")
+    }
+    value
+}
+
+priv fn lex_attribute(mut l: Lexer) -> (str, str) fails { html_to_docx.Error } {
+    lex_skip_space(mut l)
+    let name = lex_take_until(mut l, "=", true)
+    lex_skip_space(mut l)
+    if !lex_skip_if_starts(mut l, "=") {
+        fail lexer_failed(l, "Missing equals sign before attribute value")
+    }
+    (name, lex_quoted_string(mut l)?)
+}
+
+priv fn lex_declaration(mut l: Lexer) -> Token fails { html_to_docx.Error } {
+    let version = ""
+    while !lex_eof(l) {
+        lex_skip_space(mut l)
+        if lex_skip_if_starts(mut l, "?>") { return Token { kind: .Declaration, data: version } }
+        let (name, value) = lex_attribute(mut l)?
+        if name == "version" { version = value }
+        else if name != "encoding" && name != "standalone" { fail lexer_failed(l, "Invalid attribute name: ${name}") }
+    }
+    fail lexer_failed(l, "Missing declaration end symbol `?>`")
+}
+
+priv fn lex_doctype(mut l: Lexer) -> Token fails { html_to_docx.Error } {
+    let token = Token { kind: .DocType }
+    lex_skip_space(mut l)
+    token.name = lex_take_until(mut l, "[>", true)
+    lex_skip_space(mut l)
+    if lex_skip_if_starts(mut l, "PUBLIC") {
+        token.pub_id = lex_quoted_string(mut l)?
+        token.sys_id = lex_quoted_string(mut l)?
+    } else if lex_skip_if_starts(mut l, "SYSTEM") {
+        token.sys_id = lex_quoted_string(mut l)?
+    }
+    lex_skip_space(mut l)
+    if lex_skip_if_starts(mut l, "[") {
+        let _ = lex_take_until(mut l, "]")
+        if !lex_skip_if_starts(mut l, "]") {
+            fail lexer_failed(l, "Missing end bracket of DTD internal subset")
+        }
+    }
+    lex_skip_space(mut l)
+    if !lex_skip_if_starts(mut l, ">") {
+        fail lexer_failed(l, "Missing doctype end symbol `>`")
+    }
+    token
+}
+
+priv fn lex_pi(mut l: Lexer) -> Token fails { html_to_docx.Error } {
+    let name = lex_take_until_starts(mut l, "?>", true)
+    if lex_eof(l) { fail lexer_failed(l, "Missing processing instruction end symbol `?>`") }
+    lex_skip_space(mut l)
+    let data = lex_take_until_starts(mut l, "?>")
+    if !lex_skip_if_starts(mut l, "?>") { fail lexer_failed(l, "Missing processing instruction end symbol `?>`") }
+    Token { kind: .Pi, name, data }
+}
+
+priv fn lex_data(mut l: Lexer, kind: TokenKind, end: str, missing: str) -> Token fails { html_to_docx.Error } {
+    let data = lex_take_until_starts(mut l, end)
+    if !lex_skip_if_starts(mut l, end) { fail lexer_failed(l, missing) }
+    Token { kind, data }
+}
+
+priv fn lex_open_tag(mut l: Lexer) -> Token fails { html_to_docx.Error } {
+    lex_skip_space(mut l)
+    let token = Token { kind: .Element, name: lex_take_until(mut l, ">/", true) }
+    lex_skip_space(mut l)
+    while !lex_eof(l) {
+        lex_skip_space(mut l)
+        if lex_skip_if_starts(mut l, ">") { return token }
+        if lex_skip_if_starts(mut l, "/>") { token.self_closing = true; return token }
+        token.attrs.push(lex_attribute(mut l)?)
+    }
+    fail lexer_failed(l, "Missing opening element tag end symbol `>`")
+}
+
+priv fn lex_close_tag(mut l: Lexer) -> Token fails { html_to_docx.Error } {
+    lex_skip_space(mut l)
+    let name = lex_take_until(mut l, ">", true)
+    lex_skip_space(mut l)
+    if !lex_skip_if_starts(mut l, ">") {
+        fail lexer_failed(l, "Missing closing element tag end symbol `>`")
+    }
+    Token { kind: .ClosingTag, name }
+}
+
+priv fn lex_open_bracket(mut l: Lexer) -> Token fails { html_to_docx.Error } {
+    if lex_skip_if_starts(mut l, "?") {
+        let start = l.pos
+        if lex_skip_if_starts(mut l, "xml") {
+            if !lex_eof(l) && lex_space_byte(l.text.byte(l.pos)) { return lex_declaration(mut l)? }
+            l.pos = start
+        }
+        return lex_pi(mut l)?
+    }
+    if lex_skip_if_starts(mut l, "!") {
+        if lex_skip_if_starts(mut l, "--") { return lex_data(mut l, .Comment, "-->", "Missing comment end symbol `-->`")? }
+        if lex_skip_if_starts(mut l, "[CDATA[") { return lex_data(mut l, .CData, "]]>", "Missing CDATA end symbol `]>`")? }
+        if lex_skip_if_starts(mut l, "DOCTYPE") { return lex_doctype(mut l)? }
+        fail lexer_failed(l, "Invalid '!' in opening tag.")
+    }
+    if lex_skip_if_starts(mut l, "/") { return lex_close_tag(mut l)? }
+    lex_open_tag(mut l)?
+}
+
+/// The next token. Text of white space only is skipped.
+priv fn lex_next(mut l: Lexer) -> Token fails { html_to_docx.Error } {
+    while !lex_eof(l) {
+        if lex_skip_if_starts(mut l, "<") { return lex_open_bracket(mut l)? }
+        let data = lex_take_until(mut l, "<")
+        for i in 0..data.len() {
+            if !lex_space_byte(data.byte(i)) && data.byte(i) != 12 { return Token { kind: .Text, data } }
+        }
+    }
+    Token { kind: .Eof }
+}
+
+// ---------------------------------------------------------------- the XML parser
+
+/// Parses a document; gives its index and its document node.
+priv fn parse_document(mut x: Xml, source: str, limited: bool = false) -> (u64, u64) fails { html_to_docx.Error } {
+    let (doc, doc_node) = new_document(mut x, DocOptions {})
+    let lexer = Lexer { text: source.clone(), pos: 0 }
+    let context = doc_node
+    let depth: u64 = 0
+    loop {
+        let token = lex_next(mut lexer)?
+        match token.kind {
+            .Eof => break,
+            .Declaration => if token.data != "1.0" { fail xml_failed("Invalid xml version: ${token.data}") },
+            .DocType => {
+                if !xml_is_pubid_char(token.pub_id) {
+                    fail xml_failed("DocType public identifier does not match PubidChar construct.")
+                }
+                if !xml_is_legal_char(token.sys_id) || (token.sys_id.contains("\"") && token.sys_id.contains("'")) {
+                    fail xml_failed("DocType system identifier contains invalid characters.")
+                }
+                let ids: Vec<AttrData> = [AttrData { local: "public", value: token.pub_id.clone() }, AttrData { local: "system", value: token.sys_id.clone() }]
+                let node = create_doctype(mut x, doc, token.name, move ids)?
+                append_child(mut x, context, node)?
+            },
+            .CData => {
+                if !xml_is_legal_char(token.data) { fail xml_failed("CDATA contains invalid characters.") }
+                let node = push_node(mut x, doc, Content { kind: .CData, data: .Some(token.data.clone()) })
+                append_child(mut x, context, node)?
+            },
+            .Comment => {
+                if !xml_is_legal_char(token.data) || token.data.contains("--") || token.data.ends_with("-") {
+                    fail xml_failed("Comment data contains invalid characters.")
+                }
+                let node = push_node(mut x, doc, Content { kind: .Comment, data: .Some(token.data.clone()) })
+                append_child(mut x, context, node)?
+            },
+            .Pi => {
+                if token.name.contains(":") || std.text.ascii_lower_str(token.name) == "xml" {
+                    fail xml_failed("Processing instruction target contains invalid characters.")
+                }
+                if !xml_is_legal_char(token.data) { fail xml_failed("Processing instruction data contains invalid characters.") }
+                if !xml_is_name(token.name) { fail invalid_char("") }
+                let node = push_node(mut x, doc, Content { kind: .Pi, local: token.name.clone(), data: .Some(token.data.clone()) })
+                append_child(mut x, context, node)?
+            },
+            .Text => {
+                if !xml_is_legal_char(token.data) { fail xml_failed("Text data contains invalid characters.") }
+                let node = push_node(mut x, doc, Content { kind: .Text, data: .Some(token.data.clone()) })
+                append_child(mut x, context, node)?
+            },
+            .Element => {
+                let node = parse_element(mut x, doc, context, token)?
+                if !token.self_closing {
+                    depth += 1
+                    // Each namespace is looked up through all the levels above.
+                    if depth > DEEPEST && (limited || x.has_namespaces) { fail xml_failed("Maximum call stack size exceeded") }
+                    context = node
+                }
+            },
+            .ClosingTag => {
+                if token.name != node_name(x, context) {
+                    fail xml_failed("Closing tag name does not match opening tag name.")
+                }
+                if x.nodes[context].parent is .Some(p) { context = p; depth -= 1 }
+            },
+        }
+    }
+    (doc, doc_node)
+}
+
+priv fn parse_element(mut x: Xml, doc: u64, context: u64, token: Token) -> u64 fails { html_to_docx.Error } {
+    let (prefix, local_name) = namespace_extract_qname(token.name)?
+    if !xml_is_name(local_name) { fail xml_failed("Node local name contains invalid characters.") }
+    if same(prefix, "xmlns") { fail xml_failed("An element cannot have the 'xmlns' prefix.") }
+    let ns = lookup_namespace_uri(x, context, prefix)
+    let declared = std.Map.new<str, str>()
+    // Each attribute's prefix and local name.
+    let names: Vec<(Option<str>, str)> = []
+    for (name, value) in token.attrs {
+        let (att_prefix, att_local) = namespace_extract_qname(name)?
+        if name == "xmlns" {
+            ns = .Some(value.clone())
+        } else if same(att_prefix, "xmlns") {
+            if same(prefix, att_local) { ns = .Some(value.clone()) }
+            declared.insert(att_local.clone(), value.clone())
+        }
+        names.push((att_prefix, att_local))
+    }
+    let node = create_element(mut x, doc, ns, token.name)?
+    append_child(mut x, context, node)?
+    let seen = std.Set.new<(Option<str>, str)>()
+    for i in 0..names.len() {
+        let att_prefix = names[i].0
+        let att_local = names[i].1
+        let att_value = token.attrs[i].1
+        let att_ns: Option<str> = .None
+        if same(att_prefix, "xmlns") || (att_prefix.is_none() && att_local == "xmlns") {
+            att_ns = .Some(XMLNS_NS.clone())
+        } else {
+            att_ns = lookup_namespace_uri(x, node, att_prefix)
+            if att_ns.is_some() {
+                if att_ns == lookup_namespace_uri(x, node, .None) { att_ns = .None }
+            } else if att_prefix is .Some(p) {
+                att_ns = or_none(declared.lookup(p) ?? "")
+            }
+        }
+        if !seen.insert((att_ns.clone(), att_local.clone())) { fail xml_failed("Element contains duplicate attributes.") }
+        if same(att_ns, XMLNS_NS) && att_value == XMLNS_NS { fail xml_failed("XMLNS namespace is reserved.") }
+        if !xml_is_name(att_local) { fail xml_failed("Attribute local name contains invalid characters.") }
+        if same(att_prefix, "xmlns") && att_value.is_empty() { fail xml_failed("Empty XML namespace is not allowed.") }
+        if att_ns.is_some() { set_attribute_ns(mut x, node, att_ns, token.attrs[i].0, att_value)? }
+        else { set_attribute(mut x, node, token.attrs[i].0, att_value)? }
+    }
+    node
+}
+
+/// Parses markup inside a root of its own; gives the document's index and that root.
+priv fn parse_markup(mut x: Xml, markup: str) -> (u64, u64) fails { html_to_docx.Error } {
+    let (doc, doc_node) = parse_document(mut x, "<TEMP_ROOT>${markup}</TEMP_ROOT>", true)?
+    let root = find_document_element(x, doc_node) ?? fail xml_failed("Document element is null.")
+    (doc, root)
+}
+
+/// The original tells a parser's error by the document it gives: one that looks like it is taken for it.
+priv fn check_parser_error(x: Xml, doc_node: u64) fails { html_to_docx.Error } {
+    let .Some(root) = find_document_element(x, doc_node) else { return }
+    if x.of(root).local != "parsererror" || !same(x.of(root).ns, "http://www.mozilla.org/newlayout/xml/parsererror.xml") { return }
+    if find_document_element(x, root) is .Some(ele) {
+        for attr in x.of(ele).attrs {
+            if attr_is_named(attr, "message") { fail xml_failed(attr.value) }
+        }
+    }
+    fail xml_failed("Error parsing XML string.")
+}
+
+// ---------------------------------------------------------------- the string writer
+
+priv struct Writer {
+    out: std.text.Builder,
+    pretty: bool,
+    level: u64 = 0,
+    suppress_pretty: bool = false,
+    empty_node: bool = false,
+    prefix_index: u64 = 1,
+    prefixes: PrefixMap,
+}
+
+/// The prefixes of each namespace, in order; `.None` is no namespace.
+priv struct PrefixMap {
+    items: std.Map<Option<str>, Vec<str>>,
+    /// The namespaces in the order they got a prefix, to take the prefixes of an element back when it ends.
+    journal: Vec<Option<str>>,
+}
+
+priv fn pm_set(mut pm: PrefixMap, prefix: str, ns: Option<str>) {
+    pm.journal.push(ns.clone())
+    pm.items.push_entry(ns.clone(), prefix.clone())
+}
+
+priv fn pm_rollback(mut pm: PrefixMap, to_len: u64) {
+    while pm.journal.len() > to_len {
+        let ns = pm.journal.pop() catch { _ => return }
+        let at = pm.items.index_of(ns) catch { _ => return }
+        let _ = pm.items.pop_at(at) catch { _ => return }
+    }
+}
+
+/// The preferred prefix when the namespace has it, or else its last one.
+priv fn pm_get(pm: PrefixMap, preferred: Option<str>, ns: Option<str>) -> Option<str> {
+    let .Some(list) = pm.items.get_view(ns) else { return .None }
+    if preferred is .Some(p) { if list.contains(p) { return .Some(p.clone()) } }
+    if list.len() == 0 { .None } else { .Some(list[list.len() - 1].clone()) }
+}
+
+priv fn pm_has(pm: PrefixMap, prefix: str, ns: Option<str>) -> bool {
+    match pm.items.get_view(ns) { .Some(list) => list.contains(prefix), .None => false }
+}
+
+priv fn pm_has_prefix(pm: PrefixMap, prefix: str) -> bool {
+    for list in pm.items.values_view() { if list.contains(prefix) { return true } }
+    false
+}
+
+priv fn generate_prefix(mut w: Writer, ns: Option<str>) -> str {
+    let generated = "ns${w.prefix_index}"
+    w.prefix_index += 1
+    pm_set(mut w.prefixes, generated, ns)
+    generated
+}
+
+priv fn writer_begin_line(mut w: Writer) {
+    if w.pretty && !w.suppress_pretty { for i in 0..w.level { w.out.push_str("  ") } }
+}
+
+priv fn writer_end_line(mut w: Writer) {
+    if w.pretty && !w.suppress_pretty { w.out.push_str("\n") }
+}
+
+/// A line of its own, when printing one
+priv fn write_line(mut w: Writer, text: str) {
+    writer_begin_line(mut w)
+    w.out.push_str(text)
+    writer_end_line(mut w)
+}
+
+priv fn push_escaped(mut out: std.text.Builder, text: str, in_attribute: bool) {
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let to = if b == 38 { "&amp;" } else if b == 60 { "&lt;" } else if b == 62 { "&gt;" } else if b == 34 && in_attribute { "&quot;" } else { continue }
+        out.push_str(text[from..i])
+        out.push_str(to)
+        from = i + 1
+    }
+    out.push_str(text[from..text.len()])
+}
+
+priv fn writer_open_tag_begin(mut w: Writer, name: str) {
+    writer_begin_line(mut w)
+    w.out.push_str("<")
+    w.out.push_str(name)
+}
+
+priv fn writer_open_tag_end(mut w: Writer, x: Xml, node: u64, self_closing: bool, void_element: bool = false) {
+    w.suppress_pretty = false
+    w.empty_node = false
+    if w.pretty && !self_closing {
+        let text_only = true
+        let empty = true
+        let cdata_count: u64 = 0
+        let text_count: u64 = 0
+        let cur = x.nodes[node].first_child
+        while cur is .Some(child) {
+            if x.of(child).kind is .Text { text_count += 1 }
+            else if x.of(child).kind is .CData { cdata_count += 1 }
+            else { text_only = false; empty = false; break }
+            if !same(x.of(child).data, "") { empty = false }
+            cur = x.nodes[child].next
+        }
+        w.suppress_pretty = text_only && ((cdata_count <= 1 && text_count == 0) || cdata_count == 0)
+        w.empty_node = empty
+    }
+    w.out.push_str(if void_element { " />" } else if self_closing || w.empty_node { "/>" } else { ">" })
+    writer_end_line(mut w)
+}
+
+priv fn writer_close_tag(mut w: Writer, name: str) {
+    if !w.empty_node {
+        writer_begin_line(mut w)
+        w.out.push_str("</")
+        w.out.push_str(name)
+        w.out.push_str(">")
+    }
+    w.suppress_pretty = false
+    w.empty_node = false
+    writer_end_line(mut w)
+}
+
+priv fn is_void_element(name: str) -> bool {
+    let names: [str; 19] = [
+        "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img",
+        "input", "keygen", "link", "menuitem", "meta", "param", "source", "track", "wbr",
+    ]
+    for n in names { if n == name { return true } }
+    false
+}
+
+priv fn write_attr(mut w: Writer, prefix: Option<str>, name: str, value: str) {
+    w.out.push_str(" ")
+    if prefix is .Some(p) { w.out.push_str(p); w.out.push_str(":") }
+    w.out.push_str(name)
+    w.out.push_str("=\"")
+    push_escaped(mut w.out, value, true)
+    w.out.push_str("\"")
+}
+
+/// A node that is being printed: an element, the document or the fragment.
+priv struct Open {
+    next: Option<u64>,
+    /// An element's printed name.
+    name: Option<str> = .None,
+    /// The default namespace its children inherit.
+    inherited: Option<str> = .None,
+    /// How many prefixes there were before it.
+    prefixes: u64 = 0,
+}
+
+/// Prints an element's opening tag. Gives it back when it has children to print.
+priv fn ser_open(mut w: Writer, x: Xml, node: u64) -> Option<Open> {
+    let name = x.of(node).local
+    writer_open_tag_begin(mut w, name)
+    // The local name only: markup adopted from another document brings prefixes, which the original drops.
+    for attr in x.of(node).attrs { write_attr(mut w, .None, attr.local, attr.value) }
+    let empty = x.nodes[node].first_child.is_none()
+    writer_open_tag_end(mut w, x, node, empty)
+    if empty { .None } else { .Some(Open { next: x.nodes[node].first_child, name: .Some(name.clone()) }) }
+}
+
+/// The same in a document with namespaces.
+priv fn ser_open_ns(mut w: Writer, x: Xml, node: u64, inherited_in: Option<str>) -> Option<Open> {
+    let before = w.prefixes.journal.len()
+    let local_prefixes = std.Map.new<str, str>()
+    let default_ns_attr: Option<str> = .None
+    for attr in x.of(node).attrs {
+        if !same(attr.ns, XMLNS_NS) { continue }
+        if attr.prefix.is_none() { default_ns_attr = .Some(attr.value.clone()); continue }
+        if attr.value == XML_NS { continue }
+        let defined = or_none(attr.value)
+        if pm_has(w.prefixes, attr.local, defined) { continue }
+        pm_set(mut w.prefixes, attr.local, defined)
+        local_prefixes.insert(attr.local.clone(), attr.value.clone())
+    }
+    let ns = x.of(node).ns
+    let local = x.of(node).local
+    let prefix = x.of(node).prefix
+    let inherited: Option<str> = inherited_in.clone()
+    let ignore_default = false
+    let name = local.clone()
+    if inherited_in == ns {
+        ignore_default = default_ns_attr.is_some()
+        if same(ns, XML_NS) { name = "xml:${local}" }
+        writer_open_tag_begin(mut w, name)
+    } else {
+        let candidate: Option<str> = .None
+        if prefix.is_some() || ns != default_ns_attr { candidate = pm_get(w.prefixes, prefix, ns) }
+        if same(prefix, "xmlns") { candidate = .Some("xmlns".clone()) }
+        if candidate is .Some(c) {
+            name = "${c}:${local}"
+            if default_ns_attr is .Some(v) { if v != XML_NS { inherited = or_none(v) } }
+            writer_open_tag_begin(mut w, name)
+        } else if prefix is .Some(p) {
+            let own = if local_prefixes.contains(p) { generate_prefix(mut w, ns) } else { p.clone() }
+            pm_set(mut w.prefixes, own, ns)
+            name = "${own}:${local}"
+            writer_open_tag_begin(mut w, name)
+            write_attr(mut w, .Some("xmlns".clone()), own, ns ?? "")
+            if default_ns_attr is .Some(v) { inherited = or_none(v) }
+        } else {
+            inherited = ns.clone()
+            writer_open_tag_begin(mut w, name)
+            if default_ns_attr.is_none() || default_ns_attr != ns {
+                ignore_default = true
+                write_attr(mut w, .None, "xmlns", ns ?? "")
+            }
+        }
+    }
+    for attr in x.of(node).attrs {
+        let candidate: Option<str> = .None
+        if same(attr.ns, XMLNS_NS) {
+            if attr.value == XML_NS { continue }
+            if attr.prefix.is_none() { if ignore_default { continue } }
+            else if !same(local_prefixes.lookup(attr.local), attr.value) && pm_has(w.prefixes, attr.local, .Some(attr.value.clone())) { continue }
+            candidate = if attr.prefix.is_some() { attr.prefix.clone() } else { pm_get(w.prefixes, .None, attr.ns) }
+        } else if attr.ns.is_some() {
+            candidate = pm_get(w.prefixes, attr.prefix, attr.ns)
+            if candidate.is_none() {
+                let free = match attr.prefix { .Some(p) => !pm_has_prefix(w.prefixes, p), .None => false }
+                candidate = if free { attr.prefix.clone() } else { .Some(generate_prefix(mut w, attr.ns)) }
+                write_attr(mut w, .Some("xmlns".clone()), candidate ?? "", attr.ns ?? "")
+            }
+        }
+        write_attr(mut w, candidate, attr.local, attr.value)
+    }
+    let is_html = same(ns, HTML_NS)
+    let empty = x.nodes[node].first_child.is_none()
+    let void_element = is_html && empty && is_void_element(local)
+    let self_closing = empty && (!is_html || void_element)
+    writer_open_tag_end(mut w, x, node, self_closing, void_element)
+    if self_closing { pm_rollback(mut w.prefixes, before); return .None }
+    // The original leaves out what an HTML template holds.
+    let next: Option<u64> = if is_html && local == "template" { .None } else { x.nodes[node].first_child }
+    .Some(Open { next, name: .Some(name), inherited, prefixes: before })
+}
+
+priv fn ser_doctype(mut w: Writer, x: Xml, node: u64) {
+    let public = x.of(node).attrs[0].value
+    let system = x.of(node).attrs[1].value
+    let ids = if !public.is_empty() && !system.is_empty() { " PUBLIC \"${public}\" \"${system}\"" }
+        else if !public.is_empty() { " PUBLIC \"${public}\"" }
+        else if !system.is_empty() { " SYSTEM \"${system}\"" }
+        else { "" }
+    write_line(mut w, "<!DOCTYPE ${x.of(node).local}${ids}>")
+}
+
+// ---------------------------------------------------------------- cloning
+
+priv fn clone_shallow(mut x: Xml, source: u64, doc: u64) -> u64 {
+    let content = x.nodes[source].content
+    x.contents[content].shared = true
+    for attr in x.contents[content].attrs {
+        if attr.ns.is_some() || attr.local == "xmlns" { x.docs[doc].has_namespaces = true }
+    }
+    x.nodes.push(NodeData { content, doc })
+    x.nodes.len() - 1
+}
+
+/// `doc.importNode(source, true)`
+priv fn clone_deep(mut x: Xml, source: u64, doc: u64) -> u64 {
+    let root = clone_shallow(mut x, source, doc)
+    // Nodes to clone, each with the clone that gets it and all that follow it.
+    let stack: Vec<(Option<u64>, u64)> = [(x.nodes[source].first_child, root)]
+    while stack.len() > 0 {
+        let (next, parent) = stack.pop() catch { _ => break }
+        let .Some(node) = next else { continue }
+        stack.push((x.nodes[node].next, parent))
+        let clone = clone_shallow(mut x, node, doc)
+        link_last(mut x, parent, clone)
+        stack.push((x.nodes[node].first_child, clone))
+    }
+    root
+}
+
+// ---------------------------------------------------------------- the builder
+
+priv fn json_failed(text: str) -> html_to_docx.Error {
+    let trimmed = html_to_docx.js.trim_start(text)
+    if trimmed.is_empty() { return xml_failed("Unexpected end of JSON input") }
+    let first = std.text.decode_char(trimmed, 0)
+    let ch = std.text.from_scalar(first.c)
+    // Node's JSON.parse snippet uses up to ten UTF-16 code units.
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < trimmed.len() && units < 10 {
+        let d = std.text.decode_char(trimmed, at)
+        units += if d.c > 0xffff { 2 } else { 1 }
+        at += d.len
+    }
+    let snippet = trimmed[0..at].clone()
+    let total = html_to_docx.js.length(trimmed)
+    let ellipsis = if total > units { "..." } else { "" }
+    xml_failed("Unexpected token '${ch}', \"${snippet}\"${ellipsis} is not valid JSON")
+}
+
+priv fn starts_with_markup(text: str) -> bool { html_to_docx.js.trim_start(text).starts_with("<") }
+
+/// `_extractNamespace(namespace, name, ele)`
+priv fn extract_namespace(x: Xml, at: u64, ns_in: Option<str>, name_in: str, is_ele: bool) -> (Option<str>, str) fails { html_to_docx.Error } {
+    let ns: Option<str> = ns_in.clone()
+    let name = name_in.clone()
+    let sign = name_in.find("@") catch { _ => 0 }
+    if sign > 0 {
+        if ns.is_none() { ns = .Some(name_in[sign + 1..name_in.len()].clone()) }
+        name = name_in[0..sign].clone()
+    }
+    let doc = x.nodes[at].doc
+    if ns.is_none() { return (if is_ele { x.docs[doc].opts.default_ns_ele.clone() } else { .None }, name) }
+    if ns is .Some(value) {
+        if value.starts_with("@") {
+            let alias = value[1..value.len()].clone()
+            let uri = x.docs[doc].opts.aliases.lookup(alias) ?? fail xml_failed("Namespace alias `$alias` is not defined. ${debug_info(x, at)}")
+            return (.Some(uri), name)
+        }
+    }
+    (ns, name)
+}
+
+/// `value + ""`, or nothing for `null` and `undefined`. A list needs its heap: `Docx.w_att` turns it into text.
+priv fn js_to_string(v: html_to_docx.js.Val) -> Option<str> {
+    match v {
+        .Null | .Undefined => .None,
+        .Str { value } => .Some(value.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        .Num { value } => .Some(html_to_docx.js.number_text(value)),
+        .Date { iso } => .Some(iso.clone()),
+        .Function => .Some("function"),
+        .Object { .. } => .Some("[object Object]"),
+        .List { .. } => .Some(""),
+    }
+}
+
+priv fn att_apply(mut x: Xml, at: u64, ns_in: Option<str>, name_input: str, value: str) -> u64 fails { html_to_docx.Error } {
+    if !(x.of(at).kind is .Element) {
+        fail xml_failed("An attribute can only be assigned to an element node.")
+    }
+    let (ns, name) = extract_namespace(x, at, ns_in, name_input, false)?
+    let (prefix, local) = namespace_extract_qname(name)?
+    let (ele_prefix, ele_local) = namespace_extract_qname(node_name(x, at))?
+    let declares_own = false
+    if same(prefix, "xmlns") {
+        ns = .Some(XMLNS_NS.clone())
+        declares_own = x.of(at).ns.is_none() && same(ele_prefix, local)
+    } else if prefix.is_none() && local == "xmlns" && ele_prefix.is_none() {
+        ns = .Some(XMLNS_NS.clone())
+        declares_own = true
+    }
+    let current = at
+    if declares_own {
+        // The original makes the element again, in its new namespace, and gives it copies of its children without theirs.
+        if x.nodes[at].parent.is_none() { fail xml_failed("Parent node is null.${debug_info(x, at)}") }
+        let doc = x.nodes[at].doc
+        current = clone_shallow(mut x, at, doc)
+        let own = own_content(mut x, current)
+        x.contents[own].ns = .Some(value.clone())
+        x.contents[own].prefix = ele_prefix
+        x.contents[own].local = ele_local
+        x.has_namespaces = true
+        let cur = x.nodes[at].first_child
+        while cur is .Some(child) {
+            let copy = clone_shallow(mut x, child, doc)
+            link_last(mut x, current, copy)
+            cur = x.nodes[child].next
+        }
+        replace(mut x, at, current)
+    }
+    if ns.is_some() { set_attribute_ns(mut x, current, ns, name, value)? } else { set_attribute(mut x, current, name, value)? }
+    current
+}
+
+pub fn Xml.fragment(mut x: Xml, aliases: [(str, str)] = [], default_ns: str = "", text: str = "") -> Node fails { html_to_docx.Error } {
+    let opts = DocOptions { default_ns_ele: or_none(default_ns), is_fragment: true }
+    for (alias, uri) in aliases { opts.aliases.insert(alias.clone(), uri.clone()) }
+    if text.is_empty() {
+        let (doc, _) = new_document(mut x, move opts)
+        return Node { id: push_node(mut x, doc, Content { kind: .Fragment }) }
+    }
+    if !starts_with_markup(text) { fail json_failed(text) }
+    let (doc, root) = parse_markup(mut x, text)?
+    x.docs[doc].opts = opts
+    let id = push_node(mut x, doc, Content { kind: .Fragment })
+    let cur = x.nodes[root].first_child
+    while cur is .Some(ch) {
+        let copy = clone_deep(mut x, ch, doc)
+        link_last(mut x, id, copy)
+        cur = x.nodes[ch].next
+    }
+    Node { id }
+}
+
+/// `create({ encoding: 'UTF-8', standalone: true }, text)`
+pub fn Xml.create(mut x: Xml, text: str = "") -> Node fails { html_to_docx.Error } {
+    let opts = DocOptions { encoding: .Some("UTF-8".clone()), standalone: .Some(true) }
+    if text.is_empty() {
+        let (_, node) = new_document(mut x, move opts)
+        return Node { id: node }
+    }
+    if !starts_with_markup(text) { fail json_failed(text) }
+    let (doc, node) = parse_document(mut x, text)?
+    check_parser_error(x, node)?
+    x.docs[doc].opts = opts
+    Node { id: node }
+}
+
+priv fn ele_impl(mut x: Xml, at: Node, ns_in: Option<str>, name_in: str) -> Node fails { html_to_docx.Error } {
+    let (ns, name) = extract_namespace(x, at.id, ns_in, name_in, true)?
+    if ns.is_none() {
+        let (prefix, _) = namespace_extract_qname(name)?
+        ns = lookup_namespace_uri(x, at.id, prefix)
+    }
+    let doc = x.nodes[at.id].doc
+    let child = create_element(mut x, doc, ns, name)?
+    append_child(mut x, at.id, child)?
+    if x.of(at.id).kind is .Document {
+        // A doctype takes the name of the root element.
+        let cur = x.nodes[at.id].first_child
+        while cur is .Some(ch) {
+            if x.of(ch).kind is .Doctype {
+                let ids = x.of(ch).attrs.clone()
+                let tag = node_name(x, child)
+                let doctype = create_doctype(mut x, doc, tag, move ids)?
+                replace(mut x, ch, doctype)
+                break
+            }
+            cur = x.nodes[ch].next
+        }
+    }
+    Node { id: child }
+}
+
+priv fn ele_markup(mut x: Xml, at: Node, markup: str) -> Node fails { html_to_docx.Error } {
+    let (_, root) = parse_markup(mut x, markup)?
+    let last: Option<u64> = .None
+    while x.nodes[root].first_child is .Some(ch) {
+        append_child(mut x, at.id, ch)?
+        last = .Some(ch)
+    }
+    Node { id: last ?? fail xml_failed("Could not create any elements with: ${markup}. ${debug_info(x, at.id)}") }
+}
+
+pub fn Xml.ele(mut x: Xml, at: Node, name: str) -> Node fails { html_to_docx.Error } {
+    if starts_with_markup(name) { ele_markup(mut x, at, name)? } else { ele_impl(mut x, at, .None, name)? }
+}
+
+pub fn Xml.ele_ns(mut x: Xml, at: Node, ns: str, name: str) -> Node fails { html_to_docx.Error } {
+    ele_impl(mut x, at, .Some(ns.clone()), name)?
+}
+
+pub fn Xml.att(mut x: Xml, at: Node, name: str, value: html_to_docx.js.Val) -> Node fails { html_to_docx.Error } {
+    let .Some(text) = js_to_string(value) else { return at }
+    Node { id: att_apply(mut x, at.id, .None, name, text)? }
+}
+
+pub fn Xml.att_ns(mut x: Xml, at: Node, ns: str, name: str, value: html_to_docx.js.Val) -> Node fails { html_to_docx.Error } {
+    // JavaScript's argument shifting: att(ns, name, undefined) is att(name=ns, value=name).
+    if value is .Undefined { return Node { id: att_apply(mut x, at.id, .None, ns, name)? } }
+    let .Some(text) = js_to_string(value) else { return at }
+    Node { id: att_apply(mut x, at.id, .Some(ns.clone()), name, text)? }
+}
+
+pub fn Xml.txt(mut x: Xml, at: Node, value: html_to_docx.js.Val) -> Node fails { html_to_docx.Error } {
+    let data: Option<str> = if value is .Undefined { .Some("".clone()) } else { js_to_string(value) }
+    let doc = x.nodes[at.id].doc
+    let child = push_node(mut x, doc, Content { kind: .Text, data })
+    append_child(mut x, at.id, child)?
+    at
+}
+
+priv fn found(x: Xml, at: Node, node: Option<u64>, what: str) -> Node fails { html_to_docx.Error } {
+    Node { id: node ?? fail xml_failed("$what is null. ${debug_info(x, at.id)}") }
+}
+
+pub fn Xml.up(x: Xml, at: Node) -> Node fails { html_to_docx.Error } { found(x, at, x.nodes[at.id].parent, "Parent node")? }
+
+pub fn Xml.first(x: Xml, at: Node) -> Node fails { html_to_docx.Error } { found(x, at, x.nodes[at.id].first_child, "First child node")? }
+
+pub fn Xml.last(x: Xml, at: Node) -> Node fails { html_to_docx.Error } { found(x, at, x.nodes[at.id].last_child, "Last child node")? }
+
+pub fn Xml.root(x: Xml, at: Node) -> Node fails { html_to_docx.Error } {
+    found(x, at, find_document_element(x, x.docs[x.nodes[at.id].doc].document_node), "Document root element")?
+}
+
+pub fn Xml.doc(x: Xml, at: Node) -> Node fails { html_to_docx.Error } {
+    let doc = x.nodes[at.id].doc
+    if !x.docs[doc].opts.is_fragment { return Node { id: x.docs[doc].document_node } }
+    let cur: Option<u64> = .Some(at.id)
+    while cur is .Some(id) {
+        if x.of(id).kind is .Fragment { return Node { id } }
+        cur = x.nodes[id].parent
+    }
+    fail xml_failed("Node has no parent node while searching for document fragment ancestor.")
+}
+
+pub fn Xml.remove(mut x: Xml, at: Node) -> Node fails { html_to_docx.Error } {
+    let parent = x.up(at)?
+    unlink(mut x, at.id)
+    parent
+}
+
+pub fn Xml.import(mut x: Xml, at: Node, other: Node) -> Node fails { html_to_docx.Error } {
+    let doc = x.nodes[at.id].doc
+    if x.of(other.id).kind is .Fragment {
+        let cur = x.nodes[other.id].first_child
+        while cur is .Some(ch) {
+            let copy = clone_deep(mut x, ch, doc)
+            append_child(mut x, at.id, copy)?
+            cur = x.nodes[ch].next
+        }
+        return at
+    }
+    let source = if x.of(other.id).kind is .Document {
+        find_document_element(x, other.id) ?? fail xml_failed("Imported document has no document element node. ${debug_info(x, at.id)}")
+    } else { other.id }
+    let copy = clone_deep(mut x, source, doc)
+    append_child(mut x, at.id, copy)?
+    at
+}
+
+pub fn Xml.to_string(x: Xml, at: Node, pretty: bool = false) -> str fails { html_to_docx.Error } {
+    let doc = x.nodes[at.id].doc
+    let has_namespaces = x.docs[doc].has_namespaces
+    let w = Writer { out: std.text.Builder.new(), pretty, prefixes: PrefixMap { items: std.Map.new<Option<str>, Vec<str>>(), journal: [] } }
+    if has_namespaces { w.prefixes.items.insert(.Some(XML_NS.clone()), ["xml".clone()]) }
+    let stack: Vec<Open> = []
+    if x.of(at.id).kind is .Document {
+        let encoding = match x.docs[doc].opts.encoding { .Some(e) => " encoding=\"$e\"", .None => "" }
+        let standalone = match x.docs[doc].opts.standalone { .Some(s) => if s { " standalone=\"yes\"" } else { " standalone=\"no\"" }, .None => "" }
+        write_line(mut w, "<?xml version=\"1.0\"${encoding}${standalone}?>")
+    }
+    let node = at.id
+    loop {
+        match x.of(node).kind {
+            .Document | .Fragment => stack.push(Open { next: x.nodes[node].first_child }),
+            .Element => {
+                let inherited: Option<str> = if stack.len() > 0 { stack[stack.len() - 1].inherited.clone() } else { .None }
+                let opened = if has_namespaces { ser_open_ns(mut w, x, node, inherited) } else { ser_open(mut w, x, node) }
+                if opened is .Some(open) { stack.push(open) ; w.level += 1 }
+            },
+            .Text => {
+                let .Some(data) = x.of(node).data else {
+                    fail xml_failed("The object is in an invalid state. Cannot read properties of null (reading 'length')")
+                }
+                if !data.is_empty() {
+                    writer_begin_line(mut w)
+                    push_escaped(mut w.out, data, false)
+                    writer_end_line(mut w)
+                }
+            },
+            .CData => { let data = x.of(node).data ?? ""; if !data.is_empty() { write_line(mut w, "<![CDATA[${data}]]>") } },
+            .Comment => write_line(mut w, "<!--${x.of(node).data ?? ""}-->"),
+            .Pi => { let data = x.of(node).data ?? ""; write_line(mut w, "<?${x.of(node).local}${if data.is_empty() { "" } else { " " }}${data}?>") },
+            .Doctype => ser_doctype(mut w, x, node),
+        }
+        // The next node: a child of the last open one that has any left.
+        let next: Option<u64> = .None
+        while next.is_none() && stack.len() > 0 {
+            let top = stack.len() - 1
+            next = stack[top].next
+            if next is .Some(n) { stack[top].next = x.nodes[n].next; break }
+            let open = stack.pop() catch { _ => break }
+            if open.name is .Some(name) {
+                w.level -= 1
+                writer_close_tag(mut w, name)
+                if has_namespaces { pm_rollback(mut w.prefixes, open.prefixes) }
+            }
+        }
+        node = next ?? break
+    }
+    let out = w.out.finish()
+    if pretty && out.ends_with("\n") { out[0..out.len() - 1].clone() } else { out }
+}
+
+pub fn Xml.children(x: Xml, at: Node) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let cur = x.nodes[at.id].first_child
+    while cur is .Some(ch) {
+        out.push(Node { id: ch })
+        cur = x.nodes[ch].next
+    }
+    out
+}
+
+pub fn Xml.is_element(x: Xml, at: Node) -> bool { x.of(at.id).kind is .Element }
+pub fn Xml.is_text(x: Xml, at: Node) -> bool { x.of(at.id).kind is .Text }
+
+pub fn Xml.local_name(x: Xml, at: Node) -> str { if x.is_element(at) { x.of(at.id).local.clone() } else { "" } }
+
+pub fn Xml.tag_name(x: Xml, at: Node) -> str { if x.is_element(at) { node_name(x, at.id) } else { "" } }
+
+/// `decodeParsedEntities(node)` of src/utils/math.js: the parser leaves references in texts and attributes.
+pub fn Xml.decode_entities(mut x: Xml, at: Node) {
+    let stack: Vec<u64> = [at.id]
+    while !stack.is_empty() {
+        let id = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let own = own_content(mut x, id)
+        if x.contents[own].data is .Some(text) { x.contents[own].data = .Some(html_to_docx.html_entities.decode_xml(text)) }
+        for i in 0..x.contents[own].attrs.len() {
+            x.contents[own].attrs[i].value = html_to_docx.html_entities.decode_xml(x.contents[own].attrs[i].value)
+        }
+        for child in x.children(Node { id }) { stack.push(child.id) }
+    }
+}

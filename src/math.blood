@@ -1,0 +1,328 @@
+/// A port of src/utils/math.js.
+namespace html_to_docx.math
+
+priv const MATHML_NAMESPACE: str = "http://www.w3.org/1998/Math/MathML"
+
+// ---------------------------------------------------------------- MathML serialization
+
+/// `HTML_ONLY_ATTRIBUTE_REGEX.test(key)`; no attribute has a line break in its name.
+priv fn is_html_only_attribute(key: str) -> bool {
+    let lower = std.text.ascii_lower_str(key)
+    lower is "class" | "id" | "style" || lower.starts_with("data-") || lower.starts_with("aria-")
+}
+
+/// `text.replaceAll(/\s+/g, ' ')`
+pub fn collapse_space(text: str) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let after_space = false
+    for c in text.chars() {
+        let is_space = html_to_docx.js.is_space(c)
+        if !is_space { out.push_char(c) } else if !after_space { out.push_str(" ") }
+        after_space = is_space
+    }
+    out.finish()
+}
+
+/// `serializeMathText(vText, parentTagName)`
+priv fn serialize_math_text(h: html_to_docx.js.Heap, v_text: html_to_docx.js.Val, parent_tag: str) -> str {
+    let collapsed = collapse_space(h.text(h.get(v_text, "text")))
+    html_to_docx.svg.escape_text(if parent_tag is "mtext" | "ms" { collapsed } else { html_to_docx.js.trim(collapsed) })
+}
+
+/// `hasMathConverter(math)`
+pub fn has_math_converter(h: html_to_docx.js.Heap, math: html_to_docx.js.Val) -> bool {
+    h.get(math, "converter") is .Function
+}
+
+/// `isEquation(vNode, docxDocumentInstance)`
+pub fn is_equation(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> bool {
+    if !html_to_docx.vdom.is_vnode(h, v_node) { return false }
+    if h.get(v_node, "tagName") != html_to_docx.js.str_val("math") { return false }
+    has_math_converter(h, h.get(docx_document_instance, "math"))
+}
+
+/// `serializeVNodeToMathML(vNode, isRoot = true)`
+pub fn serialize_vnode_to_mathml(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, is_root: html_to_docx.js.Val) -> str {
+    if !html_to_docx.vdom.is_vnode(h, v_node) { return "" }
+    let tag_value = h.get(v_node, "tagName")
+    if !tag_value.truthy() { return "" }
+    let tag_name = h.text(tag_value)
+    let root = if is_root is .Undefined { true } else { is_root.truthy() }
+    let properties = h.get(v_node, "properties")
+    let attributes = h.spread(h.get(properties, "attributes"))
+    for name in ["width", "height", "dir"] {
+        let value = h.get(properties, name)
+        let skip = match value {
+            .Undefined | .Null => true,
+            .Str { value } => value.is_empty(),
+            _ => false,
+        }
+        if !skip { h.set(attributes, name, value) }
+    }
+    if root && tag_name == "math" {
+        h.set(attributes, "xmlns", .Str(MATHML_NAMESPACE.clone()))
+    }
+    let attribute_string = ""
+    for key in h.keys(attributes) {
+        if is_html_only_attribute(key) { continue }
+        let value = h.get(attributes, key)
+        match value {
+            .Undefined | .Null => continue,
+            .Bool { value: b } => if !b { continue },
+            _ => {}
+        }
+        let decoded = html_to_docx.html_entities.decode(h.text(value))
+        attribute_string.push(" ${key}=\"${html_to_docx.svg.escape_attribute(h, .Str(decoded))}\"")
+    }
+    let content = ""
+    for child in h.items(h.get(v_node, "children")) {
+        if html_to_docx.vdom.is_vtext(h, child) {
+            content.push(serialize_math_text(h, child, tag_name))
+        } else {
+            content.push(serialize_vnode_to_mathml(mut h, child, .Bool { value: false }))
+        }
+    }
+    if !content.is_empty() {
+        "<${tag_name}${attribute_string}>${content}</${tag_name}>"
+    } else {
+        "<${tag_name}${attribute_string}/>"
+    }
+}
+
+/// `getMathTextContent(vNode)`
+pub fn get_math_text_content(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> str {
+    let pieces: Vec<str> = []
+    collect_math_text(h, v_node, mut pieces)
+    std.text.join(pieces, "")
+}
+
+priv fn collect_math_text(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, mut pieces: Vec<str>) {
+    if html_to_docx.vdom.is_vtext(h, v_node) {
+        pieces.push(h.text(h.get(v_node, "text")))
+        return
+    }
+    if !html_to_docx.vdom.is_vnode(h, v_node) { return }
+    let children = h.get(v_node, "children")
+    if !children.truthy() { return }
+    if h.get(v_node, "tagName") is .Str(tag) {
+        if tag == "annotation" || tag == "annotation-xml" { return }
+    }
+    for child in h.items(children) { collect_math_text(h, child, mut pieces) }
+}
+
+/// `isDisplayMath(vNode)`
+pub fn is_display_math(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> bool {
+    let attributes = h.get(h.get(v_node, "properties"), "attributes")
+    let display = h.get(attributes, "display")
+    let shown = if display.truthy() { h.text(display) } else { "" }
+    shown.lower() == "block"
+}
+
+// ---------------------------------------------------------------- OMML helpers
+
+/// `escapeOmmlText(omml)`
+pub fn escape_omml_text(omml: str) -> str {
+    let out = std.text.Builder.with_capacity(omml.len())
+    let at: u64 = 0
+    while at < omml.len() {
+        let found = omml.find_from("<m:t", at) catch { _ => break }
+        // `<m:t(\s[^<>]*)?>`
+        let open_end = found + 4
+        if open_end < omml.len() && html_to_docx.js.is_space(std.text.decode_char(omml, open_end).c) {
+            while open_end < omml.len() && omml.byte(open_end) != 60 && omml.byte(open_end) != 62 { open_end += 1 }
+        }
+        if open_end >= omml.len() { break }
+        if omml.byte(open_end) != 62 {
+            out.push_str(omml[at..found + 4])
+            at = found + 4
+            continue
+        }
+        let close = omml.find_from("</m:t>", open_end + 1) catch { _ => break }
+        let content = html_to_docx.html_entities.decode_xml(omml[open_end + 1..close])
+        if html_to_docx.js.skip_space(content, 0) == content.len() {
+            let blank = ""
+            for _ in content.chars() { blank.push("\u{a0}") }
+            content = blank
+        }
+        out.push_str(omml[at..open_end + 1])
+        out.push_str(html_to_docx.svg.escape_text(content))
+        out.push_str("</m:t>")
+        at = close + 6
+    }
+    out.push_str(omml[at..omml.len()])
+    out.finish()
+}
+
+// ---------------------------------------------------------------- OMML fragment
+
+/// `/^<m:name[\s>/]/.test(s)`
+priv fn starts_root_tag(s: str, name: str) -> bool {
+    let end = name.len() + 3
+    s.len() > end && s.starts_with("<m:$name")
+        && (s.byte(end) is 47 | 62 || html_to_docx.js.is_space(std.text.decode_char(s, end).c))
+}
+
+/// `s.replace(/^\s*<\?xml[^>]*\?>/, '')`
+priv fn strip_xml_declaration(s: str) -> str {
+    let at = html_to_docx.js.skip_space(s, 0)
+    if !s[at..s.len()].starts_with("<?xml") { return s.clone() }
+    let end = s.find_from(">", at + 5) catch { _ => return s.clone() }
+    if s.byte(end - 1) != 63 { return s.clone() }
+    s[end + 1..s.len()].clone()
+}
+
+/// Whether the text has `name` after white space.
+priv fn has_declaration(root: str, name: str) -> bool {
+    let from: u64 = 0
+    while true {
+        let found = root.find_from(name, from) catch { _ => return false }
+        if found > 0 && html_to_docx.js.is_space(std.text.decode_char(root, root.floor_char_boundary(found - 1)).c) { return true }
+        from = found + name.len()
+    }
+    false
+}
+
+/// `ensureNamespaces(omml)`, where `omml` starts with `<m:` and letters.
+priv fn ensure_namespaces(omml: str) -> str {
+    let root_tag = omml[0..omml.find(">") catch { _ => omml.floor_char_boundary(omml.len() - 1) }].clone()
+    let declarations = ""
+    if !has_declaration(root_tag, "xmlns:m=") { declarations.push(" xmlns:m=\"${html_to_docx.namespaces.M}\"") }
+    if !has_declaration(root_tag, "xmlns:w=") { declarations.push(" xmlns:w=\"${html_to_docx.namespaces.W}\"") }
+    let end: u64 = 3
+    while end < omml.len() && std.text.is_ascii_alpha(omml.byte(end)) { end += 1 }
+    "${omml[0..end]}${declarations}${omml[end..omml.len()]}"
+}
+
+/// `/<m:oMath[\s>](?:(?!<\/m:oMath>)[\s\S])*?<m:oMath[\s>]/`
+priv fn has_nested_equation(s: str) -> bool {
+    let open = false
+    let at: u64 = 0
+    while true {
+        at = s.find_from("m:oMath", at) catch { _ => return false }
+        let end = at + 7
+        if end >= s.len() { return false }
+        let before = if at > 0 { s.byte(at - 1) } else { 0 }
+        if before == 47 && s.byte(end) == 62 && at > 1 && s.byte(at - 2) == 60 {
+            open = false
+        } else if before == 60 && (s.byte(end) == 62 || html_to_docx.js.is_space(std.text.decode_char(s, end).c)) {
+            if open { return true }
+            open = true
+        }
+        at = end
+    }
+    false
+}
+
+/// What an equation may hold of Word's own markup: the look of a run.
+priv fn is_run_property(name: str) -> bool {
+    name is "rStyle" | "rFonts" | "b" | "bCs" | "i" | "iCs" | "caps" | "smallCaps" | "strike" | "color" | "spacing"
+        | "w" | "kern" | "position" | "sz" | "szCs" | "highlight" | "u" | "shd" | "vertAlign" | "lang" | "noProof"
+}
+
+/// An element of an equation, or the fragment around it, which has no name.
+priv struct Holder { space: str, local: str }
+
+/// `canHold({ node, child })`
+priv fn can_hold(node: Holder, child: Holder) -> bool {
+    let is_word = child.space == html_to_docx.namespaces.W
+    if node.space == html_to_docx.namespaces.W { return node.local == "rPr" && is_word && is_run_property(child.local) }
+    if is_word { return child.local == "rPr" }
+    // An equation is the root, or the child of a root that is a paragraph of them.
+    let is_inside = !node.local.is_empty()
+    if child.local == "oMathPara" && is_inside { return false }
+    if child.local == "oMath" && is_inside && node.local != "oMathPara" { return false }
+    child.space == html_to_docx.namespaces.M
+}
+
+/// `nodeName` of what is no element.
+priv fn node_name(d: html_to_docx.docx_document.Docx, node: html_to_docx.xml.Node) -> str {
+    let text = d.xml.to_string(node) catch { _ => "" }
+    if text.starts_with("<!--") { return "#comment" }
+    let from: u64 = if text.starts_with("<?") { 2 } else if text.starts_with("<!DOCTYPE ") { 10 } else { return "#cdata-section" }
+    let end = from
+    while end < text.len() && !(text.byte(end) is 32 | 62 | 63) { end += 1 }
+    text[from..end].clone()
+}
+
+/// `assertOnlyMath(node)`: fails when an equation holds anything but math and run properties.
+priv fn assert_only_math(mut d: html_to_docx.docx_document.Docx, root: html_to_docx.xml.Node) fails { html_to_docx.Error } {
+    let stack: Vec<(html_to_docx.xml.Node, Holder)> = [(root, Holder { space: "", local: "" })]
+    while !stack.is_empty() {
+        let (child, parent) = stack.pop() catch { _ => break }
+        let holder = parent.clone()
+        if child.id != root.id {
+            if d.xml.is_text(child) { continue }
+            if !d.xml.is_element(child) { fail .Failed { message: "An equation cannot hold ${node_name(d, child)}" } }
+            let name = d.xml.tag_name(child)
+            let colon = name.find(":") catch { _ => 0 }
+            let space = html_to_docx.xml.lookup_namespace_uri(d.xml, child.id, if colon > 0 { .Some(name[0..colon].clone()) } else { .None })
+            holder = Holder { space: space ?? "", local: d.xml.local_name(child) }
+            if !can_hold(parent, holder) { fail .Failed { message: "An equation cannot hold $name" } }
+        }
+        let children = d.xml.children(child)
+        for i in 0..children.len() { stack.push((children[children.len() - 1 - i], holder.clone())) }
+    }
+}
+
+/// `buildOmmlFragment(omml, display)`
+pub fn build_omml_fragment(mut d: html_to_docx.docx_document.Docx, omml: str, display: bool) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let normalized = html_to_docx.js.trim(strip_xml_declaration(omml))
+    if !starts_root_tag(normalized, "oMath") && !starts_root_tag(normalized, "oMathPara") {
+        fail .Failed { message: "Converter output must start with <m:oMath> or <m:oMathPara>" }
+    }
+    normalized = escape_omml_text(normalized)
+    if has_nested_equation(normalized) {
+        fail .Failed { message: "Word does not allow an equation inside another" }
+    }
+    if display && !starts_root_tag(normalized, "oMathPara") {
+        // The namespaces move to the new root.
+        let end = normalized.find(">") catch { _ => 0 }
+        if end > 0 { normalized = "<m:oMath>${normalized[end + 1..normalized.len()]}" }
+        normalized = "<m:oMathPara>$normalized</m:oMathPara>"
+    }
+    let parsed = d.xml.fragment([], "", ensure_namespaces(normalized))?
+    if d.xml.children(parsed).len() != 1 {
+        fail .Failed { message: "Converter output must be a single element" }
+    }
+    assert_only_math(mut d, parsed)?
+    d.xml.decode_entities(parsed)
+    parsed
+}
+
+/// `buildFallbackRun(text, runPropertiesFragment)`
+priv fn build_fallback_run(mut d: html_to_docx.docx_document.Docx, text: str, run_properties: Option<html_to_docx.xml.Node>) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let run = d.w_ele(f, "r")?
+    match run_properties {
+        .Some(rp) => { d.import(run, rp)? },
+        .None => {},
+    }
+    let t = d.w_ele(run, "t")?
+    let _ = d.xml.att_ns(t, "@xml", "space", .Str("preserve".clone()))?
+    let _ = d.xml.txt(t, .Str(text.clone()))?
+    f
+}
+
+/// `buildMath(vNode, docxDocumentInstance, runPropertiesFragment)`
+pub fn build_math(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, run_properties: Option<html_to_docx.xml.Node>) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let display = is_display_math(d.heap, v_node)
+    let text = html_to_docx.js.trim(collapse_space(get_math_text_content(d.heap, v_node)))
+    let outcome: Result<html_to_docx.xml.Node, str> = try {
+        let mathml = serialize_vnode_to_mathml(mut d.heap, v_node, .Undefined)
+        d.equations += 1
+        let raw = html_to_docx.Host.math(mathml, display)?
+        let value = html_to_docx.js.from_json(mut d.heap, raw)
+        let omml = d.heap.text(value)
+        .Ok(build_omml_fragment(mut d, omml, display)?)
+    } catch {
+        html_to_docx.Error.Failed { message } => .Err(message.clone()),
+        html_to_docx.Error.NotImplemented => .Err("NotImplemented".clone()),
+    }
+    match outcome {
+        .Ok(node) => node,
+        .Err(message) => {
+            d.log("warn", "[html-to-docx] MathML conversion failed, using plain text: $message")
+            build_fallback_run(mut d, text, run_properties)?
+        },
+    }
+}

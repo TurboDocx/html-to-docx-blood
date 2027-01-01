@@ -1,5 +1,5 @@
 /// Ported from reference/tests/page-sections.test.js.
-namespace html_to_docx.page_sections
+namespace html_to_docx.suites.page_sections
 
 priv const SUITE: str = "page-sections"
 

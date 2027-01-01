@@ -1,5 +1,5 @@
 /// Ported from reference/tests/vdom-node.test.js.
-namespace html_to_docx.vdom_node
+namespace html_to_docx.suites.vdom_node
 
 priv const SUITE: str = "vdom-node"
 

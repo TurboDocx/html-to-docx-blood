@@ -1,5 +1,5 @@
 /// Ported from reference/tests/inline-svg-element.test.js.
-namespace html_to_docx.inline_svg_element
+namespace html_to_docx.suites.inline_svg_element
 
 priv const SUITE: str = "inline-svg-element"
 priv const NATIVE: str = r#"{"imageProcessing":{"svgHandling":"native"}}"#

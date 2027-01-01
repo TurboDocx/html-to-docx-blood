@@ -1,5 +1,5 @@
 /// Ported from reference/tests/alignment.test.js.
-namespace html_to_docx.alignment
+namespace html_to_docx.suites.alignment
 
 priv const SUITE: str = "alignment"
 

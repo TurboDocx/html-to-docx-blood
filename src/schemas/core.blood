@@ -1,0 +1,54 @@
+/// A port of src/schemas/core.js.
+namespace html_to_docx.schemas
+
+/// What `docProps/core.xml` says. A value that is `undefined` gets its default.
+pub struct Core {
+    pub title: html_to_docx.js.Val, pub subject: html_to_docx.js.Val, pub creator: html_to_docx.js.Val, pub keywords: html_to_docx.js.Val,
+    pub description: html_to_docx.js.Val, pub last_modified_by: html_to_docx.js.Val, pub revision: html_to_docx.js.Val,
+    pub created_at: html_to_docx.js.Val, pub modified_at: html_to_docx.js.Val
+}
+
+/// The properties are written as text nodes, so that the writer escapes them once. `now` is for a date that is none.
+pub fn generate_core_xml(mut x: html_to_docx.xml.Xml, h: html_to_docx.js.Heap, core: Core, now: str) -> str fails { html_to_docx.Error } {
+    let application = html_to_docx.constants.APPLICATION_NAME
+    let start = x.create()?
+    let root = x.ele_ns(start, html_to_docx.namespaces.CORE_PROPERTIES, "cp:coreProperties")?
+    let xmlns = "http://www.w3.org/2000/xmlns/"
+    let _ = x.att_ns(root, xmlns, "xmlns:dc", html_to_docx.js.str_val(html_to_docx.namespaces.DC))?
+    let _ = x.att_ns(root, xmlns, "xmlns:dcterms", html_to_docx.js.str_val(html_to_docx.namespaces.DCTERMS))?
+    let _ = x.att_ns(root, xmlns, "xmlns:dcmitype", html_to_docx.js.str_val(html_to_docx.namespaces.DCMITYPE))?
+    let _ = x.att_ns(root, xmlns, "xmlns:xsi", html_to_docx.js.str_val(html_to_docx.namespaces.XSI))?
+    property(mut x, root, html_to_docx.namespaces.DC, "dc:title", or_default(h, core.title, ""))?
+    property(mut x, root, html_to_docx.namespaces.DC, "dc:subject", or_default(h, core.subject, ""))?
+    property(mut x, root, html_to_docx.namespaces.DC, "dc:creator", or_default(h, core.creator, application))?
+    if core.keywords is .Undefined { property(mut x, root, html_to_docx.namespaces.CORE_PROPERTIES, "cp:keywords", application)? }
+    if core.keywords is .List(_) {
+        // `join` leaves out what is null or undefined.
+        let words = [if word.nullish() { "" } else { h.text(word) } for word in h.items(core.keywords)]
+        property(mut x, root, html_to_docx.namespaces.CORE_PROPERTIES, "cp:keywords", std.text.join(words, ", "))?
+    }
+    property(mut x, root, html_to_docx.namespaces.DC, "dc:description", or_default(h, core.description, ""))?
+    property(mut x, root, html_to_docx.namespaces.CORE_PROPERTIES, "cp:lastModifiedBy", or_default(h, core.last_modified_by, application))?
+    property(mut x, root, html_to_docx.namespaces.CORE_PROPERTIES, "cp:revision", or_default(h, core.revision, "1"))?
+    date(mut x, root, "dcterms:created", core.created_at, now)?
+    date(mut x, root, "dcterms:modified", core.modified_at, now)?
+    let doc = x.doc(root)?
+    html_to_docx.xml_escape.remove_not_allowed_in_xml(x.to_string(doc, true)?)
+}
+
+priv fn or_default(h: html_to_docx.js.Heap, v: html_to_docx.js.Val, standard: str) -> str {
+    if v is .Undefined { standard.clone() } else { h.text(v) }
+}
+
+priv fn property(mut x: html_to_docx.xml.Xml, root: html_to_docx.xml.Node, ns: str, name: str, text: str) fails { html_to_docx.Error } {
+    let at = x.ele_ns(root, ns, name)?
+    let _ = x.txt(at, html_to_docx.js.str_val(text))?
+}
+
+priv fn date(mut x: html_to_docx.xml.Xml, root: html_to_docx.xml.Node, name: str, value: html_to_docx.js.Val, now: str) fails { html_to_docx.Error } {
+    let text = match value { .Date(iso) => iso.clone(), _ => now.clone() }
+    if text == "invalid" { fail .Failed { message: "Invalid time value" } }
+    let at = x.ele_ns(root, html_to_docx.namespaces.DCTERMS, name)?
+    let _ = x.att_ns(at, html_to_docx.namespaces.XSI, "xsi:type", html_to_docx.js.str_val("dcterms:W3CDTF"))?
+    let _ = x.txt(at, html_to_docx.js.str_val(text))?
+}

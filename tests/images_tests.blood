@@ -1,5 +1,5 @@
 // Ported from reference/tests/images.test.js.
-namespace html_to_docx.images
+namespace html_to_docx.suites.images
 
 priv const SUITE: str = "images"
 priv const BL: str = r#"{"browserLayout": true}"#

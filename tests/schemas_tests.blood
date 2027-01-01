@@ -1,0 +1,77 @@
+/// Checks the schema templates against the text v1.25.0 gives.
+namespace html_to_docx.schemas_checks
+
+/// The text JS generated for a template, stored under tests/schemas.
+priv fn expected(name: str) -> str needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    std.sys.Fs.read_text("tests/schemas/$name") catch { _ => fail html_to_docx.support.Problem { message: "no schema $name" } }
+}
+
+test "content-types" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.content_types_xml() == expected("content-types.xml")?
+    }
+}
+
+test "document-rels" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.document_rels_xml() == expected("document-rels.xml")?
+    }
+}
+
+test "document-template" {
+    provide { std.sys.Host } {
+        let h = html_to_docx.js.Heap.new()
+        let margins = html_to_docx.js.from_json(mut h, html_to_docx.support.json(r#"{"top":1440,"right":1800,"bottom":1440,"left":1800,"header":720,"footer":720,"gutter":0}"#)?)
+        let got = html_to_docx.schemas.generate_document_template(mut h, .Num(12240.0), .Num(15840.0), .Str("portrait"), margins)
+        assert got == expected("document-template.xml")?
+
+        let h2 = html_to_docx.js.Heap.new()
+        let weird = html_to_docx.js.from_json(mut h2, html_to_docx.support.json(r#"{"top":"1&2","right":"<r>","bottom":"\"b\"","left":"l'","header":"&&","footer":">>","gutter":"\"\""}"#)?)
+        let escaped = html_to_docx.schemas.generate_document_template(mut h2, .Str("A&B\"<x>"), .Str("9'9"), .Str("land<>scape"), weird)
+        assert escaped == expected("document-template-escaped.xml")?
+    }
+}
+
+test "font-table" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.font_table_xml() == expected("font-table.xml")?
+    }
+}
+
+test "generic-rels" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.generic_rels_xml() == expected("generic-rels.xml")?
+    }
+}
+
+test "numbering" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.generate_numbering_xml_template() == expected("numbering.xml")?
+    }
+}
+
+test "rels" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.rels_xml() == expected("rels.xml")?
+    }
+}
+
+test "section-template" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.generate_section_template("header") == expected("section-header.xml")?
+        assert html_to_docx.schemas.generate_section_template("footer") == expected("section-footer.xml")?
+        assert html_to_docx.schemas.generate_section_template("A&B") == expected("section-other.xml")?
+    }
+}
+
+test "settings" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.settings_xml() == expected("settings.xml")?
+    }
+}
+
+test "web-settings" {
+    provide { std.sys.Host } {
+        assert html_to_docx.schemas.web_settings_xml() == expected("web-settings.xml")?
+    }
+}

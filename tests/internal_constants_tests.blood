@@ -1,0 +1,46 @@
+/// The recorded values of src/constants.js. See internal_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_constants(name: str) -> Called fails { html_to_docx.Error } {
+    let h = html_to_docx.js.Heap.new()
+    let v: html_to_docx.js.Val = match name {
+        "constants.defaultDocumentOptions" => html_to_docx.constants.default_document_options(mut h, "2027-01-01T00:00:00.000Z"),
+        "constants.defaultHeadingOptions" => html_to_docx.constants.default_heading_options(mut h),
+        "constants.defaultTableBorderOptions" => html_to_docx.constants.default_table_border_options(mut h),
+        "constants.defaultHTMLString" => html_to_docx.js.str_val(html_to_docx.constants.DEFAULT_HTMLSTRING),
+        "constants.relsFolderName" => html_to_docx.js.str_val(html_to_docx.constants.RELS_FOLDER_NAME),
+        "constants.headerFileName" => html_to_docx.js.str_val(html_to_docx.constants.HEADER_FILE_NAME),
+        "constants.footerFileName" => html_to_docx.js.str_val(html_to_docx.constants.FOOTER_FILE_NAME),
+        "constants.themeFileName" => html_to_docx.js.str_val(html_to_docx.constants.THEME_FILE_NAME),
+        "constants.documentFileName" => html_to_docx.js.str_val(html_to_docx.constants.DOCUMENT_FILE_NAME),
+        "constants.headerType" => html_to_docx.js.str_val(html_to_docx.constants.HEADER_TYPE),
+        "constants.footerType" => html_to_docx.js.str_val(html_to_docx.constants.FOOTER_TYPE),
+        "constants.themeType" => html_to_docx.js.str_val(html_to_docx.constants.THEME_TYPE),
+        "constants.internalRelationship" => html_to_docx.js.str_val(html_to_docx.constants.INTERNAL_RELATIONSHIP),
+        "constants.wordFolder" => html_to_docx.js.str_val(html_to_docx.constants.WORD_FOLDER),
+        "constants.themeFolder" => html_to_docx.js.str_val(html_to_docx.constants.THEME_FOLDER),
+        "constants.landscapeMargins" => html_to_docx.constants.landscape_margins(mut h),
+        "constants.portraitMargins" => html_to_docx.constants.portrait_margins(mut h),
+        "constants.defaultOrientation" => html_to_docx.js.str_val(html_to_docx.constants.DEFAULT_ORIENTATION),
+        "constants.landscapeWidth" => .Num(html_to_docx.constants.LANDSCAPE_WIDTH),
+        "constants.landscapeHeight" => .Num(html_to_docx.constants.LANDSCAPE_HEIGHT),
+        "constants.applicationName" => html_to_docx.js.str_val(html_to_docx.constants.APPLICATION_NAME),
+        "constants.defaultFont" => html_to_docx.js.str_val(html_to_docx.constants.DEFAULT_FONT),
+        "constants.defaultFontSize" => .Num(html_to_docx.constants.DEFAULT_FONT_SIZE),
+        "constants.hyperlinkType" => html_to_docx.js.str_val(html_to_docx.constants.HYPERLINK_TYPE),
+        "constants.imageType" => html_to_docx.js.str_val(html_to_docx.constants.IMAGE_TYPE),
+        "constants.paragraphBordersObject" => html_to_docx.constants.paragraph_borders_object(mut h),
+        "constants.checklistSymbols" => html_to_docx.constants.checklist_symbols(mut h),
+        "constants.defaultSymbolFont" => html_to_docx.constants.default_symbol_font(mut h),
+        "constants.symbolFontAlternative" => html_to_docx.constants.symbol_font_alternative(mut h),
+        "constants.colorlessColors" => html_to_docx.constants.colorless_colors(mut h),
+        "constants.verticalAlignValues" => html_to_docx.constants.vertical_align_values(mut h),
+        "constants.defaultLang" => html_to_docx.js.str_val(html_to_docx.constants.DEFAULT_LANG),
+        "constants.defaultDirection" => html_to_docx.js.str_val(html_to_docx.constants.DEFAULT_DIRECTION),
+        "constants.defaultPercentageMarginValue" => .Num(html_to_docx.constants.DEFAULT_PERCENTAGE_MARGIN_VALUE),
+        "constants.defaultTableBorderAttributeOptions" => html_to_docx.constants.default_table_border_attribute_options(mut h),
+        "constants.SVG_UNIT_TO_PIXEL_CONVERSIONS" => html_to_docx.constants.svg_unit_to_pixel_conversions(mut h),
+        _ => fail .NotImplemented,
+    }
+    Called { out: val_out(h, v) }
+}

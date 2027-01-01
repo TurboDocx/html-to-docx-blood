@@ -1,5 +1,5 @@
 /// Ported from reference/tests/paragraph-borders.test.js.
-namespace html_to_docx.paragraph_borders
+namespace html_to_docx.suites.paragraph_borders
 
 priv const SUITE: str = "paragraph-borders"
 

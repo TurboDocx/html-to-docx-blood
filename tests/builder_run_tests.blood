@@ -1,0 +1,96 @@
+/// Direct checks of src/xml_builder/run.blood: branches and helpers no recording calls.
+namespace html_to_docx.builder_run_checks
+
+priv fn new_doc() -> html_to_docx.docx_document.Docx {
+    html_to_docx.docx_document.Docx {
+        heap: html_to_docx.js.Heap.new(),
+        xml: html_to_docx.xml.Xml.new(),
+        this: html_to_docx.js.Val.Undefined,
+    }
+}
+
+priv fn vnode(mut h: html_to_docx.js.Heap, tag: str, attributes: html_to_docx.js.Val, children: Vec<html_to_docx.js.Val>) -> html_to_docx.js.Val {
+    let properties = h.object()
+    h.set(properties, "attributes", attributes.clone())
+    let kids = h.list(children.clone())
+    html_to_docx.vdom.vnode(mut h, .Str { value: tag.clone() }, properties, kids)
+}
+
+priv fn with_attribute(mut h: html_to_docx.js.Heap, key: str, value: str) -> html_to_docx.js.Val {
+    let attributes = h.object()
+    h.set(attributes, key, .Str { value: value.clone() })
+    attributes
+}
+
+test "builder run: shape colours and numbers follow JavaScript parsing" {
+    let h = html_to_docx.js.Heap.new()
+    match html_to_docx.xml_builder.parse_shape_color(.Str { value: "  #AbC ".clone() }) {
+        .Some(value) => assert value == "AABBCC",
+        .None => assert false,
+    }
+    assert html_to_docx.xml_builder.parse_shape_color(.Num { value: 1.0 }) is .None
+    assert html_to_docx.xml_builder.parse_shape_color(.Str { value: "#abcd".clone() }) is .None
+    assert html_to_docx.xml_builder.parse_shape_color(.Str { value: "rebeccapurple".clone() }) is .None
+    assert html_to_docx.xml_builder.parse_shape_number(h, .Null) is .None
+    assert html_to_docx.xml_builder.parse_shape_number(h, .Str { value: " ".clone() }) is .None
+    assert html_to_docx.xml_builder.parse_shape_number(h, .Str { value: "Infinity".clone() }) is .None
+    match html_to_docx.xml_builder.parse_shape_number(h, .Str { value: " -2.5 ".clone() }) {
+        .Some(value) => assert value == -2.5,
+        .None => assert false,
+    }
+}
+
+test "builder run: marker runs need a browser layout and swallow an unreadable shape" {
+    let h = html_to_docx.js.Heap.new()
+    let this = h.object()
+    h.set(this, "browserLayout", .Bool { value: false })
+    let d = html_to_docx.docx_document.Docx { heap: move h, xml: html_to_docx.xml.Xml.new(), this: this.clone() }
+    let attributes = d.heap.object()
+    let marker = vnode(mut d.heap, "span", with_attribute(mut d.heap, "data-shape", "circle"), [])
+    let doc = d.this.clone()
+    assert html_to_docx.xml_builder.build_marker_runs(mut d, marker.clone(), attributes.clone(), doc.clone())? is .None
+
+    d.heap.set(d.this.clone(), "browserLayout", .Bool { value: true })
+    match html_to_docx.xml_builder.build_marker_runs(mut d, marker, attributes.clone(), doc.clone())? {
+        .Some(nodes) => assert nodes.len() == 0,
+        .None => assert false,
+    }
+
+    let unknown_field = vnode(mut d.heap, "span", with_attribute(mut d.heap, "data-field", "author"), [])
+    assert html_to_docx.xml_builder.build_marker_runs(mut d, unknown_field, attributes.clone(), doc.clone())? is .None
+
+    let named_field = vnode(mut d.heap, "span", with_attribute(mut d.heap, "data-field", " NuMpAgEs "), [])
+    match html_to_docx.xml_builder.build_marker_runs(mut d, named_field, attributes, doc)? {
+        .Some(nodes) => assert nodes.len() == 5,
+        .None => assert false,
+    }
+}
+
+test "builder run: a shape run without a document is dropped without taking a drawing id" {
+    let d = new_doc()
+    let this = d.heap.object()
+    d.heap.set(this, "lastMediaId", .Num { value: 0.0 })
+    d.this = this
+    let attributes = with_attribute(mut d.heap, "data-shape", "rect")
+    let marker = vnode(mut d.heap, "span", attributes, [])
+    let out = html_to_docx.xml_builder.build_shape_marker_run(mut d, marker, .Undefined)?
+    assert out is .None
+    assert d.num("lastMediaId") == 0.0
+}
+
+test "builder run: link colours reject malformed values and a non-browser layout keeps attributes" {
+    assert html_to_docx.xml_builder.is_link_color("#fff".clone())
+    assert html_to_docx.xml_builder.is_link_color("rgb(0, 128, 0)".clone())
+    assert !html_to_docx.xml_builder.is_link_color("rgb(1,2,3) x".clone())
+    assert !html_to_docx.xml_builder.is_link_color("rgba(1,2,3,1)".clone())
+    assert !html_to_docx.xml_builder.is_link_color("#ffff !important".clone())
+
+    let h = html_to_docx.js.Heap.new()
+    let this = h.object()
+    h.set(this, "browserLayout", .Bool { value: false })
+    let link = vnode(mut h, "a", h.object(), [])
+    let attributes = h.object()
+    h.set(attributes, "maximumWidth", .Num { value: 4000.0 })
+    let out = html_to_docx.xml_builder.link_attributes(mut h, this, link, attributes.clone())
+    assert h.get(out, "maximumWidth") == h.get(attributes, "maximumWidth")
+}

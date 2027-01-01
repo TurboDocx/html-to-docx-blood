@@ -1,0 +1,82 @@
+/// A port of reference/src/schemas/document.template.js.
+namespace html_to_docx.schemas
+
+pub fn generate_document_template(mut heap: html_to_docx.js.Heap, width: html_to_docx.js.Val, height: html_to_docx.js.Val, orientation: html_to_docx.js.Val, margins: html_to_docx.js.Val) -> str {
+    let out = ""
+    out.push(r#"
+  <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+    <w:document
+        xmlns:a=""#)
+    out.push(html_to_docx.namespaces.A)
+    out.push(r#""
+        xmlns:cdr=""#)
+    out.push(html_to_docx.namespaces.CDR)
+    out.push(r#""
+        xmlns:o=""#)
+    out.push(html_to_docx.namespaces.O)
+    out.push(r#""
+        xmlns:pic=""#)
+    out.push(html_to_docx.namespaces.PIC)
+    out.push(r#""
+        xmlns:r=""#)
+    out.push(html_to_docx.namespaces.R)
+    out.push(r#""
+        xmlns:v=""#)
+    out.push(html_to_docx.namespaces.V)
+    out.push(r#""
+        xmlns:ve=""#)
+    out.push(html_to_docx.namespaces.VE)
+    out.push(r#""
+        xmlns:vt=""#)
+    out.push(html_to_docx.namespaces.VT)
+    out.push(r#""
+        xmlns:w=""#)
+    out.push(html_to_docx.namespaces.W)
+    out.push(r#""
+        xmlns:w10=""#)
+    out.push(html_to_docx.namespaces.W10)
+    out.push(r#""
+        xmlns:wp=""#)
+    out.push(html_to_docx.namespaces.WP)
+    out.push(r#""
+        xmlns:wne=""#)
+    out.push(html_to_docx.namespaces.WNE)
+    out.push(r#""
+        >
+        <w:body>
+            <w:sectPr>
+                <w:pgSz w:w=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(width)))
+    out.push(r#"" w:h=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(height)))
+    out.push(r#"" w:orient=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(orientation)))
+    out.push(r#"" />
+                <w:pgMar w:top=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(heap.get(margins, "top"))))
+    out.push(r#""
+                        w:right=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(heap.get(margins, "right"))))
+    out.push(r#""
+                        w:bottom=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(heap.get(margins, "bottom"))))
+    out.push(r#""
+                        w:left=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(heap.get(margins, "left"))))
+    out.push(r#""
+                        w:header=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(heap.get(margins, "header"))))
+    out.push(r#""
+                        w:footer=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(heap.get(margins, "footer"))))
+    out.push(r#""
+                        w:gutter=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(heap.text(heap.get(margins, "gutter"))))
+    out.push(r#""/>
+            </w:sectPr>
+        </w:body>
+    </w:document>
+  "#)
+    out
+}

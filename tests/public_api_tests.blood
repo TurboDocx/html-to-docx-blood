@@ -1,5 +1,5 @@
 /// Ported from reference/tests/public-api.test.js.
-namespace html_to_docx.public_api
+namespace html_to_docx.suites.public_api
 
 priv const SUITE: str = "public-api"
 

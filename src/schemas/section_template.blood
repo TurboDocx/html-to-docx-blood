@@ -1,0 +1,54 @@
+/// A port of reference/src/schemas/section.template.js.
+namespace html_to_docx.schemas
+
+pub fn generate_section_template(kind: str) -> str {
+    let root = if kind == "footer" { "w:ftr" } else { "w:hdr" }
+    let out = ""
+    out.push(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <"#)
+    out.push(root)
+    out.push(r#"
+        xmlns:a=""#)
+    out.push(html_to_docx.namespaces.A)
+    out.push(r#""
+        xmlns:cdr=""#)
+    out.push(html_to_docx.namespaces.CDR)
+    out.push(r#""
+        xmlns:o=""#)
+    out.push(html_to_docx.namespaces.O)
+    out.push(r#""
+        xmlns:pic=""#)
+    out.push(html_to_docx.namespaces.PIC)
+    out.push(r#""
+        xmlns:r=""#)
+    out.push(html_to_docx.namespaces.R)
+    out.push(r#""
+        xmlns:v=""#)
+    out.push(html_to_docx.namespaces.V)
+    out.push(r#""
+        xmlns:ve=""#)
+    out.push(html_to_docx.namespaces.VE)
+    out.push(r#""
+        xmlns:vt=""#)
+    out.push(html_to_docx.namespaces.VT)
+    out.push(r#""
+        xmlns:w=""#)
+    out.push(html_to_docx.namespaces.W)
+    out.push(r#""
+        xmlns:w10=""#)
+    out.push(html_to_docx.namespaces.W10)
+    out.push(r#""
+        xmlns:wp=""#)
+    out.push(html_to_docx.namespaces.WP)
+    out.push(r#""
+        xmlns:wne=""#)
+    out.push(html_to_docx.namespaces.WNE)
+    out.push(r#""
+        xmlns:wps=""#)
+    out.push(html_to_docx.namespaces.WPS)
+    out.push(r#""
+        ></"#)
+    out.push(root)
+    out.push(r#">"#)
+    out
+}

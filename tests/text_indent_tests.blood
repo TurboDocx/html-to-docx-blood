@@ -1,5 +1,5 @@
 /// Ported from reference/tests/text-indent.test.js.
-namespace html_to_docx.text_indent
+namespace html_to_docx.suites.text_indent
 
 priv const SUITE: str = "text-indent"
 priv const BROWSER: str = r#"{"browserLayout":true}"#

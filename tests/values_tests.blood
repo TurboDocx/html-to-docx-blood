@@ -1,0 +1,238 @@
+/// Answers of the small utils that have no recorded calls. Expected values are what Node 24 gives for
+/// the JavaScript in reference/src/utils/.
+namespace html_to_docx.values_checks
+
+priv fn vnode_with(mut h: html_to_docx.js.Heap, tag: str, properties: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let node = h.instance(.VNode)
+    h.set(node, "tagName", .Str(tag.clone()))
+    h.set(node, "properties", properties.clone())
+    node
+}
+
+priv fn inherited_of(mut h: html_to_docx.js.Heap, keys: Vec<str>, value: str) -> html_to_docx.js.Val {
+    let inherited = h.object()
+    for key in keys { h.set(inherited, key, .Str(value.clone())) }
+    inherited
+}
+
+priv fn style_of(h: html_to_docx.js.Heap, node: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    h.get(h.get(node, "properties"), "style")
+}
+
+test "rgbToHex turns parsed channels into hexadecimal text" {
+    assert html_to_docx.color_conversion.rgb_to_hex(255.0, 0.0, 128.0) == "ff0080"
+    assert html_to_docx.color_conversion.rgb_to_hex(1.0, 2.0, 3.0) == "010203"
+    assert html_to_docx.color_conversion.rgb_to_hex(999.0, 999.0, 999.0) == "3e73e73e7"
+    // parseInt("99999999999999999999") is the double 1e20; its toString(16) is exact.
+    let large = html_to_docx.js.text_number("99999999999999999999")
+    assert html_to_docx.color_conversion.rgb_to_hex(large, 0.0, 0.0) == "56bc75e2d631000000000"
+    // A channel longer than 308 digits becomes Infinity.
+    let huge = "999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+    assert html_to_docx.color_conversion.fixup_color_code("rgb($huge,0,0)") == "Infinity0000"
+    // rgbToHex parses its channels with parseInt: fractions are cut, negatives keep their sign.
+    assert html_to_docx.color_conversion.rgb_to_hex(15.9, 2.5, 0.5) == "0f0200"
+    assert html_to_docx.color_conversion.rgb_to_hex(-1.0, 0.0, 0.0) == "-10000"
+}
+
+test "hslToHex converts hue, saturation and luminosity" {
+    assert html_to_docx.color_conversion.hsl_to_hex(0.0, 0.0, 50.0) == "808080"
+    assert html_to_docx.color_conversion.hsl_to_hex(300.0, 100.0, 50.0) == "ff00ff"
+    assert html_to_docx.color_conversion.hsl_to_hex(200.0, 50.0, 60.0) == "66aacc"
+    assert html_to_docx.color_conversion.hsl_to_hex(30.0, 80.0, 40.0) == "b86614"
+    assert html_to_docx.color_conversion.hsl_to_hex(0.0, 0.0, 100.0) == "ffffff"
+    assert html_to_docx.color_conversion.hsl_to_hex(-60.0, 100.0, 50.0) == "ff00ff"
+    assert html_to_docx.color_conversion.hsl_to_hex(480.0, 100.0, 50.0) == "00ff00"
+    assert html_to_docx.color_conversion.hsl_to_hex(999.0, 999.0, 999.0) == "636963696369"
+    assert html_to_docx.color_conversion.hsl_to_hex(0.0, 0.0, 0.0) == "000000"
+    assert html_to_docx.color_conversion.hsl_to_hex(360.0, 100.0, 50.0) == "ff0000"
+}
+
+test "hex3ToHex doubles each channel's text" {
+    assert html_to_docx.color_conversion.hex3_to_hex("a", "b", "c") == "aabbcc"
+    assert html_to_docx.color_conversion.hex3_to_hex("A", "0", "F") == "AA00FF"
+    assert html_to_docx.color_conversion.hex3_to_hex("1", "2", "3") == "112233"
+    assert html_to_docx.color_conversion.hex3_to_hex("ab", "c", "d") == "ababccdd"
+}
+
+test "vNodeHasChildren is true only for a truthy node with a non-empty children array" {
+    let h = html_to_docx.js.Heap.new()
+    assert !html_to_docx.vnode.vnode_has_children(h, .Undefined)
+    assert !html_to_docx.vnode.vnode_has_children(h, .Null)
+    assert !html_to_docx.vnode.vnode_has_children(h, .Num(0.0))
+    assert !html_to_docx.vnode.vnode_has_children(h, .Str(""))
+    assert !html_to_docx.vnode.vnode_has_children(h, .Bool(false))
+    let empty = h.object()
+    assert !html_to_docx.vnode.vnode_has_children(h, empty)
+    h.set(empty, "children", h.list([]))
+    assert !html_to_docx.vnode.vnode_has_children(h, empty)
+    h.set(empty, "children", .Str("ab"))
+    assert !html_to_docx.vnode.vnode_has_children(h, empty)
+    let has = h.object()
+    h.set(has, "children", h.list([.Num(1.0), .Num(2.0)]))
+    assert html_to_docx.vnode.vnode_has_children(h, has)
+}
+
+test "applyInheritedStyles adds inherited styles to a VNode and leaves other values alone" {
+    let h = html_to_docx.js.Heap.new()
+    let plain = h.object()
+    let inherited = inherited_of(mut h, ["color", "font-size"], "inherit-value")
+    html_to_docx.style.apply_inherited_styles(mut h, plain, inherited.clone())
+    assert h.get(plain, "properties") is .Undefined
+
+    let node = vnode_with(mut h, "p", .Undefined)
+    let values = h.object()
+    h.set(values, "color", .Str("red"))
+    h.set(values, "font-size", .Str("12pt"))
+    html_to_docx.style.apply_inherited_styles(mut h, node, values)
+    let style = style_of(h, node)
+    assert h.get(style, "color").as_str() == .Some("red")
+    assert h.get(style, "font-size").as_str() == .Some("12pt")
+
+    // A falsy properties value is replaced by an object before the style is set.
+    let zero = vnode_with(mut h, "p", .Num(0.0))
+    html_to_docx.style.apply_inherited_styles(mut h, zero, values.clone())
+    assert h.get(style_of(h, zero), "color").as_str() == .Some("red")
+}
+
+test "applyInheritedStyles keeps a node's own styles and makes a new style object" {
+    let h = html_to_docx.js.Heap.new()
+    let props = h.object()
+    let original = h.object()
+    h.set(original, "color", .Str("blue"))
+    h.set(original, "font-weight", .Str("bold"))
+    h.set(props, "style", original.clone())
+    h.set(props, "other", .Num(1.0))
+    let node = vnode_with(mut h, "p", props)
+    let inherited = h.object()
+    h.set(inherited, "color", .Str("red"))
+    h.set(inherited, "font-weight", .Str("normal"))
+    h.set(inherited, "font-family", .Str("Arial"))
+    html_to_docx.style.apply_inherited_styles(mut h, node, inherited)
+
+    let style = style_of(h, node)
+    assert h.get(style, "color").as_str() == .Some("blue")
+    assert h.get(style, "font-weight").as_str() == .Some("bold")
+    assert h.get(style, "font-family").as_str() == .Some("Arial")
+    match h.get(h.get(node, "properties"), "other") {
+        .Num(n) => assert n == 1.0,
+        _ => assert false,
+    }
+    // The style object that was in the properties is not edited.
+    assert h.get(original, "color").as_str() == .Some("blue")
+    assert h.get(original, "font-family") is .Undefined
+}
+
+test "applyInheritedStyles replaces styles that take their value from above" {
+    let h = html_to_docx.js.Heap.new()
+    let props = h.object()
+    let style = h.object()
+    h.set(style, "color", .Str("inherit"))
+    h.set(style, "font-size", .Str("calc(1em)"))
+    h.set(style, "font-family", .Str("Arial"))
+    h.set(style, "text-align", .Str("initial"))
+    h.set(props, "style", style)
+    let node = vnode_with(mut h, "p", props)
+    let inherited = h.object()
+    h.set(inherited, "color", .Str("red"))
+    h.set(inherited, "font-size", .Str("12pt"))
+    h.set(inherited, "font-family", .Str("Georgia"))
+    h.set(inherited, "text-align", .Str("center"))
+    html_to_docx.style.apply_inherited_styles(mut h, node, inherited)
+
+    let result = style_of(h, node)
+    assert h.get(result, "color").as_str() == .Some("red")
+    assert h.get(result, "font-size").as_str() == .Some("12pt")
+    assert h.get(result, "font-family").as_str() == .Some("Arial")
+    assert h.get(result, "text-align").as_str() == .Some("initial")
+}
+
+test "applyInheritedStyles does not override tag defaults" {
+    let blocked: [(str, str)] = [
+        ("h1", "font-size"), ("h1", "font-weight"), ("h2", "font-size"), ("h3", "font-weight"),
+        ("h4", "font-size"), ("h5", "font-weight"), ("h6", "font-size"),
+        ("b", "font-weight"), ("strong", "font-weight"), ("i", "font-style"), ("em", "font-style"),
+        ("pre", "font-family"), ("hr", "color"),
+    ]
+    for row in blocked.clone() {
+        let tag = row.0.clone()
+        let key = row.1.clone()
+        let h = html_to_docx.js.Heap.new()
+        let node = vnode_with(mut h, tag, .Undefined)
+        let inherited = inherited_of(mut h, [key.clone()], "x")
+        html_to_docx.style.apply_inherited_styles(mut h, node, inherited)
+        assert h.get(style_of(h, node), key) is .Undefined
+    }
+
+    let h = html_to_docx.js.Heap.new()
+    let heading = vnode_with(mut h, "h1", .Undefined)
+    let inherited = h.object()
+    h.set(inherited, "font-size", .Str("12pt"))
+    h.set(inherited, "font-family", .Str("Arial"))
+    html_to_docx.style.apply_inherited_styles(mut h, heading, inherited)
+    let style = style_of(h, heading)
+    assert h.get(style, "font-size") is .Undefined
+    assert h.get(style, "font-family").as_str() == .Some("Arial")
+
+    // A heading's own font-size still applies.
+    let props = h.object()
+    let own = h.object()
+    h.set(own, "font-size", .Str("30pt"))
+    h.set(props, "style", own)
+    let node = vnode_with(mut h, "h1", props)
+    let size = h.object()
+    h.set(size, "font-size", .Str("12pt"))
+    html_to_docx.style.apply_inherited_styles(mut h, node, size)
+    assert h.get(style_of(h, node), "font-size").as_str() == .Some("30pt")
+}
+
+test "applyInheritedStyles ignores inherited keys that are Object.prototype names" {
+    let h = html_to_docx.js.Heap.new()
+    let node = vnode_with(mut h, "p", .Undefined)
+    let inherited = h.object()
+    h.set(inherited, "toString", .Str("value"))
+    html_to_docx.style.apply_inherited_styles(mut h, node, inherited)
+    let style = style_of(h, node)
+    assert !h.has(style, "toString")
+}
+
+test "the channels of rgb() end at their first dot" {
+    assert html_to_docx.color_conversion.fixup_color_code("rgb(1,1.2.3,5)") == "010105"
+    assert html_to_docx.color_conversion.fixup_color_code("rgb(1,.5,2)") == "01NaN02"
+}
+
+priv fn option_error(mut h: html_to_docx.js.Heap, key: str, value: html_to_docx.js.Val) -> str {
+    let options = h.object()
+    h.set(options, key, value.clone())
+    let _done = html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, options, "") catch {
+        html_to_docx.Error.Failed { message } => return message.clone(),
+        _ => return "not implemented",
+    }
+    ""
+}
+
+test "a size in an array is an error, as in the original" {
+    let h = html_to_docx.js.Heap.new()
+    let size = h.list([.Str("12pt")])
+    assert option_error(mut h, "fontSize", size) == "fontSize.match is not a function"
+    let margins = h.object()
+    let top = h.list([.Str("10px")])
+    h.set(margins, "top", top)
+    assert option_error(mut h, "margins", margins) == "dimensioningObject[key].match is not a function"
+    assert option_error(mut h, "fontSize", .Str("12pt")) == ""
+}
+
+// option-and-text-values:88 and lengths:395 on the port's scanners.
+test "a length keeps its number, and a missing font-family gives the fallback" {
+    assert html_to_docx.unit_conversion.pixel_match("12.5px") == .Some("12.5")
+    assert html_to_docx.unit_conversion.point_match("a 12.5pt") == .Some("12.5")
+    assert html_to_docx.unit_conversion.inch_match(".5in") == .Some(".5")
+    assert html_to_docx.unit_conversion.cm_match("1.5cm") == .Some("1.5")
+    assert html_to_docx.unit_conversion.percentage_match("33.3%") == .Some("33.3")
+    let fonts = html_to_docx.font_family_conversion.font_family_to_table_object("", "Arial")
+    assert fonts.font_name == "Arial"
+    assert fonts.generic_font_name == "Arial"
+}
+
+test "upper case of letters with several capitals" {
+    assert html_to_docx.js.upper("stra\u{df}e \u{fb01} \u{149} \u{e9}") == "STRASSE FI \u{2bc}N \u{c9}"
+}

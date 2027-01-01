@@ -1,5 +1,5 @@
 /// Ported from reference/tests/math.test.js.
-namespace html_to_docx.math
+namespace html_to_docx.suites.math
 
 priv const SUITE: str = "math"
 priv const MATHML_NS: str = r#"xmlns="http://www.w3.org/1998/Math/MathML""#

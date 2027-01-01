@@ -1,0 +1,562 @@
+/// A port of src/helpers/css-resolver.js: folds CSS style sheets into each matched element's
+/// inline `style`, before the HTML becomes the virtual DOM. css-tree and css-select are ported in
+/// css_tree.blood and css_select.blood.
+namespace html_to_docx.css_resolver
+
+priv const STEPS_PER_NODE: f64 = 20000.0
+priv const MOST_STEPS: f64 = 50000000.0
+priv const CHARACTERS_PER_NODE: f64 = 500.0
+priv const LONGEST_SELECTOR: u64 = 2000
+priv const FEWEST_CHARACTERS: f64 = 100000.0
+priv const MOST_CHARACTERS: f64 = 5000000.0
+priv const ERROR_COST: f64 = 100000000.0
+priv const PAPER: str = "ffffff"
+priv const INK: str = "000000"
+priv const CONTRAST_FOR_LOST_COLOR: f64 = 3.0
+
+// ---------------------------------------------------------------- patterns
+
+priv fn is_word_char(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == 95 }
+
+/// `\b` after or before a letter.
+priv fn is_word_edge(text: str, at: u64) -> bool {
+    (at == 0 || !is_word_char(text.byte(at - 1))) || (at >= text.len() || !is_word_char(text.byte(at)))
+}
+
+/// `/^word$/i.test(text)`
+priv fn is_word(text: str, word: str) -> bool { text.len() == word.len() && html_to_docx.js.word_at(text, 0, word) }
+
+/// `/^(none|transparent|auto)\b/i.test(text)`
+priv fn starts_with_no_color(text: str) -> bool {
+    for word in ["none", "transparent", "auto"] {
+        if html_to_docx.js.word_at(text, 0, word) { return is_word_edge(text, word.len()) }
+    }
+    false
+}
+
+priv fn is_colorless(s: str) -> bool { s is "transparent" | "auto" }
+
+/// `/^(inherit|initial|unset|revert|revert-layer)$/i.test(text)`
+priv fn is_css_wide_keyword(text: str) -> bool {
+    for word in ["inherit", "initial", "unset", "revert", "revert-layer"] { if is_word(text, word) { return true } }
+    false
+}
+
+/// `unreadableValue.test(text)`
+priv fn is_unreadable_value(text: str) -> bool {
+    if text.contains(";") || is_css_wide_keyword(text) { return true }
+    for at in 0..text.len() {
+        if text.byte(at) != 40 { continue }
+        for word in ["var", "calc", "min", "max", "clamp", "env"] {
+            if word.len() > at { continue }
+            let from = at - word.len()
+            if html_to_docx.js.word_at(text, from, word) && is_word_edge(text, from) { return true }
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- colors
+
+priv fn hex_digit(b: u8) -> Option<f64> {
+    let c = std.text.ascii_lower(b)
+    if c >= 48 && c <= 57 { .Some((c - 48).to_f64()) } else if c >= 97 && c <= 102 { .Some((c - 87).to_f64()) } else { .None }
+}
+
+priv fn all_hex(s: str) -> bool {
+    for i in 0..s.len() { if hex_digit(s.byte(i)) is .None { return false } }
+    true
+}
+
+/// `Number.parseInt(pair, 16)` of two characters.
+priv fn read_hex_pair(pair: str) -> f64 {
+    let second = hex_digit(pair.byte(1))
+    if pair.byte(0) == 45 { return -(second ?? std.f64.NAN) }
+    let .Some(first) = hex_digit(pair.byte(0)) else { return std.f64.NAN }
+    if second is .Some(digit) { first * 16.0 + digit } else { first }
+}
+
+/// A color as it looks on the paper, or `transparent`.
+priv fn mix_color(channels: Vec<f64>, alpha: f64) -> str {
+    if alpha <= 0.0 { return "transparent" }
+    let opacity = if alpha < 1.0 { alpha } else { 1.0 }
+    let out = "#"
+    for channel in channels {
+        if std.f64.is_nan(channel) { out.push("NaN"); continue }
+        let clamped = std.num.min(std.num.max(channel, 0.0), 255.0)
+        let on_paper = std.f64.floor(clamped * opacity + 255.0 * (1.0 - opacity)).to_u64()
+        out.push(std.text.fmt_hex_u64(on_paper, 2))
+    }
+    out
+}
+
+/// `readColorChannels()`
+priv fn read_color_channels(channels: Vec<str>, is_hsl: bool) -> Option<str> {
+    if channels.len() < 3 { return .None }
+    let numbers: Vec<f64> = []
+    for i in 0..std.num.min(channels.len(), 4) {
+        let channel = channels[i].clone()
+        let is_percentage = channel.ends_with("%")
+        let end = channel.len()
+        if is_percentage { end -= 1 } else if end >= 3 && html_to_docx.js.word_at(channel, end - 3, "deg") { end -= 3 }
+        let number = html_to_docx.js.text_number(channel[0..end])
+        if is_percentage && i == 3 { number = number / 100.0 } else if is_percentage && !is_hsl { number = number * 255.0 / 100.0 }
+        if !std.f64.is_finite(number) { return .None }
+        numbers.push(number)
+    }
+    let alpha = numbers.get(3) ?? 1.0
+    numbers.truncate(3)
+    if is_hsl && alpha > 0.0 {
+        let hex = html_to_docx.color_conversion.hsl_to_hex(numbers[0], numbers[1], numbers[2])
+        numbers = []
+        for i in 0..hex.len() / 2 { numbers.push(read_hex_pair(hex[2 * i..2 * i + 2])) }
+    }
+    .Some(mix_color(numbers, alpha))
+}
+
+/// `/^(rgb|hsl)a?\((.*)\)$/i`, and the color it stands for.
+priv fn read_color_function(text: str) -> Option<str> {
+    let is_hsl = html_to_docx.js.word_at(text, 0, "hsl")
+    if !is_hsl && !html_to_docx.js.word_at(text, 0, "rgb") { return .None }
+    let open: u64 = if html_to_docx.js.word_at(text, 3, "a") { 4 } else { 3 }
+    if !html_to_docx.js.word_at(text, open, "(") || !text.ends_with(")") { return .None }
+    let channels: Vec<str> = []
+    let from = open + 1
+    let at = from
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if d.c is 10 | 13 | 0x2028 | 0x2029 { return .None }
+        if d.c is 44 | 47 || html_to_docx.js.is_space(d.c) || at + 1 == text.len() {
+            if at > from { channels.push(text[from..at].clone()) }
+            from = at + d.len
+        }
+        at += d.len
+    }
+    read_color_channels(channels, is_hsl)
+}
+
+/// `readColorPart()`
+priv fn read_color_part(tree: html_to_docx.css_tree.Tree, id: u64) -> Option<str> {
+    let text = html_to_docx.css_tree.generate(tree, id)
+    let kind = tree.nodes[id].kind
+    if kind == .Identifier {
+        let lower = html_to_docx.js.lower(text)
+        if is_colorless(lower) { return .Some(lower) }
+        return if html_to_docx.color_conversion.is_color_code(text) { .Some(text) } else { .None }
+    }
+    if kind != .Hash { return read_color_function(text) }
+    let digits = text[1..text.len()].clone()
+    if !all_hex(digits) { return .None }
+    if digits.len() is 3 | 6 { return .Some(text) }
+    if digits.len() == 4 {
+        let doubled = ""
+        for i in 0..4 { doubled.push(digits[i..i + 1]); doubled.push(digits[i..i + 1]) }
+        digits = doubled
+    }
+    if digits.len() != 8 { return .None }
+    let channels: Vec<f64> = []
+    for i in 0..3 { channels.push(read_hex_pair(digits[2 * i..2 * i + 2])) }
+    .Some(mix_color(channels, read_hex_pair(digits[6..8]) / 255.0))
+}
+
+/// `readColor()`
+priv fn read_color(tree: html_to_docx.css_tree.Tree, property: str, value: u64, text: str) -> Option<str> {
+    if property == "background" && is_word(text, "none") { return .Some("transparent") }
+    if tree.nodes[value].kind != .Value { return .None }
+    if property != "background" && tree.nodes[value].children.len() != 1 { return .None }
+    let colorless: Option<str> = .None
+    for part in tree.nodes[value].children {
+        let .Some(color) = read_color_part(tree, part) else { continue }
+        if !is_colorless(color) { return .Some(color) }
+        if colorless is .None { colorless = .Some(color) }
+    }
+    colorless
+}
+
+// ---------------------------------------------------------------- declarations and rules
+
+priv struct Declaration { property: str, value: str, important: bool }
+
+/// The declarations of a block that can be read.
+priv struct Block { declarations: Vec<Declaration>, loses_color: bool, loses_background: bool }
+
+priv struct Rule { selector: str, specificity: u64, block: u64 }
+
+/// `declarationsOf()`
+priv fn read_block(tree: html_to_docx.css_tree.Tree, id: u64) -> Block {
+    let out = Block { declarations: [], loses_color: false, loses_background: false }
+    for child in tree.nodes[id].children {
+        if tree.nodes[child].kind != .Declaration { continue }
+        let property = html_to_docx.js.lower(tree.nodes[child].text)
+        let value_id = tree.nodes[child].children[0]
+        let written = html_to_docx.css_tree.generate(tree, value_id)
+        let text = html_to_docx.js.trim(written)
+        let value: str = if property is "color" | "background-color" | "background" {
+            read_color(tree, property, value_id, written) ?? ""
+        } else if property.starts_with("--") || is_unreadable_value(text) {
+            ""
+        } else {
+            text.clone()
+        }
+        if property == "color" && value.is_empty() { out.loses_color = true }
+        if property is "background" | "background-color" | "background-image"
+            && !is_word(text, "none") && !is_css_wide_keyword(text)
+            && (value.is_empty() || property == "background-image") { out.loses_background = true }
+        if !value.is_empty() { out.declarations.push(Declaration { property, value, important: tree.nodes[child].important }) }
+    }
+    out
+}
+
+/// `canMatch()`
+priv fn can_match(tree: html_to_docx.css_tree.Tree, selector: u64, names: std.Set<str>) -> bool {
+    for id in tree.nodes[selector].children {
+        let name = tree.nodes[id].text.clone()
+        if name == "*" || name.contains("\\") { continue }
+        let is_known = match tree.nodes[id].kind {
+            .TypeSelector => names.contains(html_to_docx.js.lower(name)),
+            .ClassSelector => names.contains(".$name"),
+            .IdSelector => names.contains(name),
+            _ => true,
+        }
+        if !is_known { return false }
+    }
+    true
+}
+
+/// `specificityOf()`, with ids, classes and types in one number to compare.
+priv fn specificity_of(tree: html_to_docx.css_tree.Tree, selector: u64) -> u64 {
+    let out: u64 = 0
+    for id in tree.nodes[selector].children {
+        let name = tree.nodes[id].text.clone()
+        out += match tree.nodes[id].kind {
+            .IdSelector => 1u64 << 42,
+            .ClassSelector | .AttributeSelector => 1u64 << 21,
+            .PseudoClassSelector => if name is "where" | "where(" { 0 } else { 1u64 << 21 },
+            .TypeSelector => if name == "*" { 0 } else { 1 },
+            .PseudoElementSelector => 1,
+            _ => 0,
+        }
+    }
+    out
+}
+
+/// `collectRules()`
+priv fn read_rules(css: str, names: std.Set<str>, mut blocks: Vec<Block>) -> Vec<Rule> {
+    let rules: Vec<Rule> = []
+    let parsed = html_to_docx.css_tree.parse(css)
+    let lines: u64 = 1
+    for i in 0..css.len() { if css.byte(i) is 10 | 12 | 13 { lines += 1 } }
+    let error_cost = (html_to_docx.js.length(css) + 20 * lines).to_f64()
+    if parsed.errors.to_f64() * error_cost > ERROR_COST { return rules }
+    let tree = parsed.tree
+    for node in tree.nodes[0].children {
+        if tree.nodes[node].kind != .Rule { continue }
+        let prelude = tree.nodes[node].children[0]
+        if tree.nodes[prelude].kind != .SelectorList { continue }
+        let block = read_block(tree, tree.nodes[node].children[1])
+        if block.declarations.is_empty() && !block.loses_color && !block.loses_background { continue }
+        blocks.push(move block)
+        for id in tree.nodes[prelude].children {
+            if !can_match(tree, id, names) { continue }
+            let selector = html_to_docx.css_tree.generate(tree, id)
+            if html_to_docx.js.length(selector) > LONGEST_SELECTOR { continue }
+            rules.push(Rule { selector, specificity: specificity_of(tree, id), block: blocks.len() - 1 })
+        }
+    }
+    rules
+}
+
+// ---------------------------------------------------------------- style layers
+
+/// What the rules give an element: `normal` goes before its inline style and `important` after it.
+priv struct Layers {
+    normal: std.OrderedMap<str, str>,
+    important: std.OrderedMap<str, str>,
+    lost_color: bool = false,
+    lost_background: bool = false,
+}
+
+/// The layers of the elements that have any. The first ones are empty and stand for having none.
+priv struct Styles { layers: Vec<Layers>, of_node: Vec<u64> }
+
+priv fn new_layers() -> Layers {
+    Layers { normal: std.OrderedMap.new<str, str>(), important: std.OrderedMap.new<str, str>() }
+}
+
+/// `SHORTHAND`
+priv fn is_shorthand(property: str) -> bool {
+    property is "margin" | "padding" | "background" | "text-decoration" | "border"
+        | "border-top" | "border-right" | "border-bottom" | "border-left"
+}
+
+/// `removeCovered()`
+priv fn remove_covered(mut style: std.OrderedMap<str, str>, property: str, value: str) {
+    let _ = style.remove(property)
+    if property == "background-color" && value == "transparent" { let _ = style.remove("background") }
+    if !is_shorthand(property) { return }
+    let prefix = "$property-"
+    for name in style.keys() {
+        if name.starts_with(prefix) && !(name is "border-collapse" | "border-spacing") && !name.ends_with("-radius") {
+            let _ = style.remove(name)
+        }
+    }
+}
+
+priv struct Inline { text: str, property: str, value: str }
+
+/// `inlineDeclarations()`
+priv fn inline_declarations(dom: html_to_docx.htmlparser2.Dom, element: u64) -> Vec<Inline> {
+    let out: Vec<Inline> = []
+    for text in (dom.nodes[element].attribs.get_cloned("style") ?? "").split(";") {
+        let colon = text.find(":") catch { _ => text.len() }
+        let value = if colon < text.len() { html_to_docx.js.trim(text[colon + 1..text.len()]) } else { "" }
+        out.push(Inline { text: text.clone(), property: html_to_docx.js.trim(text[0..colon]), value })
+    }
+    out
+}
+
+/// `/!\s*important$/i.test(value)`
+priv fn is_important(value: str) -> bool {
+    value.len() > 9 && html_to_docx.js.word_at(value, value.len() - 9, "important")
+        && html_to_docx.js.trim_end(value[0..value.len() - 9]).ends_with("!")
+}
+
+/// `/\bword\b/i.test(text)`
+priv fn contains_word(text: str, word: str) -> bool {
+    for at in 0..text.len() {
+        if html_to_docx.js.word_at(text, at, word) && is_word_edge(text, at) && is_word_edge(text, at + word.len()) { return true }
+    }
+    false
+}
+
+priv fn is_screen_css(attribs: std.OrderedMap<str, str>) -> bool {
+    let kind = html_to_docx.js.trim(attribs.get_cloned("type") ?? "")
+    let media = html_to_docx.js.trim(attribs.get_cloned("media") ?? "")
+    (kind.is_empty() || is_word(kind, "text/css"))
+        && (media.is_empty() || contains_word(media, "all") || contains_word(media, "screen"))
+}
+
+/// `extractAndStripStyleTags({ dom })`
+pub fn extract_and_strip_style_tags(mut dom: html_to_docx.htmlparser2.Dom) -> str {
+    let texts: Vec<str> = []
+    for id in html_to_docx.css_select.all_nodes(dom, 0) {
+        let kept: Vec<u64> = []
+        for child in dom.nodes[id].children { if dom.nodes[child].kind != .Style { kept.push(child) } }
+        if kept.len() < dom.nodes[id].children.len() { dom.nodes[id].children = kept }
+        if dom.nodes[id].kind == .Style && is_screen_css(dom.nodes[id].attribs) {
+            texts.push(html_to_docx.css_select.text_content(dom, id))
+        }
+    }
+    std.text.join(texts, "\n")
+}
+
+priv fn spend(mut left: f64, steps: f64) fails { html_to_docx.css_select.SelectError } {
+    left -= steps
+    if left < 0.0 { fail .TooCostly }
+}
+
+/// `stylesOf()`
+priv fn styles_of(
+    dom: html_to_docx.htmlparser2.Dom,
+    rules: Vec<Rule>,
+    blocks: Vec<Block>,
+    elements: Vec<u64>,
+    node_count: f64,
+) -> Styles fails { html_to_docx.css_select.SelectError } {
+    let search = html_to_docx.css_select.Search.new(dom, elements, std.num.min(STEPS_PER_NODE * node_count, MOST_STEPS))
+    let written = std.num.min(std.num.max(CHARACTERS_PER_NODE * node_count, FEWEST_CHARACTERS), MOST_CHARACTERS)
+    let styles = Styles { layers: [new_layers()], of_node: std.Vec.filled<u64>(dom.nodes.len(), 0) }
+    let order: Vec<(u64, u64)> = []
+    for i in 0..rules.len() { order.push((rules[i].specificity, i)) }
+    order.sort()
+    for (_, i) in order {
+        spend(mut search.left, node_count)?
+        let block = rules[i].block
+        for element in search.select_all(rules[i].selector, dom)? {
+            if styles.of_node[element] == 0 {
+                styles.of_node[element] = styles.layers.len()
+                styles.layers.push(new_layers())
+            }
+            let at = styles.of_node[element]
+            for d in blocks[block].declarations {
+                if d.important {
+                    add_declaration(mut styles.layers[at].important, d, mut search.left, mut written)?
+                } else {
+                    add_declaration(mut styles.layers[at].normal, d, mut search.left, mut written)?
+                }
+            }
+            if blocks[block].loses_color { styles.layers[at].lost_color = true }
+            if blocks[block].loses_background { styles.layers[at].lost_background = true }
+        }
+    }
+    styles
+}
+
+priv fn add_declaration(
+    mut style: std.OrderedMap<str, str>,
+    d: Declaration,
+    mut steps: f64,
+    mut written: f64,
+) fails { html_to_docx.css_select.SelectError } {
+    spend(mut steps, style.len().to_f64())?
+    let size = html_to_docx.js.length(d.value).to_f64()
+    if style.get_view(d.property) is .Some(old) {
+        size -= html_to_docx.js.length(old).to_f64()
+    } else {
+        size += html_to_docx.js.length(d.property).to_f64()
+    }
+    spend(mut written, size)?
+    remove_covered(mut style, d.property, d.value)
+    style.insert(d.property.clone(), d.value.clone())
+}
+
+// ---------------------------------------------------------------- contrast and final styles
+
+priv fn is_color(value: str) -> bool { !value.is_empty() && !starts_with_no_color(value) }
+
+/// `colorFrom()`
+priv fn color_from(layers: Layers, inline: Vec<Inline>, names: Vec<str>) -> Option<str> {
+    let found: Option<str> = .None
+    for name in names { if layers.normal.get_view(name) is .Some(value) && is_color(value) { found = .Some(value.to_owned()) } }
+    for entry in inline { if names.contains(entry.property) && is_color(entry.value) { found = .Some(entry.value.clone()) } }
+    for name in names { if layers.important.get_view(name) is .Some(value) && is_color(value) { found = .Some(value.to_owned()) } }
+    let .Some(color) = found else { return .None }
+    .Some(html_to_docx.color_conversion.fixup_color_code(color))
+}
+
+/// `COVERS_ITS_CONTENT`
+priv fn covers_its_content(name: str) -> bool {
+    name is "p" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "td" | "th" | "span"
+}
+
+/// `COVERS_ITS_OWN_TEXT`
+priv fn covers_its_own_text(name: str) -> bool {
+    name is "a" | "ul" | "ol" | "li" | "strong" | "b" | "em" | "i" | "u" | "ins" | "strike"
+        | "del" | "s" | "sub" | "sup" | "mark" | "code"
+}
+
+/// `written` is the background in the document and `color` the text on it; `intended` and
+/// `intended_color` are those of the style sheet, or nothing when they cannot be read.
+priv struct ColorState { written: str, intended: Option<str>, intended_color: Option<str>, color: str }
+
+priv fn contrast(left: str, right: str) -> f64 {
+    html_to_docx.color_conversion.contrast_of([left.clone(), right.clone()])
+}
+
+/// `keepTextReadable()`
+priv fn keep_text_readable(mut styles: Styles, dom: html_to_docx.htmlparser2.Dom, elements: Vec<u64>) {
+    let least = html_to_docx.color_conversion.MINIMUM_CONTRAST
+    let states = std.Map.new<u64, ColorState>()
+    for element in elements {
+        let at = styles.of_node[element]
+        let around = states.get_cloned(dom.nodes[element].parent ?? element) ?? ColorState {
+            written: PAPER, intended: .Some(PAPER), intended_color: .Some(INK), color: INK,
+        }
+        let inline = inline_declarations(dom, element)
+        let background = color_from(styles.layers[at], inline, ["background", "background-color"])
+        let covers_content = covers_its_content(dom.nodes[element].name)
+        let is_written = covers_content || covers_its_own_text(dom.nodes[element].name)
+        let written = if is_written { background.clone() ?? around.written.clone() } else { around.written.clone() }
+        let intended: Option<str> = if background.is_some() { background.clone() } else if styles.layers[at].lost_background { .None } else { around.intended.clone() }
+        let own_color = color_from(styles.layers[at], inline, ["color"])
+        let lost_color = styles.layers[at].lost_color
+        let intended_color: Option<str> = if lost_color { .None } else if own_color.is_some() { own_color.clone() } else { around.intended_color.clone() }
+        let color = own_color ?? around.color.clone()
+
+        let needed = if lost_color { CONTRAST_FOR_LOST_COLOR } else { least }
+        let chooses_color = at > 0 && (is_written || lost_color
+            || styles.layers[at].normal.contains("color") || styles.layers[at].important.contains("color"))
+        if chooses_color && contrast(color, written) < needed {
+            let may_replace = true
+            for entry in inline { if entry.property == "color" { may_replace = false } }
+            if intended is .Some(behind) && intended_color is .Some(front) && contrast(front, behind) < least { may_replace = false }
+            if may_replace {
+                let _ = styles.layers[at].normal.remove("color")
+                let _ = styles.layers[at].important.remove("color")
+                color = around.color.clone()
+                if contrast(color, written) < needed {
+                    color = if contrast(PAPER, written) > contrast(INK, written) { PAPER } else { INK }
+                    styles.layers[at].normal.insert("color", "#$color")
+                }
+            }
+        }
+        states.insert(element, ColorState {
+            written: if covers_content { written } else { around.written.clone() },
+            intended, intended_color,
+            color: if is_written { color } else { around.color.clone() },
+        })
+    }
+}
+
+priv fn push_css(mut out: str, style: std.OrderedMap<str, str>) {
+    for (name, value) in style.entries() { out.push("$name: $value; ") }
+}
+
+/// The names css rules may hold: of tags, `#` ids and `.` classes.
+priv fn names_of(dom: html_to_docx.htmlparser2.Dom, elements: Vec<u64>) -> std.Set<str> {
+    let names = std.Set.new<str>()
+    for element in elements {
+        let node = dom.nodes[element]
+        let _ = names.insert(node.name.clone())
+        let id = node.attribs.get_cloned("id") ?? "undefined"
+        let _ = names.insert("#$id")
+        let classes = node.attribs.get_cloned("class") ?? ""
+        let from: u64 = 0
+        let at: u64 = 0
+        while at < classes.len() {
+            let d = std.text.decode_char(classes, at)
+            if html_to_docx.js.is_space(d.c) {
+                let _ = names.insert(".${classes[from..at]}")
+                from = at + d.len
+            }
+            at += d.len
+        }
+        let _ = names.insert(".${classes[from..classes.len()]}")
+    }
+    names
+}
+
+/// `applyStylesheet({ dom, css })`: applies the style sheet, then the DOM's `<style>` tags, in place.
+pub fn apply_stylesheet(mut dom: html_to_docx.htmlparser2.Dom, css: str) {
+    let css_text = "$css\n"
+    css_text.push(extract_and_strip_style_tags(mut dom))
+    let nodes = html_to_docx.css_select.all_nodes(dom, 0)
+    let elements: Vec<u64> = []
+    for node in nodes { if html_to_docx.css_select.is_tag(dom, node) { elements.push(node) } }
+    let blocks: Vec<Block> = []
+    let rules = read_rules(css_text, names_of(dom, elements), mut blocks)
+    let styles = styles_of(dom, rules, blocks, elements, nodes.len().to_f64()) catch { _ => return }
+    keep_text_readable(mut styles, dom, elements)
+    for element in elements {
+        let at = styles.of_node[element]
+        if at == 0 { continue }
+        let inline = inline_declarations(dom, element)
+        let kept = std.OrderedMap.new<str, str>()
+        for entry in inline {
+            if is_shorthand(entry.property) { remove_covered(mut styles.layers[at].normal, entry.property, "") }
+            if is_important(entry.value) {
+                remove_covered(mut styles.layers[at].important, entry.property, "")
+                if entry.property == "background-color" { let _ = styles.layers[at].important.remove("background") }
+            }
+            kept.insert(entry.property.clone(), "")
+        }
+        for (property, value) in styles.layers[at].important.entries() {
+            remove_covered(mut styles.layers[at].normal, property, value)
+            remove_covered(mut kept, property, value)
+        }
+        let out = ""
+        push_css(mut out, styles.layers[at].normal)
+        let is_first = true
+        for entry in inline {
+            if !kept.contains(entry.property) && !is_important(entry.value) { continue }
+            if !is_first { out.push(";") }
+            out.push(entry.text)
+            is_first = false
+        }
+        if styles.layers[at].important.len() > 0 {
+            out.push("; ")
+            push_css(mut out, styles.layers[at].important)
+        }
+        dom.nodes[element].attribs.insert("style", out)
+    }
+}

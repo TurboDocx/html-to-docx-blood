@@ -1,0 +1,144 @@
+/// A port of src/utils/style.js.
+namespace html_to_docx.style
+
+priv const INHERITED_STYLE_KEYS: [str; 10] = [
+    "color", "font-family", "font-size", "font-style", "font-weight", "line-height", "text-align",
+    "text-indent", "text-shadow", "text-transform",
+]
+
+/// The subset of `style` that descendants inherit, or `null` if there is none.
+pub fn pick_inherited_styles(mut h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if !style.truthy() { return .Null }
+    let inherited = h.object()
+    let count: u64 = 0
+    for key in INHERITED_STYLE_KEYS {
+        let value = h.get(style, key)
+        let text = h.text(value)
+        let is_flat = key == "line-height" && is_flat_line_height_text(text)
+        let excluded = is_empty_or_undefined(value) || has_no_value(text) || is_flat
+        if !excluded {
+            h.set(inherited, key, value)
+            count += 1
+        }
+    }
+    if count > 0 { inherited } else { .Null }
+}
+
+priv fn is_empty_or_undefined(v: html_to_docx.js.Val) -> bool {
+    match v {
+        .Undefined => true,
+        .Str(s) => s.is_empty(),
+        _ => false,
+    }
+}
+
+/// Cascades `inherited` styles onto `v_node` in place: the node's own styles win, and tag defaults
+/// are not overridden.
+pub fn apply_inherited_styles(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, inherited: html_to_docx.js.Val) {
+    if !html_to_docx.vdom.is_vnode(h, v_node) { return }
+    let tag = h.text(h.get(v_node, "tagName"))
+    let blocked = blocked_for(tag)
+    let current = h.get(v_node, "properties")
+    let props = if current.truthy() {
+        current
+    } else {
+        let made = h.object()
+        h.set(v_node, "properties", made.clone())
+        made
+    }
+    let style = h.spread(h.get(props, "style"))
+    for key in h.keys(inherited) {
+        let value = h.get(inherited, key)
+        let present = h.has(style, key) || is_object_prototype_key(key)
+        let take = if present {
+            takes_inherited_text(h.text(h.get(style, key)))
+        } else {
+            !blocked.contains(key)
+        }
+        if take { h.set(style, key, value) }
+    }
+    h.set(props, "style", style)
+}
+
+priv fn blocked_for(tag: str) -> Vec<str> {
+    match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => ["font-size", "font-weight"],
+        "b" | "strong" => ["font-weight"],
+        "i" | "em" => ["font-style"],
+        "pre" => ["font-family"],
+        "hr" => ["color"],
+        _ => [],
+    }
+}
+
+priv fn is_object_prototype_key(key: str) -> bool {
+    for name in [
+        "constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__",
+        "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "valueOf", "__proto__",
+        "toLocaleString",
+    ] {
+        if name == key { return true }
+    }
+    false
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// `/\b(?:var|calc|min|max|clamp|env)\(|^\s*(?:inherit|unset|currentcolor)\b/i`
+priv fn takes_inherited_text(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if is_word_byte(s.byte(i)) && !(i > 0 && is_word_byte(s.byte(i - 1))) {
+            for word in ["var", "calc", "min", "max", "clamp", "env"] {
+                let len = word.len()
+                if i + len < s.len() && s.byte(i + len) == 40u8 && html_to_docx.js.word_at(s, i, word) { return true }
+            }
+        }
+        i += 1
+    }
+    let start = html_to_docx.js.skip_space(s, 0)
+    for word in ["inherit", "unset", "currentcolor"] {
+        if html_to_docx.js.word_at(s, start, word) {
+            let end = start + word.len()
+            if end >= s.len() || !is_word_byte(s.byte(end)) { return true }
+        }
+    }
+    false
+}
+
+/// `/^\s*(?:initial|revert|revert-layer)\b/i`
+priv fn takes_default_text(s: str) -> bool {
+    let start = html_to_docx.js.skip_space(s, 0)
+    for word in ["initial", "revert", "revert-layer"] {
+        if html_to_docx.js.word_at(s, start, word) {
+            let end = start + word.len()
+            if end >= s.len() || !is_word_byte(s.byte(end)) { return true }
+        }
+    }
+    false
+}
+
+/// Whether a value stands for the one of the element around it, or for the default.
+pub fn has_no_value(s: str) -> bool { takes_inherited_text(s) || takes_default_text(s) }
+
+/// `/^\s*0(?:\.0+)?[^\d.]*$/`
+priv fn is_flat_line_height_text(s: str) -> bool {
+    let i = html_to_docx.js.skip_space(s, 0)
+    if i >= s.len() || s.byte(i) != 48u8 { return false }
+    i += 1
+    if i < s.len() && s.byte(i) == 46u8 {
+        i += 1
+        let zeros_start = i
+        while i < s.len() && s.byte(i) == 48u8 { i += 1 }
+        if i == zeros_start { return false }
+    }
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let u: u32 = d.c
+        if (u >= 48 && u <= 57) || u == 46 { return false }
+        i += d.len
+    }
+    true
+}

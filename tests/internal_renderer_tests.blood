@@ -1,0 +1,83 @@
+/// The recorded calls of src/helpers/render-document-file.js. See internal_tests.blood and internal_bench_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_renderer(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let b = bench(args)
+    let a = b.arg(0)
+    let this = b.d.this.clone()
+    let node = if b.field("vNode") is .Undefined { b.field("listNode") } else { b.field("vNode") }
+    let none: html_to_docx.js.Val = .Undefined
+    match name {
+        "helpers/render-document-file.clearImageCache" => {
+            b.load_image_cache(a)
+            if !b.d.heap.get(a, "_imageCache").truthy() { return b.value(.Num(0.0), args) }
+            let size = html_to_docx.render_document_file.clear_image_cache(mut b.d)
+            let empty = b.d.heap.instance(.Map)
+            b.d.heap.set(a, "_imageCache", empty)
+            b.value(.Num(size), args)
+        }
+        "helpers/render-document-file.getImageCacheStats" => { b.load_image_cache(a); let v = html_to_docx.render_document_file.get_image_cache_stats(mut b.d); b.value(v, args) }
+        "helpers/render-document-file.withoutListContainerStyles" => { let v = html_to_docx.render_document_file.without_list_container_styles(mut b.d.heap, a); b.value(v, args) }
+        "helpers/render-document-file.listAttribute" => b.value(html_to_docx.render_document_file.list_attribute(b.d.heap, b.field("listNode"), b.d.heap.text(b.field("name"))), args),
+        "helpers/render-document-file.isTrueAttribute" => b.value(.Bool(html_to_docx.render_document_file.is_true_attribute(a)), args),
+        "helpers/render-document-file.isChecklist" => b.value(.Bool(html_to_docx.render_document_file.is_checklist(b.d.heap, a)), args),
+        "helpers/render-document-file.getChecklistItemState" => { let v = html_to_docx.render_document_file.get_checklist_item_state(mut b.d.heap, a); b.value(v, args) }
+        "helpers/render-document-file.isOutlineList" => b.value(.Bool(html_to_docx.render_document_file.is_outline_list(b.d.heap, a)), args),
+        "helpers/render-document-file.joinsOutlineList" => b.value(.Bool(html_to_docx.render_document_file.joins_outline_list(b.d.heap, a)), args),
+        "helpers/render-document-file.allocateListNumbering" => {
+            let out = b.d.heap.object()
+            let level = b.d.heap.number(b.field("level"))
+            let outline = b.field("parentOutline")
+            html_to_docx.render_document_file.allocate_list_numbering(mut b.d, out, node, level, outline)
+            b.value(out, args)
+        }
+        "helpers/render-document-file.classifyListItemChildren" => {
+            let all: Vec<html_to_docx.js.Val> = []
+            for part in html_to_docx.render_document_file.classify_list_item_children(b.d.heap, a) {
+                let item = b.d.heap.object()
+                let kind = match part.role { .Block => "block", .Sublist => "sublist", .Inline => "inline" }
+                b.d.heap.set(item, "kind", .Str(kind))
+                b.d.heap.set(item, "node", part.node.clone())
+                all.push(item)
+            }
+            let list = b.d.heap.list(move all)
+            b.value(list, args)
+        }
+        "helpers/render-document-file.cascadeToSublists" => { html_to_docx.render_document_file.cascade_to_sublists(mut b.d.heap, node, this); b.value(none, args) }
+        "helpers/render-document-file.buildList" => {
+            let to = b.d.w_fragment()?
+            let depth = b.field("tableDepth")
+            html_to_docx.render_document_file.build_list(mut b.d, node, to, if depth is .Undefined { 0.0 } else { b.d.heap.number(depth) })?
+            b.written(b.field("xmlFragment"), to)?
+            let list = b.d.heap.list([])
+            b.value(list, args)
+        }
+        "helpers/render-document-file.inheritContainerStyles" => { let v = html_to_docx.render_document_file.inherit_container_styles(mut b.d.heap, node, this); b.value(v, args) }
+        "helpers/render-document-file.tableSuppressesSpacingAfter" => b.value(.Bool(html_to_docx.render_document_file.table_suppresses_spacing_after(b.d.heap, node, this)), args),
+        "helpers/render-document-file.buildSectionBreak" => {
+            let section = b.field("section")
+            let index = b.field("index")
+            let line_number = b.field("lineNumber")
+            let n = html_to_docx.render_document_file.build_section_break(mut b.d, section, index, line_number)?
+            b.xml(n, args)?
+        }
+        "helpers/render-document-file.findXMLEquivalent" => {
+            let to = b.d.w_fragment()?
+            let tree = b.arg(1)
+            let options = b.arg(3)
+            html_to_docx.render_document_file.find_xml_equivalent(mut b.d, tree, to, options)?
+            b.written(b.arg(2), to)?
+            b.value(none, args)
+        }
+        "helpers/render-document-file.convertVTreeToXML" => {
+            let to = b.d.w_fragment()?
+            let tree = b.arg(1)
+            let options = b.arg(3)
+            html_to_docx.render_document_file.convert_vtree_to_xml(mut b.d, tree, to, options)?
+            b.written(b.arg(2), to)?
+            b.xml(to, args)?
+        }
+        _ => fail .NotImplemented
+    }
+}

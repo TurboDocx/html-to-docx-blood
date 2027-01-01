@@ -1,5 +1,5 @@
 /// Ported from reference/tests/pre-line-breaks.test.js.
-namespace html_to_docx.pre_line_breaks
+namespace html_to_docx.suites.pre_line_breaks
 
 priv const SUITE: str = "pre-line-breaks"
 priv const BROWSER: str = r#"{"browserLayout":true}"#

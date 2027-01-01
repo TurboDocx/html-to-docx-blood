@@ -1,0 +1,226 @@
+/// Direct checks of src/xml_builder/table.blood: branches and helpers no recording calls.
+namespace html_to_docx.builder_table_checks
+
+priv fn new_doc() -> html_to_docx.docx_document.Docx {
+    html_to_docx.docx_document.Docx {
+        heap: html_to_docx.js.Heap.new(),
+        xml: html_to_docx.xml.Xml.new(),
+        this: html_to_docx.js.Val.Undefined,
+    }
+}
+
+priv fn node(mut h: html_to_docx.js.Heap, tag: str, properties: html_to_docx.js.Val, children: Vec<html_to_docx.js.Val>) -> html_to_docx.js.Val {
+    let kids = h.list(children.clone())
+    html_to_docx.vdom.vnode(mut h, .Str { value: tag.clone() }, properties, kids)
+}
+
+priv fn props(mut h: html_to_docx.js.Heap, attributes: html_to_docx.js.Val, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let p = h.object()
+    h.set(p, "attributes", attributes.clone())
+    h.set(p, "style", style.clone())
+    p
+}
+
+priv fn text(mut h: html_to_docx.js.Heap, s: str) -> html_to_docx.js.Val {
+    html_to_docx.vdom.vtext(mut h, .Str { value: s.clone() })
+}
+
+test "builder table: grids with no children or unknown column widths" {
+    let d = new_doc()
+    let attrs = d.heap.object()
+    d.heap.set(attrs, "maximumWidth", .Num { value: 8640.0 })
+    d.heap.set(attrs, "tableGridColumnWidths", d.heap.list([.Num { value: 1500.0 }]))
+    let empty_props = props(mut d.heap, d.heap.object(), d.heap.object())
+    let empty_group = node(mut d.heap, "colgroup", empty_props, [])
+    let empty_grid = html_to_docx.xml_builder.build_table_grid(mut d, empty_group, attrs.clone())?
+    assert std.text.count(d.xml.to_string(empty_grid)?, "<gridCol") == 0
+
+    let col_props = props(mut d.heap, d.heap.object(), d.heap.object())
+    let col1 = node(mut d.heap, "col", col_props.clone(), [])
+    let col2 = node(mut d.heap, "col", col_props, [])
+    let group = node(mut d.heap, "colgroup", props(mut d.heap, d.heap.object(), d.heap.object()), [col1, col2])
+    let grid = html_to_docx.xml_builder.build_table_grid(mut d, group, attrs.clone())?
+    let out = d.xml.to_string(grid)?
+    assert std.text.count(out, "<gridCol") == 2
+    assert std.text.count(out, "w=\"4320\"") == 2
+
+    let row_props = props(mut d.heap, d.heap.object(), d.heap.object())
+    let cell_props = d.heap.object()
+    d.heap.set(cell_props, "colSpan", .Str { value: "2".clone() })
+    let cell = node(mut d.heap, "td", props(mut d.heap, d.heap.object(), d.heap.object()), [])
+    let wide_props = props(mut d.heap, d.heap.object(), d.heap.object())
+    d.heap.set(wide_props, "colSpan", .Str { value: "2".clone() })
+    let wide = node(mut d.heap, "td", wide_props, [])
+    let row = node(mut d.heap, "tr", row_props, [cell, wide])
+    let row_grid = html_to_docx.xml_builder.build_table_grid_from_table_row(mut d, row, attrs)?
+    let row_out = d.xml.to_string(row_grid)?
+    assert std.text.count(row_out, "<gridCol") == 3
+    assert std.text.count(row_out, "w=\"2880\"") == 3
+}
+
+test "builder table: the grid count prefers a colgroup and ignores text children" {
+    let h = html_to_docx.js.Heap.new()
+    let table_props = props(mut h, h.object(), h.object())
+    let empty = props(mut h, h.object(), h.object())
+    let no_children_table = node(mut h, "table", table_props.clone(), [])
+    assert html_to_docx.xml_builder.table_grid_column_count_of(h, no_children_table) == 0.0
+
+    let col = node(mut h, "col", empty.clone(), [])
+    let group = node(mut h, "colgroup", empty.clone(), [col.clone(), col.clone()])
+    let cell_props = props(mut h, h.object(), h.object())
+    let cell = node(mut h, "td", cell_props, [])
+    let row = node(mut h, "tr", empty.clone(), [cell.clone(), cell.clone(), cell.clone()])
+    let table = node(mut h, "table", table_props.clone(), [group, row.clone()])
+    assert html_to_docx.xml_builder.table_grid_column_count_of(h, table) == 2.0
+
+    let empty_group = node(mut h, "colgroup", empty.clone(), [])
+    let body = node(mut h, "tbody", empty.clone(), [text(mut h, " "), row])
+    let fallback = node(mut h, "table", table_props.clone(), [empty_group, body])
+    assert html_to_docx.xml_builder.table_grid_column_count_of(h, fallback) == 3.0
+
+    let text_only = node(mut h, "table", table_props, [text(mut h, "only text")])
+    assert html_to_docx.xml_builder.table_grid_column_count_of(h, text_only) == 0.0
+}
+
+priv fn span_cell(mut h: html_to_docx.js.Heap, declared: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let properties = h.object()
+    h.set(properties, "colSpan", declared.clone())
+    let kids = h.list([])
+    html_to_docx.vdom.vnode(mut h, .Str { value: "td".clone() }, properties, kids)
+}
+
+test "builder table: limitColumnSpan clamps and writes back only changed values" {
+    let h = html_to_docx.js.Heap.new()
+    let negative = span_cell(mut h, .Str { value: "-3".clone() })
+    assert html_to_docx.xml_builder.limit_column_span(mut h, negative.clone(), .Num { value: 63.0 }) == 1.0
+    assert h.get(h.get(negative, "properties"), "colSpan") == html_to_docx.js.str_val("1")
+
+    let huge = span_cell(mut h, .Str { value: "999".clone() })
+    assert html_to_docx.xml_builder.limit_column_span(mut h, huge.clone(), .Num { value: 63.0 }) == 63.0
+    assert h.get(h.get(huge, "properties"), "colSpan") == html_to_docx.js.str_val("63")
+
+    let exact = span_cell(mut h, .Str { value: "2".clone() })
+    assert html_to_docx.xml_builder.limit_column_span(mut h, exact.clone(), .Num { value: 63.0 }) == 2.0
+    assert h.get(h.get(exact, "properties"), "colSpan") == html_to_docx.js.str_val("2")
+
+    let missing_props = h.object()
+    let kids = h.list([])
+    let missing = html_to_docx.vdom.vnode(mut h, .Str { value: "td".clone() }, missing_props, kids)
+    assert html_to_docx.xml_builder.limit_column_span(mut h, missing.clone(), .Num { value: 63.0 }) == 1.0
+    assert !h.has(missing_props, "colSpan")
+}
+
+test "builder table: span allowances live on their owner and reset removes them" {
+    let h = html_to_docx.js.Heap.new()
+    let owner = h.object()
+    let first = html_to_docx.xml_builder.span_allowance_of(mut h, owner.clone(), .Num { value: 2.0 })
+    assert h.has(owner.clone(), "_spanAllowance")
+    match h.get(owner.clone(), "_spanAllowance") {
+        .Object(_) => {},
+        _ => assert false,
+    }
+    match h.get(first.clone(), "columns") { .Num { value } => assert value == 50016.0, _ => assert false }
+    match h.get(first.clone(), "cells") { .Num { value } => assert value == 20016.0, _ => assert false }
+
+    let second = html_to_docx.xml_builder.span_allowance_of(mut h, owner.clone(), .Num { value: 1.0 })
+    assert second == first
+    match h.get(first.clone(), "columns") { .Num { value } => assert value == 50024.0, _ => assert false }
+    match h.get(first, "cells") { .Num { value } => assert value == 20024.0, _ => assert false }
+
+    html_to_docx.xml_builder.reset_span_allowance(mut h, owner.clone())
+    assert !h.has(owner.clone(), "_spanAllowance")
+    let fresh = html_to_docx.xml_builder.span_allowance_of(mut h, owner, .Num { value: 1.0 })
+    match h.get(fresh, "cells") { .Num { value } => assert value == 20008.0, _ => assert false }
+}
+
+test "builder table: limitSpans uses the VNode without a document and drops spans over budget" {
+    let h = html_to_docx.js.Heap.new()
+    let empty = props(mut h, h.object(), h.object())
+    let cell_props = props(mut h, h.object(), h.object())
+    h.set(cell_props, "rowSpan", .Str { value: "3".clone() })
+    let cell = node(mut h, "td", cell_props.clone(), [])
+    let row = node(mut h, "tr", empty.clone(), [cell.clone()])
+    let table = node(mut h, "table", empty.clone(), [row.clone()])
+
+    let doc = h.object()
+    let existing = h.object()
+    h.set(existing, "columns", .Num { value: 50000.0 })
+    h.set(existing, "cells", .Num { value: -1000.0 })
+    h.set(doc, "_spanAllowance", existing)
+    html_to_docx.xml_builder.limit_spans(mut h, table.clone(), doc.clone(), .Num { value: 0.0 })
+    assert !h.has(cell_props.clone(), "rowSpan")
+    let saved = h.get(doc.clone(), "_spanAllowance")
+    match h.get(saved.clone(), "columns") { .Num { value } => assert value == 50008.0, _ => assert false }
+    match h.get(saved, "cells") { .Num { value } => assert value == -992.0, _ => assert false }
+
+    let kept_props = props(mut h, h.object(), h.object())
+    h.set(kept_props, "rowSpan", .Str { value: "2".clone() })
+    let kept = node(mut h, "td", kept_props.clone(), [])
+    let kept_row = node(mut h, "tr", empty.clone(), [kept.clone()])
+    let kept_table = node(mut h, "table", empty.clone(), [kept_row])
+    let doc2 = h.object()
+    let budget = h.object()
+    h.set(budget, "columns", .Num { value: 50000.0 })
+    h.set(budget, "cells", .Num { value: 0.0 })
+    h.set(doc2, "_spanAllowance", budget)
+    html_to_docx.xml_builder.limit_spans(mut h, kept_table.clone(), doc2.clone(), .Num { value: 0.0 })
+    assert h.get(kept_props, "rowSpan") == html_to_docx.js.str_val("2")
+    let saved2 = h.get(doc2, "_spanAllowance")
+    match h.get(saved2, "cells") { .Num { value } => assert value == 7.0, _ => assert false }
+
+    let orphan = node(mut h, "table", empty.clone(), [node(mut h, "tr", empty.clone(), [node(mut h, "td", props(mut h, h.object(), h.object()), [])])])
+    html_to_docx.xml_builder.limit_spans(mut h, orphan.clone(), .Undefined, .Num { value: 5.0 })
+    assert h.has(orphan, "_spanAllowance")
+}
+
+test "builder table: wholeWidths, colWidthOf and fixed-layout column widths" {
+    let h = html_to_docx.js.Heap.new()
+    let widths = h.list([.Num { value: 10.4 }, .Num { value: 10.4 }])
+    let rounded = html_to_docx.xml_builder.whole_widths(mut h, widths, .Num { value: 21.0 })
+    match h.at(rounded.clone(), 0) { .Num { value } => assert value == 10.0, _ => assert false }
+    match h.at(rounded, 1) { .Num { value } => assert value == 11.0, _ => assert false }
+
+    let clamped = html_to_docx.xml_builder.whole_widths(mut h, h.list([.Num { value: 1.4 }, .Num { value: 0.4 }]), .Num { value: 0.0 })
+    match h.at(clamped.clone(), 0) { .Num { value } => assert value == 1.0, _ => assert false }
+    match h.at(clamped, 1) { .Num { value } => assert value == 0.0, _ => assert false }
+
+    let empty: Vec<html_to_docx.js.Val> = []
+    let none = html_to_docx.xml_builder.whole_widths(mut h, h.list(empty), .Num { value: 100.0 })
+    assert h.len(none) == 0
+
+    let col_props = h.object()
+    h.set(col_props, "width", .Num { value: 100.0 })
+    let col_kids = h.list([])
+    let col = html_to_docx.vdom.vnode(mut h, .Str { value: "col".clone() }, col_props, col_kids)
+    let width = html_to_docx.xml_builder.col_width_of(h, col.clone(), .Num { value: 6000.0 })
+    match width { .Num { value } => assert value == 1500.0, _ => assert false }
+
+    let bad_props = h.object()
+    let bad_style = h.object()
+    h.set(bad_style, "width", .Str { value: "10em".clone() })
+    h.set(bad_props, "style", bad_style)
+    let bad_kids = h.list([])
+    let bad_col = html_to_docx.vdom.vnode(mut h, .Str { value: "col".clone() }, bad_props, bad_kids)
+    assert html_to_docx.xml_builder.col_width_of(h, bad_col, .Num { value: 6000.0 }) is .Undefined
+
+    let style1 = h.object()
+    h.set(style1, "width", .Str { value: "25%".clone() })
+    let col1 = node(mut h, "col", props(mut h, h.object(), style1), [])
+    let style2 = h.object()
+    h.set(style2, "width", .Str { value: "75%".clone() })
+    let col2 = node(mut h, "col", props(mut h, h.object(), style2), [])
+    let group = node(mut h, "colgroup", props(mut h, h.object(), h.object()), [col1, col2])
+    let cell = node(mut h, "td", props(mut h, h.object(), h.object()), [])
+    let row = node(mut h, "tr", props(mut h, h.object(), h.object()), [cell, node(mut h, "td", props(mut h, h.object(), h.object()), [])])
+    let table = node(mut h, "table", props(mut h, h.object(), h.object()), [group, row])
+    let fixed = html_to_docx.xml_builder.table_grid_column_widths_of(mut h, table.clone(), .Num { value: 8640.0 }, true)
+    match h.at(fixed.clone(), 0) { .Num { value } => assert value == 2160.0, _ => assert false }
+    match h.at(fixed, 1) { .Num { value } => assert value == 6480.0, _ => assert false }
+
+    let even = html_to_docx.xml_builder.table_grid_column_widths_of(mut h, table.clone(), .Num { value: 8640.0 }, false)
+    match h.at(even.clone(), 0) { .Num { value } => assert value == 4320.0, _ => assert false }
+    match h.at(even, 1) { .Num { value } => assert value == 4320.0, _ => assert false }
+
+    let zero = html_to_docx.xml_builder.table_grid_column_widths_of(mut h, table, .Num { value: 0.0 }, true)
+    assert h.len(zero) == 0
+}

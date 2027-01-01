@@ -1,0 +1,462 @@
+/// A port of src/utils/image.js, except downloadAndCacheImage and buildImage.
+namespace html_to_docx.image
+
+/// The mime-types 2.1.35 database lookup, in src/mime_db.blood, is MIT licensed:
+/// Copyright (c) 2014 Jonathan Ong, 2015 Douglas Christopher Wilson.
+pub struct ParsedDataUrl { pub mime_type: str, pub base64: str }
+
+pub struct Dimensions { pub width: f64, pub height: f64 }
+
+pub enum SvgInput { Text { value: str }, Bytes { value: Vec<u8> }, Invalid }
+
+// ---------------------------------------------------------------- units
+
+priv fn unit_factor(unit: str) -> f64 {
+    match unit {
+        "cm" => 37.7952755906,
+        "mm" => 3.77952755906,
+        "in" => 96.0,
+        "pt" => 1.33333333333,
+        "pc" => 16.0,
+        "em" => 16.0,
+        "ex" => 8.0,
+        "rem" => 16.0,
+        // The original looks units up in an object, which has this name too; it makes no number.
+        "constructor" => std.f64.NAN,
+        _ => 1.0,
+    }
+}
+
+priv fn convert_svg_unit_to_pixels(value: f64, unit: str) -> f64 {
+    html_to_docx.js.round(value * unit_factor(unit))
+}
+
+// ---------------------------------------------------------------- measureImage
+
+/// The size of a picture in pixels; `.None` when it is no picture.
+pub fn measure_image(image_buffer: [u8]) -> Option<html_to_docx.probe_image_size.Measurement> {
+    let .Some(m) = html_to_docx.probe_image_size.probe_buffer(image_buffer) else { return .None }
+    m.width = convert_svg_unit_to_pixels(m.width, m.w_units)
+    m.height = convert_svg_unit_to_pixels(m.height, m.h_units)
+    .Some(m)
+}
+
+// ---------------------------------------------------------------- base64 / mime
+
+/// `str.substring(0, 50)`, in UTF-16 code units. A cut surrogate becomes an invalid character.
+priv fn first_fifty(s: str) -> str {
+    let out = ""
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < s.len() && units < 50 {
+        let d = std.text.decode_char(s, at)
+        let u: u32 = d.c
+        let width: u64 = if u > 65535 { 2 } else { 1 }
+        if units + width > 50 {
+            out.push("!")
+            break
+        }
+        out.push_char(d.c)
+        units += width
+        at += d.len
+    }
+    out
+}
+
+priv fn b64_value(b: u8) -> Option<u64> {
+    if b >= 65 && b <= 90 { return .Some((b - 65).to_u64()) }
+    if b >= 97 && b <= 122 { return .Some((b - 97).to_u64() + 26) }
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u64() + 52) }
+    if b == 43 || b == 45 { return .Some(62) }
+    if b == 47 || b == 95 { return .Some(63) }
+    .None
+}
+
+/// `Buffer.from(text, 'base64')`: reads both alphabets, skips other characters and stops at the first `=`.
+pub fn bytes_from_base64(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bits: u64 = 0
+    let have: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 61 { break }
+        let .Some(v) = b64_value(b) else { continue }
+        bits = ((bits << 6) | v) & 0xffff
+        have += 6
+        if have >= 8 {
+            have -= 8
+            out.push(((bits >> have) & 255).to_u8())
+        }
+    }
+    out
+}
+
+priv fn atob_error_invalid() -> html_to_docx.Error { .Failed { message: "Invalid character" } }
+priv fn atob_error_length() -> html_to_docx.Error { .Failed { message: "The string to be decoded is not correctly encoded." } }
+
+/// Node's `atob`: forgiving base64 with the two error messages it throws.
+priv fn decode_atob(input: str) -> Vec<u8> fails { html_to_docx.Error } {
+    let clean = ""
+    for c in input.chars() {
+        let u: u32 = c
+        if u == 9 || u == 10 || u == 12 || u == 13 || u == 32 { continue }
+        if u != 61 && (u > 127 || u == 45 || u == 95 || b64_value(u.to_u8()) is .None) { fail atob_error_invalid() }
+        clean.push_char(c)
+    }
+    let digits = clean.len()
+    while digits > 0 && clean.byte(digits - 1) == 61 { digits -= 1 }
+    let pad = clean.len() - digits
+    if pad > 2 || clean[0..digits].contains("=") { fail atob_error_invalid() }
+    if digits % 4 == 1 && (pad == 0 || clean.len() % 4 != 0) { fail atob_error_length() }
+    if pad > 0 && clean.len() % 4 != 0 { fail atob_error_invalid() }
+    bytes_from_base64(clean)
+}
+
+pub fn guess_mime_type_from_base64(base64: str) -> Option<str> fails { html_to_docx.Error } {
+    let bytes = decode_atob(first_fifty(base64))?
+    let signatures: [([u8], str)] = [
+        ([0xffu8, 0xd8, 0xff], "image/jpeg"), ([0x89u8, 0x50, 0x4e, 0x47], "image/png"), ([0x47u8, 0x49, 0x46], "image/gif"),
+        ([0x42u8, 0x4d], "image/bmp"), ([0x49u8, 0x49, 0x2a, 0], "image/tiff"), ([0x4du8, 0x4d, 0, 0x2a], "image/tiff"),
+    ]
+    for (signature, kind) in signatures {
+        if bytes.len() >= signature.len() && bytes[0..signature.len()] == signature { return .Some(kind.clone()) }
+    }
+    .None
+}
+
+/// `path.extname('x.' + source)`, as Node's posix path module computes it.
+priv fn extname_prefixed(source: str) -> str {
+    let path = "x.$source"
+    let start_dot: i64 = -1
+    let start_part: i64 = 0
+    let end: i64 = -1
+    let matched_slash = true
+    let pre_dot_state: i64 = 0
+    let i: i64 = path.len().to_i64() - 1
+    while i >= 0 {
+        let code = path.byte(i.to_u64())
+        if code == 47u8 {
+            if !matched_slash {
+                start_part = i + 1
+                break
+            }
+        } else {
+            if end == -1 {
+                matched_slash = false
+                end = i + 1
+            }
+            if code == 46u8 {
+                if start_dot == -1 { start_dot = i }
+                else if pre_dot_state != 1 { pre_dot_state = 1 }
+            } else if start_dot != -1 {
+                pre_dot_state = -1
+            }
+        }
+        i -= 1
+    }
+    if start_dot == -1 || end == -1 || pre_dot_state == 0 || (pre_dot_state == 1 && start_dot == end - 1 && start_dot == start_part + 1) { return "" }
+    path[start_dot.to_u64()..end.to_u64()].clone()
+}
+
+priv fn mime_lookup(source: str) -> Option<str> {
+    if source.is_empty() { return .None }
+    let ext = extname_prefixed(source)
+    if ext.len() < 2 { return .None }
+    let name = std.text.lower(ext[1..ext.len()].clone())
+    if name.is_empty() { return .None }
+    html_to_docx.mime_db.lookup(name)
+}
+
+pub fn get_mime_type(source: str, base64: str) -> Option<str> fails { html_to_docx.Error } {
+    if mime_lookup(source) is .Some(kind) { return .Some(kind) }
+    if base64.is_empty() { .None } else { guess_mime_type_from_base64(base64)? }
+}
+
+// ---------------------------------------------------------------- data URL / SVG check
+
+pub fn parse_data_url(data_url: str) -> Option<ParsedDataUrl> {
+    if !data_url.starts_with("data:") { return .None }
+    let at: u64 = 5
+    let mime_start = at
+    while at < data_url.len() {
+        let b = data_url.byte(at)
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 43 || b == 47 { at += 1 } else { break }
+    }
+    if at == mime_start { return .None }
+    if !data_url[at..data_url.len()].starts_with(";base64,") { return .None }
+    let mime = data_url[mime_start..at].clone()
+    at += 8
+    if at >= data_url.len() { return .None }
+    let rest = data_url[at..data_url.len()].clone()
+    for c in rest.chars() {
+        let u: u32 = c
+        if u == 10 || u == 13 || u == 0x2028 || u == 0x2029 { return .None }
+    }
+    .Some(ParsedDataUrl { mime_type: mime, base64: rest })
+}
+
+pub fn is_svg(value: html_to_docx.js.Val) -> bool {
+    let .Str(raw) = value else { return false }
+    if raw.is_empty() { return false }
+    let normalized = html_to_docx.js.trim(std.text.lower(raw))
+    normalized == "image/svg+xml" || normalized == "image/svg" || normalized == ".svg" || normalized == "svg" || normalized.ends_with(".svg")
+}
+
+// ---------------------------------------------------------------- parseSVGDimensions
+
+priv struct DimMatch { value: f64, unit: str }
+
+priv fn digit_or_dot(b: u8) -> bool { (b >= 48 && b <= 57) || b == 46 }
+
+priv fn match_dimension(s: str, word: str) -> Option<DimMatch> {
+    let i: u64 = 0
+    while i + word.len() <= s.len() {
+        if html_to_docx.js.word_at(s, i, word) {
+            let j = html_to_docx.js.skip_space(s, i + word.len())
+            if j < s.len() && s.byte(j) == 61u8 {
+                j = html_to_docx.js.skip_space(s, j + 1)
+                if j < s.len() && (s.byte(j) == 34u8 || s.byte(j) == 39u8) { j += 1 }
+                if j < s.len() && digit_or_dot(s.byte(j)) {
+                    let digits_start = j
+                    while j < s.len() && digit_or_dot(s.byte(j)) { j += 1 }
+                    let digits_end = j
+                    let unit_start = j
+                    while j < s.len() {
+                        let b = s.byte(j)
+                        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 37u8 { j += 1 } else { break }
+                    }
+                    let value = html_to_docx.js.parse_float(s[digits_start..digits_end].clone())
+                    let raw_unit = s[unit_start..j].clone()
+                    let unit = if raw_unit.is_empty() { "px" } else { std.text.lower(raw_unit) }
+                    return .Some(DimMatch { value: value, unit: unit })
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn find_viewbox(s: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 7 <= s.len() {
+        if html_to_docx.js.word_at(s, i, "viewbox") {
+            let j = html_to_docx.js.skip_space(s, i + 7)
+            if j < s.len() && s.byte(j) == 61u8 {
+                let after_equals = j + 1
+                j = html_to_docx.js.skip_space(s, after_equals)
+                let spaced = j > after_equals
+                if j < s.len() && (s.byte(j) == 34u8 || s.byte(j) == 39u8) { j += 1 }
+                let start = j
+                while j < s.len() {
+                    let b = s.byte(j)
+                    if (b >= 48 && b <= 57) || b == 46u8 || b == 45u8 {
+                        j += 1
+                    } else {
+                        let d = std.text.decode_char(s, j)
+                        if html_to_docx.js.is_space(d.c) { j += d.len } else { break }
+                    }
+                }
+                if j > start { return .Some(s[start..j].clone()) }
+                // The pattern then takes the white space before it for the value, and looks no further.
+                if spaced { return .Some("") }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn split_ws(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.is_empty() {
+        out.push("")
+        return out
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if html_to_docx.js.is_space(d.c) {
+            out.push(s[start..i].clone())
+            let j = i
+            let done = false
+            while !done && j < s.len() {
+                let e = std.text.decode_char(s, j)
+                if html_to_docx.js.is_space(e.c) { j += e.len } else { done = true }
+            }
+            i = j
+            start = i
+        } else {
+            i += d.len
+        }
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+priv fn truthy_number(n: f64) -> bool { n != 0.0 && !std.f64.is_nan(n) }
+
+pub fn parse_svg_dimensions(svg_string: str) -> Dimensions {
+    let width: f64 = std.f64.NAN
+    let height: f64 = std.f64.NAN
+    if match_dimension(svg_string, "width") is .Some(m) {
+        width = convert_svg_unit_to_pixels(m.value, m.unit)
+    }
+    if match_dimension(svg_string, "height") is .Some(m) {
+        height = convert_svg_unit_to_pixels(m.value, m.unit)
+    }
+    if !truthy_number(width) || !truthy_number(height) {
+        if find_viewbox(svg_string) is .Some(raw) {
+            let parts = split_ws(html_to_docx.js.trim(raw))
+            if parts.len() == 4 {
+                let vb_width = html_to_docx.js.parse_float(parts[2].clone())
+                let vb_height = html_to_docx.js.parse_float(parts[3].clone())
+                if !truthy_number(width) && truthy_number(height) && truthy_number(vb_width) && truthy_number(vb_height) {
+                    width = html_to_docx.js.round((height * vb_width) / vb_height)
+                } else if truthy_number(width) && !truthy_number(height) && truthy_number(vb_width) && truthy_number(vb_height) {
+                    height = html_to_docx.js.round((width * vb_height) / vb_width)
+                } else if !truthy_number(width) && !truthy_number(height) {
+                    width = html_to_docx.js.round(vb_width)
+                    height = html_to_docx.js.round(vb_height)
+                }
+            }
+        }
+    }
+    Dimensions {
+        width: if truthy_number(width) { width } else { 300.0 },
+        height: if truthy_number(height) { height } else { 150.0 },
+    }
+}
+
+// ---------------------------------------------------------------- convertSVGtoPNG
+
+priv fn is_base64_text(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != 61 && (b == 45 || b == 95 || b64_value(b) is .None) { return false }
+    }
+    !s.is_empty()
+}
+
+/// A side of the picture, as sharp reads it: what does not fit 32 bits is no side.
+priv fn size_option(h: html_to_docx.js.Heap, options: html_to_docx.js.Val, name: str) -> Option<u64> fails { html_to_docx.Error } {
+    let v = h.get(options, name)
+    if v.nullish() { return .None }
+    if v is .Num(n) {
+        if n > 2147483647.0 && std.f64.is_finite(n) { return .None }
+        if n >= 1.0 && n == std.f64.floor(n) && std.f64.is_finite(n) { return .Some(n.to_u64()) }
+    }
+    fail .Failed { message: "Expected positive integer for $name but received ${h.text(v)} of type ${if v is .Num(_) { "number" } else { "string" }}" }
+}
+
+priv fn rasterize(h: html_to_docx.js.Heap, input: SvgInput, options: html_to_docx.js.Val) -> Vec<u8> needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let svg_buffer: Vec<u8> = match input {
+        .Text { value } => if is_base64_text(value) { bytes_from_base64(value) } else { std.bytes.of_str(value) },
+        .Bytes { value } => value.clone(),
+        .Invalid => fail .Failed { message: "Invalid SVG input type" },
+    }
+    if svg_buffer.is_empty() { fail failed("Input Buffer is empty") }
+    let density: u64 = match h.get(options, "density") {
+        .Undefined | .Null => 72,
+        .Num(n) => if n >= 1.0 && n <= 100000.0 { n.to_u64() } else {
+            fail .Failed { message: "Expected number between 1 and 100000 for density but received ${html_to_docx.js.number_text(n)} of type number" }
+        },
+        _ => fail failed("A number was expected"),
+    }
+    let width: Option<u64> = .None
+    let height: Option<u64> = .None
+    if h.get(options, "width").truthy() || h.get(options, "height").truthy() {
+        width = size_option(h, options, "width")?
+        height = size_option(h, options, "height")?
+    }
+    let svg = std.bytes.of_str("<svg")
+    if std.bytes.find(svg_buffer, 0, svg_buffer.len(), svg) == svg_buffer.len() {
+        fail .Failed { message: "Input buffer contains unsupported image format" }
+    }
+    html_to_docx.Host.rasterize(svg_buffer, width, height, density)?
+}
+
+pub fn convert_svg_to_png(h: html_to_docx.js.Heap, input: SvgInput, options: html_to_docx.js.Val) -> Vec<u8> needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    rasterize(h, input, options) catch {
+        html_to_docx.Error.Failed { message } => fail .Failed { message: "Failed to convert SVG to PNG: $message" },
+        e => fail e,
+    }
+}
+
+// ---------------------------------------------------------------- downloadImageToBase64
+
+priv fn failed(message: str) -> html_to_docx.Error { .Failed { message: message.clone() } }
+
+/// What the Host may be asked for, with the messages of `downloadOptions` and axios: http and https, whatever
+/// the text says, and nothing that names this machine or its private network. The Host checks the address a
+/// name stands for, and every redirect.
+priv fn check_url(url: str, allow_private_network: bool) fails { html_to_docx.Error } {
+    let parsed = std.url.parse(url) catch { _ => fail failed(if allow_private_network { "Invalid URL" } else { "Invalid image URL" }) }
+    if !allow_private_network {
+        let host = parsed.host.replace("[", "").replace("]", "")
+        // Of a host that is a name, `is_private_address` says true.
+        let is_ip = host.contains(":") || is_ipv4(host)
+        let name = std.text.ascii_lower_str(".$host")
+        if (is_ip && html_to_docx.private_network.is_private_address(host)) || name.ends_with(".localhost") || name.ends_with(".localhost.") {
+            fail failed("$host is on a private network (see imageProcessing.allowPrivateNetwork)")
+        }
+    }
+    if parsed.scheme == "file" { fail failed("protocol mismatch") }
+    if parsed.scheme != "http" && parsed.scheme != "https" { fail failed("Unsupported protocol ${parsed.scheme}:") }
+    // The parser reads `http:/a` and `http:\\\\a` as `http://a`; another one may not.
+    let text = ""
+    for c in url.chars() { let u: u32 = c; if u > 32 || (u == 32 && !text.is_empty()) { text.push_char(c) } }
+    if !html_to_docx.js.word_at(text, 0, "${parsed.scheme}://") { fail failed("Invalid URL: missing \"//\" after protocol") }
+}
+
+/// The parser writes every IPv4 address as four decimal numbers.
+priv fn is_ipv4(host: str) -> bool {
+    for i in 0..host.len() { if host.byte(i) != 46 && (host.byte(i) < 48 || host.byte(i) > 57) { return false } }
+    !host.is_empty()
+}
+
+/// Downloads an image as base64. `requests` gets the request, also when it is refused here.
+pub fn download_image_to_base64(
+    url: str,
+    timeout: u64,
+    max_size: u64,
+    allow_private_network: bool,
+    attempt: u64,
+    mut requests: Vec<html_to_docx.Request>,
+) -> str needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let request = html_to_docx.Request { url: url.clone(), timeout_ms: timeout, max_bytes: max_size, allow_private_network }
+    requests.push(request.clone())
+    let is_data = html_to_docx.js.word_at(url, html_to_docx.js.skip_space(url, 0), "data:")
+    if !is_data { check_url(url, allow_private_network)? }
+    let answer = html_to_docx.Host.download(request, attempt)?
+    if answer.body.len() > max_size {
+        fail failed("${if is_data { "" } else { "Network error: " }}maxContentLength size of $max_size exceeded")
+    }
+    if answer.body.is_empty() { fail failed("Empty response data received") }
+    std.enc.base64_str(answer.body, .Standard)
+}
+
+/// What `measureImage` gives, as the object that the original passes on.
+pub fn measurement_val(mut h: html_to_docx.js.Heap, m: html_to_docx.probe_image_size.Measurement) -> html_to_docx.js.Val {
+    let out = h.object()
+    h.set(out, "width", .Num(m.width))
+    h.set(out, "height", .Num(m.height))
+    h.set(out, "type", .Str(m.kind.clone()))
+    h.set(out, "mime", .Str(m.mime.clone()))
+    h.set(out, "wUnits", .Str(m.w_units.clone()))
+    h.set(out, "hUnits", .Str(m.h_units.clone()))
+    if m.include_variants {
+        let list: Vec<html_to_docx.js.Val> = []
+        for v in m.variants {
+            let item = h.object()
+            h.set(item, "width", .Num(v.width))
+            h.set(item, "height", .Num(v.height))
+            list.push(item)
+        }
+        let value = h.list(list)
+        h.set(out, "variants", value)
+    }
+    if m.orientation is .Some(o) { h.set(out, "orientation", .Num(o.to_f64())) }
+    out
+}

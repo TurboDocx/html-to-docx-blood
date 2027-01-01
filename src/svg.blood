@@ -1,0 +1,167 @@
+/// A port of src/utils/svg.js.
+namespace html_to_docx.svg
+
+/// A text of an XML element.
+pub fn escape_text(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+/// `escapeAttribute(value)`
+pub fn escape_attribute(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> str {
+    escape_text(h.text(value)).replace("\"", "&quot;")
+}
+
+/// `serializeVNodeToSVG(vNode, isRoot = false)`
+pub fn serialize_vnode_to_svg(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, is_root: html_to_docx.js.Val) -> str {
+    if !v_node.truthy() { return "" }
+    let tag_value = h.get(v_node, "tagName")
+    if !tag_value.truthy() { return "" }
+    let tag = h.text(tag_value)
+    let root = if is_root is .Undefined { false } else { is_root.truthy() }
+    let properties = h.get(v_node, "properties")
+    let attributes = h.get(properties, "attributes")
+    let style = h.get(properties, "style")
+    let out = std.text.Builder.new()
+    out.push_str("<$tag")
+    if root && tag == "svg" && !h.get(attributes, "xmlns").truthy() {
+        out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"")
+    }
+    for key in h.keys(attributes) {
+        let value = h.get(attributes, key)
+        if value.truthy() {
+            out.push_str(" ${key}=\"${escape_attribute(h, value)}\"")
+        }
+    }
+    let styles: Vec<str> = []
+    for key in h.keys(style) { styles.push("$key:${h.text(h.get(style, key))}") }
+    if !styles.is_empty() { out.push_str(" style=\"${escape_attribute(h, .Str(std.text.join(styles, ";")))}\"") }
+    let children = h.items(h.get(v_node, "children"))
+    if children.len() == 0 {
+        if tag is "g" | "title" | "desc" | "defs" | "text" {
+            out.push_str("></$tag>")
+        } else {
+            out.push_str(" />")
+        }
+    } else {
+        out.push_str(">")
+        for child in children {
+            if child is .Str { value: raw } {
+                out.push_str(escape_text(raw))
+            } else if h.get(child, "text").truthy() {
+                out.push_str(escape_text(h.text(h.get(child, "text"))))
+            } else if h.get(child, "tagName").truthy() {
+                out.push_str(serialize_vnode_to_svg(h, child, .Bool { value: false }))
+            }
+        }
+        out.push_str("</$tag>")
+    }
+    out.finish()
+}
+
+/// `parseInt(String(value).replace(/[^\d.]/g, ''), 10)`, or nothing for a value that is falsy.
+priv fn read_length(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> f64 {
+    if !value.truthy() { return std.f64.NAN }
+    let digits = ""
+    for c in h.text(value).chars() { if c >= '0' && c <= '9' || c == '.' { digits.push_char(c) } }
+    html_to_docx.js.parse_int(digits)
+}
+
+/// The size from the `style`, the attribute or the place in the `viewBox`.
+priv fn read_size(h: html_to_docx.js.Heap, properties: html_to_docx.js.Val, name: str, place: u64) -> f64 {
+    let attributes = h.get(properties, "attributes")
+    let size = read_length(h, h.get(h.get(properties, "style"), name))
+    if std.f64.is_nan(size) { size = read_length(h, h.get(attributes, name)) }
+    if size != 0.0 && !std.f64.is_nan(size) { return size }
+    let view_box = h.get(attributes, "viewBox")
+    if !view_box.truthy() { return size }
+    let parts: Vec<str> = []
+    for part in html_to_docx.math.collapse_space(html_to_docx.js.trim(h.text(view_box))).split(" ") { parts.push(part.clone()) }
+    if parts.len() != 4 { return size }
+    let shown = html_to_docx.js.parse_float(parts[place])
+    if shown > 0.0 { html_to_docx.js.round(shown) } else { size }
+}
+
+/// `text.substring(0, 200)`; half a character at the end is shown as a replacement.
+priv fn preview_of(text: str) -> str {
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < text.len() && units < 200 {
+        let d = std.text.decode_char(text, at)
+        units += if d.c > 65535 { 2 } else { 1 }
+        if units > 200 { return "${text[0..at]}\u{fffd}" }
+        at += d.len
+    }
+    text[0..at].clone()
+}
+
+priv fn error_display(e: html_to_docx.Error) -> str {
+    match e {
+        .Failed { message } => "Error: $message",
+        .NotImplemented => "NotImplemented".clone(),
+    }
+}
+
+priv fn build_svg_element_checked(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let image_processing = d.heap.get(d.this, "imageProcessing")
+    let verbose_logging = d.heap.get(options, "verboseLogging").truthy() || d.heap.get(image_processing, "verboseLogging").truthy()
+
+    // The sanitizer runs whatever `svgSanitization` is: the original reads `false` as not set.
+    let sanitize_options = d.heap.object()
+    d.heap.set(sanitize_options, "verboseLogging", .Bool { value: verbose_logging })
+    d.heap.set(sanitize_options, "enabled", .Bool { value: true })
+    let logs: Vec<html_to_docx.Log> = []
+    let sanitized = html_to_docx.svg_sanitizer.sanitize_svg_vnode(mut d.heap, v_node, sanitize_options, mut logs)
+    for item in logs { d.log(item.level, item.message) }
+    if !sanitized.truthy() {
+        d.log("error", "[ERROR] buildSVGElement: SVG element was blocked by sanitizer")
+        return .None
+    }
+    if verbose_logging { d.log("log", "[SVG] Sanitization completed successfully") }
+
+    let svg_string = serialize_vnode_to_svg(d.heap, sanitized, .Bool { value: true })
+    if html_to_docx.js.trim(svg_string.clone()).is_empty() {
+        d.log("error", "[ERROR] buildSVGElement: Failed to serialize SVG element")
+        return .None
+    }
+
+    if verbose_logging {
+        let warnings = html_to_docx.svg_sanitizer.validate_svg_string(.Str { value: svg_string.clone() })
+        if !warnings.is_empty() {
+            let quoted = [std.json.encode(std.json.Value.Str { value: warning.clone() }) for warning in warnings]
+            d.log("warn", "[SVG] Validation warnings: [${std.text.join(quoted, ",")}]")
+        }
+        d.log("log", "[DEBUG] Serialized SVG (${html_to_docx.js.length(svg_string)} chars): ${preview_of(svg_string)}...")
+    }
+
+    let base64_svg = std.enc.base64_str(std.bytes.of_str(svg_string.clone()), .Standard)
+    let data_uri = "data:image/svg+xml;base64,$base64_svg"
+
+    let properties = d.heap.get(v_node, "properties")
+    let width = read_size(d.heap, properties, "width", 2)
+    let height = read_size(d.heap, properties, "height", 3)
+
+    let img_properties = d.heap.object()
+    d.heap.set(img_properties, "src", .Str { value: data_uri.clone() })
+    let title = d.heap.get(d.heap.get(properties, "attributes"), "title")
+    if title.truthy() {
+        d.heap.set(img_properties, "alt", title)
+    } else {
+        d.heap.set(img_properties, "alt", .Str { value: "SVG image".clone() })
+    }
+    if width != 0.0 && !std.f64.is_nan(width) { d.heap.set(img_properties, "width", .Num { value: width }) }
+    if height != 0.0 && !std.f64.is_nan(height) { d.heap.set(img_properties, "height", .Num { value: height }) }
+    let img = d.heap.object()
+    d.heap.set(img, "tagName", .Str { value: "img".clone() })
+    d.heap.set(img, "properties", img_properties)
+    html_to_docx.image.build_image(mut d, img, maximum_width, options)?
+}
+
+/// `buildSVGElement(...)`
+pub fn build_svg_element(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } {
+    build_svg_element_checked(mut d, v_node, maximum_width, options) catch {
+        e => {
+            d.log("error", "[ERROR] buildSVGElement: Error processing inline SVG: ${error_display(e)}")
+            .None
+        },
+    }
+}

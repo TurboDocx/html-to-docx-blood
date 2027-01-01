@@ -1,0 +1,895 @@
+/// Lines 2798 to 3168 and 5989 to 6460 of src/helpers/xml-builder.js, ported. The size of a picture, and its drawing.
+namespace html_to_docx.xml_builder
+
+// ---------------------------------------------------------------- helpers
+
+priv fn val_is_str(v: html_to_docx.js.Val, s: str) -> bool {
+    match v { .Str(t) => t == s, _ => false }
+}
+
+priv fn js_max(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a >= b { a } else { b }
+}
+
+priv fn js_min(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a <= b { a } else { b }
+}
+
+priv fn opt_truthy(v: Option<f64>) -> bool {
+    match v {
+        .Some(n) => n != 0.0 && !std.f64.is_nan(n),
+        .None => false,
+    }
+}
+
+priv fn opt_value(v: Option<f64>) -> f64 {
+    match v {
+        .Some(n) => n,
+        .None => std.f64.NAN,
+    }
+}
+
+priv fn has_dimension_units_text(s: str) -> bool {
+    if html_to_docx.unit_conversion.pixel_match(s) is .Some(_) { return true }
+    if html_to_docx.unit_conversion.percentage_match(s) is .Some(_) { return true }
+    if html_to_docx.unit_conversion.point_match(s) is .Some(_) { return true }
+    if html_to_docx.unit_conversion.cm_match(s) is .Some(_) { return true }
+    html_to_docx.unit_conversion.inch_match(s) is .Some(_)
+}
+
+// ---------------------------------------------------------------- sizes and attributes
+
+priv fn number_text(h: html_to_docx.js.Heap, s: str) -> f64 { h.number(.Str(s.clone())) }
+
+pub fn calculate_absolute_values(
+    h: html_to_docx.js.Heap,
+    attribute: html_to_docx.js.Val,
+    original_attribute_in_emu: html_to_docx.js.Val,
+) -> html_to_docx.js.Val {
+    if val_is_str(attribute, "auto") { return original_attribute_in_emu.clone() }
+    let text = h.text(attribute)
+    if html_to_docx.unit_conversion.pixel_match(text.clone()) is .Some(value) {
+        return .Num(html_to_docx.unit_conversion.pixel_to_emu(number_text(h, value)))
+    }
+    if html_to_docx.unit_conversion.percentage_match(text.clone()) is .Some(value) {
+        let percentage = number_text(h, value)
+        let original = h.number(original_attribute_in_emu.clone())
+        return .Num(html_to_docx.js.round((percentage / 100.0) * original))
+    }
+    if html_to_docx.unit_conversion.point_match(text.clone()) is .Some(value) {
+        return .Num(html_to_docx.unit_conversion.twip_to_emu(html_to_docx.unit_conversion.point_to_twip(number_text(h, value))))
+    }
+    if html_to_docx.unit_conversion.cm_match(text.clone()) is .Some(value) {
+        return .Num(html_to_docx.unit_conversion.twip_to_emu(html_to_docx.unit_conversion.cm_to_twip(number_text(h, value))))
+    }
+    if html_to_docx.unit_conversion.inch_match(text.clone()) is .Some(value) {
+        return .Num(html_to_docx.unit_conversion.twip_to_emu(html_to_docx.unit_conversion.inch_to_twip(number_text(h, value))))
+    }
+    original_attribute_in_emu.clone()
+}
+
+// A crop side in thousandths of a percent: a quarter cut off is 25000.
+pub fn crop_units(h: html_to_docx.js.Heap, fraction: html_to_docx.js.Val) -> f64 {
+    let value = if fraction.truthy() { h.number(fraction) } else { 0.0 }
+    html_to_docx.js.round(value * 100000.0)
+}
+
+priv fn crop_units_number(fraction: f64) -> f64 {
+    let value = if fraction == 0.0 || std.f64.is_nan(fraction) { 0.0 } else { fraction }
+    html_to_docx.js.round(value * 100000.0)
+}
+
+priv fn crop_side(h: html_to_docx.js.Heap, html_attributes: html_to_docx.js.Val, name: str) -> f64 {
+    let value = h.number(h.get(html_attributes, "data-crop-${name}"))
+    if std.f64.is_finite(value) && value >= 0.0 && value < 1.0 { value } else { 0.0 }
+}
+
+// What the author cut off each side of a picture, as fractions of it (`data-crop-*`).
+pub fn image_crop_of(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let html_attributes = h.get(h.get(v_node, "properties"), "attributes")
+    let top = crop_side(h, html_attributes.clone(), "top")
+    let right = crop_side(h, html_attributes.clone(), "right")
+    let bottom = crop_side(h, html_attributes.clone(), "bottom")
+    let left = crop_side(h, html_attributes.clone(), "left")
+    let mut_left = left
+    let mut_right = right
+    let mut_top = top
+    let mut_bottom = bottom
+    if crop_units_number(mut_left) + crop_units_number(mut_right) >= 100000.0 {
+        mut_left = 0.0
+        mut_right = 0.0
+    }
+    if crop_units_number(mut_top) + crop_units_number(mut_bottom) >= 100000.0 {
+        mut_top = 0.0
+        mut_bottom = 0.0
+    }
+    let crop = h.object()
+    h.set(crop, "top", .Num(mut_top))
+    h.set(crop, "right", .Num(mut_right))
+    h.set(crop, "bottom", .Num(mut_bottom))
+    h.set(crop, "left", .Num(mut_left))
+    crop
+}
+
+// The line around a picture (`data-border-width` in px, `data-border-color`), or null for none.
+pub fn image_border_of(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let html_attributes = h.get(h.get(v_node, "properties"), "attributes")
+    let width = h.number(h.get(html_attributes.clone(), "data-border-width"))
+    let color = h.get(html_attributes, "data-border-color")
+    if std.f64.is_finite(width) && width > 0.0 && color.truthy() {
+        let border = h.object()
+        h.set(border, "width", .Num(width))
+        h.set(border, "color", .Str(html_to_docx.color_conversion.fixup_color_code(h.text(color))))
+        return border
+    }
+    .Null
+}
+
+priv fn wrap_is_placed(v: html_to_docx.js.Val) -> bool {
+    match v {
+        .Str(s) => s == "left" || s == "right" || s == "behind" || s == "front",
+        _ => false,
+    }
+}
+
+priv fn placement_px(h: html_to_docx.js.Heap, html_attributes: html_to_docx.js.Val, name: str, fallback: f64) -> f64 {
+    let value = h.number(h.get(html_attributes, name))
+    if std.f64.is_finite(value) { value } else { fallback }
+}
+
+// Where a picture sits against its text: a wrap, its gap from the text, its position and offsets.
+pub fn image_placement_of(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let html_attributes = h.get(h.get(v_node, "properties"), "attributes")
+    let wrap = h.get(html_attributes.clone(), "data-wrap")
+    if !wrap_is_placed(wrap.clone()) { return .Null }
+    let gap = js_max(0.0, js_min(48.0, placement_px(h, html_attributes.clone(), "data-wrap-gap", 12.0)))
+    let position = if val_is_str(h.get(html_attributes.clone(), "data-position"), "page") { "page" } else { "text" }
+    let x = placement_px(h, html_attributes.clone(), "data-x", 0.0)
+    let y = placement_px(h, html_attributes, "data-y", 0.0)
+    let out = h.object()
+    h.set(out, "wrap", wrap)
+    h.set(out, "gap", .Num(gap))
+    h.set(out, "position", .Str(position.clone()))
+    h.set(out, "x", .Num(x))
+    h.set(out, "y", .Num(y))
+    out
+}
+
+// The picture's own transparency (`data-transparency`, 0-100), or 0.
+pub fn image_transparency_of(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> f64 {
+    let html_attributes = h.get(h.get(v_node, "properties"), "attributes")
+    let value = h.number(h.get(html_attributes, "data-transparency"))
+    if std.f64.is_finite(value) && value > 0.0 {
+        if value < 100.0 { value } else { 100.0 }
+    } else { 0.0 }
+}
+
+/// Computes the final dimensions for an image in EMU units for DOCX rendering.
+pub fn compute_image_dimensions(
+    mut h: html_to_docx.js.Heap,
+    v_node: html_to_docx.js.Val,
+    attributes: html_to_docx.js.Val,
+    browser_layout: bool,
+) {
+    // Its crop and border ride along to the picture's markup, with where it sits and its transparency.
+    let picture_of: html_to_docx.js.Val = if browser_layout { v_node.clone() } else { .Null }
+    let crop = image_crop_of(mut h, picture_of.clone())
+    h.set(attributes.clone(), "crop", crop)
+    let border = image_border_of(mut h, picture_of.clone())
+    h.set(attributes.clone(), "border", border)
+    let placement = image_placement_of(mut h, picture_of.clone())
+    h.set(attributes.clone(), "placement", placement)
+    let transparency = image_transparency_of(h, picture_of)
+    h.set(attributes.clone(), "transparency", .Num(transparency))
+
+    let maximum_width = h.number(h.get(attributes.clone(), "maximumWidth"))
+    let maximum_height = h.number(h.get(attributes.clone(), "maximumHeight"))
+    let original_width = h.number(h.get(attributes.clone(), "originalWidth"))
+    let original_height = h.number(h.get(attributes.clone(), "originalHeight"))
+    let aspect_ratio = if original_height > 0.0 { original_width / original_height } else { 1.0 }
+    let border_value = h.get(attributes.clone(), "border")
+    let border_reach_in_emu = if browser_layout && border_value.truthy() {
+        let width = h.number(h.get(border_value, "width"))
+        2.0 * html_to_docx.unit_conversion.pixel_to_emu(width)
+    } else { 0.0 }
+    let maximum_width_in_emu = js_max(0.0, html_to_docx.unit_conversion.twip_to_emu(maximum_width) - border_reach_in_emu)
+    let original_width_in_emu = html_to_docx.unit_conversion.pixel_to_emu(original_width)
+    let original_height_in_emu = html_to_docx.unit_conversion.pixel_to_emu(original_height)
+    let original_width_emu = original_width_in_emu
+    let original_height_emu = original_height_in_emu
+    if original_width_emu > maximum_width_in_emu {
+        original_width_emu = maximum_width_in_emu
+        original_height_emu = html_to_docx.js.round(original_width_emu / aspect_ratio)
+    }
+    let modified_height: Option<f64> = .None
+    let modified_width: Option<f64> = .None
+    let modified_max_height: Option<f64> = .None
+    let modified_max_width: Option<f64> = .None
+
+    // Check for HTML width and height attributes first.
+    let html_attributes = h.get(h.get(v_node.clone(), "properties"), "attributes")
+    if html_attributes.truthy() {
+        let html_width = h.get(html_attributes.clone(), "width")
+        let html_height = h.get(html_attributes, "height")
+        if html_width.truthy() {
+            let width_text = h.text(html_width)
+            let width_with_units = if has_dimension_units_text(width_text.clone()) { width_text } else { "${width_text}px" }
+            let value = calculate_absolute_values(h, .Str(width_with_units), .Num(original_width_emu))
+            modified_width = .Some(h.number(value))
+        }
+        if html_height.truthy() {
+            let height_text = h.text(html_height)
+            let height_with_units = if has_dimension_units_text(height_text.clone()) { height_text } else { "${height_text}px" }
+            let value = calculate_absolute_values(h, .Str(height_with_units), .Num(original_height_emu))
+            modified_height = .Some(h.number(value))
+        }
+        if opt_truthy(modified_width) && !opt_truthy(modified_height) {
+            modified_height = .Some(html_to_docx.js.round(opt_value(modified_width) / aspect_ratio))
+        } else if opt_truthy(modified_height) && !opt_truthy(modified_width) {
+            modified_width = .Some(html_to_docx.js.round(opt_value(modified_height) * aspect_ratio))
+        }
+    }
+
+    let style = h.get(h.get(v_node, "properties"), "style")
+    if style.truthy() {
+        let style_width = h.get(style.clone(), "width")
+        let style_height = h.get(style.clone(), "height")
+        let style_max_width = h.get(style.clone(), "max-width")
+        let style_max_height = h.get(style, "max-height")
+
+        // style - width
+        if style_width.truthy() {
+            let text = h.text(style_width.clone())
+            let value = calculate_absolute_values(h, .Str(text), .Num(original_width_emu))
+            modified_width = .Some(h.number(value))
+            if val_is_str(style_width, "auto") && val_is_str(style_height.clone(), "auto") {
+                modified_height = .Some(original_height_emu)
+            }
+        }
+
+        // style - height
+        if style_height.truthy() {
+            let text = h.text(style_height.clone())
+            let value = calculate_absolute_values(h, .Str(text.clone()), .Num(original_height_emu))
+            modified_height = .Some(h.number(value))
+            if !val_is_str(style_height.clone(), "auto") {
+                if html_to_docx.unit_conversion.percentage_match(text).is_some() {
+                    if !opt_truthy(modified_width) {
+                        modified_width = .Some(html_to_docx.js.round(opt_value(modified_height) * aspect_ratio))
+                    }
+                }
+            } else {
+                if opt_truthy(modified_width) {
+                    if !opt_truthy(modified_height) {
+                        modified_height = .Some(html_to_docx.js.round(opt_value(modified_width) / aspect_ratio))
+                    }
+                } else {
+                    modified_width = .Some(original_width_emu)
+                }
+            }
+        }
+
+        // style - max width
+        if style_max_width.truthy() {
+            let value = calculate_absolute_values(h, .Str(h.text(style_max_width)), .Num(original_width_emu))
+            modified_max_width = .Some(h.number(value))
+            if opt_truthy(modified_width) {
+                let width_now = opt_value(modified_width)
+                let max_width_now = opt_value(modified_max_width)
+                modified_width = .Some(if width_now > max_width_now { max_width_now } else { width_now })
+            } else {
+                modified_width = modified_max_width
+            }
+        }
+
+        // style - max height
+        if style_max_height.truthy() {
+            let value = calculate_absolute_values(h, .Str(h.text(style_max_height)), .Num(original_height_emu))
+            modified_max_height = .Some(h.number(value))
+            if opt_truthy(modified_height) {
+                let height_now = opt_value(modified_height)
+                let max_height_now = opt_value(modified_max_height)
+                modified_height = .Some(if height_now > max_height_now { max_height_now } else { height_now })
+            } else {
+                modified_height = modified_max_height
+            }
+        }
+        if opt_truthy(modified_width) && !opt_truthy(modified_height) {
+            modified_height = .Some(html_to_docx.js.round(opt_value(modified_width) / aspect_ratio))
+        } else if opt_truthy(modified_height) && !opt_truthy(modified_width) {
+            modified_width = .Some(html_to_docx.js.round(opt_value(modified_height) * aspect_ratio))
+        }
+
+        // Fallback for images with non-dimensional CSS styles.
+        if !opt_truthy(modified_width) || !opt_truthy(modified_height) {
+            if !opt_truthy(modified_width) { modified_width = .Some(original_width_emu) }
+            if !opt_truthy(modified_height) { modified_height = .Some(original_height_emu) }
+        }
+    } else {
+        if !opt_truthy(modified_width) { modified_width = .Some(original_width_emu) }
+        if !opt_truthy(modified_height) { modified_height = .Some(original_height_emu) }
+    }
+
+    // Final safety net: ensure dimensions are never undefined.
+    if modified_width.is_none() || modified_height.is_none() {
+        if modified_width.is_none() { modified_width = .Some(original_width_emu) }
+        if modified_height.is_none() { modified_height = .Some(original_height_emu) }
+    }
+
+    // Never wider than its box, keeping its proportions.
+    if browser_layout && maximum_width_in_emu > 0.0 && opt_value(modified_width) > maximum_width_in_emu {
+        modified_height = .Some(html_to_docx.js.round((opt_value(modified_height) * maximum_width_in_emu) / opt_value(modified_width)))
+        modified_width = .Some(maximum_width_in_emu)
+    }
+    // Nor taller than the page's text area.
+    let maximum_height_in_emu = js_max(0.0, html_to_docx.unit_conversion.twip_to_emu(maximum_height) - border_reach_in_emu)
+    if browser_layout && maximum_height_in_emu > 0.0 && opt_value(modified_height) > maximum_height_in_emu {
+        modified_width = .Some(html_to_docx.js.round((opt_value(modified_width) * maximum_height_in_emu) / opt_value(modified_height)))
+        modified_height = .Some(maximum_height_in_emu)
+    }
+
+    h.set(attributes.clone(), "width", .Num(opt_value(modified_width)))
+    h.set(attributes, "height", .Num(opt_value(modified_height)))
+}
+
+/// Process an image source and return validated image properties.
+pub fn process_image_source(
+    mut d: html_to_docx.docx_document.Docx,
+    v_node: html_to_docx.js.Val,
+    image_source: html_to_docx.js.Val,
+    log_context: str,
+) -> html_to_docx.js.Val needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let base64_string: Option<str> = .None
+    let source_is_data = match image_source.clone() { .Str(s) => s.starts_with("data:"), _ => false }
+    if source_is_data {
+        let .Str(source) = image_source.clone() else { return .Null }
+        match html_to_docx.image.parse_data_url(source) {
+            .Some(parsed) => base64_string = .Some(parsed.base64.clone()),
+            .None => {
+                d.log("warn", "[${log_context}] Invalid data URL format: ${d.heap.text(image_source.clone())}")
+                return .Null
+            },
+        }
+    } else if html_to_docx.url.is_valid_url(image_source.clone()) {
+        let own_options = d.get("imageProcessing")
+        let image_options = if own_options.truthy() { own_options } else {
+            let defaults = html_to_docx.constants.default_document_options(mut d.heap, d.now.clone())
+            d.heap.get(defaults, "imageProcessing")
+        }
+        let .Str(source) = image_source.clone() else { return .Null }
+        let downloaded = html_to_docx.image.download_and_cache_image(mut d, source, image_options)?
+        match downloaded {
+            .Some(base64_uri) => {
+                let properties = d.heap.get(v_node.clone(), "properties")
+                d.heap.set(properties, "src", .Str(base64_uri.clone()))
+                match html_to_docx.image.parse_data_url(base64_uri.clone()) {
+                    .Some(parsed) => base64_string = .Some(parsed.base64.clone()),
+                    .None => {
+                        d.log("warn", "[${log_context}] Invalid cached data URL: $base64_uri")
+                        return .Null
+                    },
+                }
+            },
+            .None => {
+                d.log("warn", "[${log_context}] Skipping image due to download failure: ${d.heap.text(image_source)}")
+                return .Null
+            },
+        }
+    }
+
+    let base64 = match base64_string {
+        .Some(s) => if s.is_empty() { "" } else { s },
+        .None => "",
+    }
+    if base64.is_empty() {
+        d.log("warn", "[${log_context}] No valid base64 string for image: ${d.heap.text(image_source)}")
+        return .Null
+    }
+
+    // Validate base64String before creating buffer.
+    let decoded = match html_to_docx.image.decode_uri_component_result(base64.clone()) {
+        .Ok(value) => value,
+        .Err(message) => {
+            d.log("warn", "[${log_context}] Failed to get image size for ${d.heap.text(image_source)}: $message")
+            return .Null
+        },
+    }
+    let image_buffer = html_to_docx.image.bytes_from_base64(decoded)
+    if image_buffer.len() == 0 {
+        d.log("warn", "[${log_context}] Empty image buffer for: ${d.heap.text(image_source)}")
+        return .Null
+    }
+    let image_properties = match html_to_docx.image.measure_image(image_buffer) {
+        .Some(m) => m,
+        .None => {
+            d.log("warn", "[${log_context}] Invalid image properties for: ${d.heap.text(image_source)}")
+            return .Null
+        },
+    }
+    if image_properties.width == 0.0 || image_properties.height == 0.0 || std.f64.is_nan(image_properties.width) || std.f64.is_nan(image_properties.height) {
+        d.log("warn", "[${log_context}] Invalid image properties for: ${d.heap.text(image_source)}")
+        return .Null
+    }
+    let out = d.heap.object()
+    d.heap.set(out, "base64String", .Str(base64))
+    let measured = html_to_docx.image.measurement_val(mut d.heap, image_properties)
+    d.heap.set(out, "imageProperties", measured)
+    out
+}
+
+// ---------------------------------------------------------------- drawing
+
+pub fn build_preset_geometry(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let e = d.xml.ele_ns(f, "@a", "prstGeom")?
+    let _ = d.xml.att(e, "prst", .Str("rect".clone()))?
+    f
+}
+
+pub fn build_extents(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let width = d.heap.get(attributes.clone(), "width")
+    let height = d.heap.get(attributes, "height")
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let e = d.xml.ele_ns(f, "@a", "ext")?
+    let _ = d.xml.att(e, "cx", width)?
+    let _ = d.xml.att(e, "cy", height)?
+    f
+}
+
+pub fn build_offset(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let e = d.xml.ele_ns(f, "@a", "off")?
+    let _ = d.xml.att(e, "x", .Str("0".clone()))?
+    let _ = d.xml.att(e, "y", .Str("0".clone()))?
+    f
+}
+
+pub fn build_graphic_frame_transform(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let xfrm = d.xml.ele_ns(f, "@a", "xfrm")?
+    let offset = build_offset(mut d)?
+    d.import(xfrm, offset)?
+    let extents = build_extents(mut d, attributes)?
+    d.import(xfrm, extents)?
+    xfrm
+}
+
+pub fn build_shape_properties(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("pic", html_to_docx.namespaces.PIC)])?
+    let sp = d.xml.ele_ns(f, "@pic", "spPr")?
+    let transform = build_graphic_frame_transform(mut d, attributes.clone())?
+    d.import(sp, transform)?
+    let geometry = build_preset_geometry(mut d)?
+    d.import(sp, geometry)?
+    let border = d.heap.get(attributes, "border")
+    if border.truthy() {
+        let width = d.heap.number(d.heap.get(border.clone(), "width"))
+        let color = d.heap.text(d.heap.get(border, "color"))
+        let line_fragment = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+        let line = d.xml.ele_ns(line_fragment, "@a", "ln")?
+        let _ = d.xml.att(line, "w", .Str(html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(width))))?
+        let solid = d.xml.ele_ns(line, "@a", "solidFill")?
+        let clr = d.xml.ele_ns(solid, "@a", "srgbClr")?
+        let _ = d.xml.att(clr, "val", .Str(color.upper()))?
+        d.import(sp, line_fragment)?
+    }
+    sp
+}
+
+pub fn build_fill_rect(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let _ = d.xml.ele_ns(f, "@a", "fillRect")?
+    f
+}
+
+pub fn build_stretch(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let stretch = d.xml.ele_ns(f, "@a", "stretch")?
+    let fill = build_fill_rect(mut d)?
+    d.import(stretch, fill)?
+    stretch
+}
+
+pub fn crop_part(h: html_to_docx.js.Heap, fraction: html_to_docx.js.Val) -> str {
+    html_to_docx.js.number_text(crop_units(h, fraction))
+}
+
+pub fn build_src_rect_fragment(mut d: html_to_docx.docx_document.Docx, crop: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let e = d.xml.ele_ns(f, "@a", "srcRect")?
+    let bottom = d.heap.get(crop.clone(), "bottom")
+    let left = d.heap.get(crop.clone(), "left")
+    let right = d.heap.get(crop.clone(), "right")
+    let top = d.heap.get(crop, "top")
+    let _ = d.xml.att(e, "b", .Str(crop_part(d.heap, bottom)))?
+    let _ = d.xml.att(e, "l", .Str(crop_part(d.heap, left)))?
+    let _ = d.xml.att(e, "r", .Str(crop_part(d.heap, right)))?
+    let _ = d.xml.att(e, "t", .Str(crop_part(d.heap, top)))?
+    f
+}
+
+pub fn build_binary_large_image_or_picture(
+    mut d: html_to_docx.docx_document.Docx,
+    relationship_id: html_to_docx.js.Val,
+    is_svg: html_to_docx.js.Val,
+    transparency: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let svg = if is_svg is .Undefined { false } else { is_svg.truthy() }
+    let opacity = if transparency is .Undefined { 0.0 } else { d.heap.number(transparency) }
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A), ("r", html_to_docx.namespaces.R)])?
+    let blip = d.xml.ele_ns(f, "@a", "blip")?
+    let _ = d.xml.att_ns(blip, "@r", "embed", .Str("rId${d.heap.text(relationship_id)}"))?
+    let _ = d.xml.att(blip, "cstate", .Str("print".clone()))?
+    if opacity > 0.0 {
+        let alpha = d.xml.ele_ns(blip, "@a", "alphaModFix")?
+        let amount = html_to_docx.js.round((100.0 - opacity) * 1000.0)
+        let _ = d.xml.att(alpha, "amt", .Str(html_to_docx.js.number_text(amount)))?
+    }
+    if svg {
+        let svg_ns = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+        let ext_fragment = d.xml.fragment([
+            ("a", html_to_docx.namespaces.A),
+            ("r", html_to_docx.namespaces.R),
+            ("asvg", svg_ns.clone()),
+        ])?
+        let ext_list = d.xml.ele_ns(ext_fragment, "@a", "extLst")?
+        let ext = d.xml.ele_ns(ext_list, "@a", "ext")?
+        let _ = d.xml.att(ext, "uri", .Str("{96DAC541-7B7A-43C3-8B79-37D633B846F1}".clone()))?
+        let svg_blip = d.xml.ele_ns(ext, "@asvg", "svgBlip")?
+        let _ = d.xml.att(svg_blip, "xmlns:asvg", .Str(svg_ns))? 
+        let _ = d.xml.att_ns(svg_blip, "@r", "embed", .Str("rId${d.heap.text(relationship_id)}"))?
+        d.import(blip, ext_fragment)?
+    }
+    f
+}
+
+pub fn build_binary_large_image_or_picture_fill(
+    mut d: html_to_docx.docx_document.Docx,
+    relationship_id: html_to_docx.js.Val,
+    is_svg: html_to_docx.js.Val,
+    crop: html_to_docx.js.Val,
+    transparency: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let svg: html_to_docx.js.Val = if is_svg is .Undefined { .Bool(false) } else { is_svg.clone() }
+    let opacity: html_to_docx.js.Val = if transparency is .Undefined { .Num(0.0) } else { transparency.clone() }
+    let f = d.xml.fragment([("pic", html_to_docx.namespaces.PIC)])?
+    let fill = d.xml.ele_ns(f, "@pic", "blipFill")?
+    let blip = build_binary_large_image_or_picture(mut d, relationship_id, svg, opacity)?
+    d.import(fill, blip)?
+    let src_rect = build_src_rect_fragment(mut d, crop)?
+    d.import(fill, src_rect)?
+    let stretch = build_stretch(mut d)?
+    d.import(fill, stretch)?
+    fill
+}
+
+pub fn build_non_visual_picture_drawing_properties(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("pic", html_to_docx.namespaces.PIC)])?
+    let _ = d.xml.ele_ns(f, "@pic", "cNvPicPr")?
+    f
+}
+
+pub fn build_non_visual_drawing_properties(
+    mut d: html_to_docx.docx_document.Docx,
+    picture_id: html_to_docx.js.Val,
+    picture_name_with_extension: html_to_docx.js.Val,
+    picture_description: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let description: html_to_docx.js.Val = if picture_description is .Undefined { .Str("".clone()) } else { picture_description }
+    let f = d.xml.fragment([("pic", html_to_docx.namespaces.PIC)])?
+    let e = d.xml.ele_ns(f, "@pic", "cNvPr")?
+    let _ = d.xml.att(e, "id", picture_id)?
+    let _ = d.xml.att(e, "name", picture_name_with_extension)?
+    let _ = d.xml.att(e, "descr", description)?
+    f
+}
+
+pub fn build_non_visual_picture_properties(
+    mut d: html_to_docx.docx_document.Docx,
+    picture_id: html_to_docx.js.Val,
+    picture_name_with_extension: html_to_docx.js.Val,
+    picture_description: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("pic", html_to_docx.namespaces.PIC)])?
+    let nv = d.xml.ele_ns(f, "@pic", "nvPicPr")?
+    let drawing_props = build_non_visual_drawing_properties(mut d, picture_id, picture_name_with_extension, picture_description)?
+    d.import(nv, drawing_props)?
+    let pic_props = build_non_visual_picture_drawing_properties(mut d)?
+    d.import(nv, pic_props)?
+    nv
+}
+
+pub fn build_picture(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let id = d.heap.get(attributes.clone(), "id")
+    let file_name = d.heap.get(attributes.clone(), "fileNameWithExtension")
+    let description = d.heap.get(attributes.clone(), "description")
+    let relationship_id = d.heap.get(attributes.clone(), "relationshipId")
+    let width = d.heap.get(attributes.clone(), "width")
+    let height = d.heap.get(attributes.clone(), "height")
+    let is_svg = d.heap.get(attributes.clone(), "isSVG")
+    let crop = d.heap.get(attributes.clone(), "crop")
+    let border = d.heap.get(attributes.clone(), "border")
+    let transparency = d.heap.get(attributes.clone(), "transparency")
+    let f = d.xml.fragment([("pic", html_to_docx.namespaces.PIC)])?
+    let pic = d.xml.ele_ns(f, "@pic", "pic")?
+    let nv = build_non_visual_picture_properties(mut d, id.clone(), file_name.clone(), description)?
+    d.import(pic, nv)?
+    let svg: html_to_docx.js.Val = if is_svg is .Undefined { .Bool(false) } else { is_svg }
+    let opacity: html_to_docx.js.Val = if transparency is .Undefined { .Num(0.0) } else { transparency }
+    let fill = build_binary_large_image_or_picture_fill(mut d, relationship_id, svg, crop, opacity)?
+    d.import(pic, fill)?
+    let props = d.heap.object()
+    d.heap.set(props, "width", width)
+    d.heap.set(props, "height", height)
+    d.heap.set(props, "border", border)
+    let sp = build_shape_properties(mut d, props)?
+    d.import(pic, sp)?
+    pic
+}
+
+pub fn build_graphic_data(
+    mut d: html_to_docx.docx_document.Docx,
+    graphic_type: str,
+    attributes: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let data = d.xml.ele_ns(f, "@a", "graphicData")?
+    let _ = d.xml.att(data, "uri", .Str("http://schemas.openxmlformats.org/drawingml/2006/picture".clone()))?
+    if graphic_type == "picture" {
+        let picture = build_picture(mut d, attributes)?
+        d.import(data, picture)?
+    }
+    data
+}
+
+pub fn build_graphic(
+    mut d: html_to_docx.docx_document.Docx,
+    graphic_type: str,
+    attributes: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let graphic = d.xml.ele_ns(f, "@a", "graphic")?
+    let data = build_graphic_data(mut d, graphic_type, attributes)?
+    d.import(graphic, data)?
+    graphic
+}
+
+pub fn build_drawing_object_non_visual_properties(
+    mut d: html_to_docx.docx_document.Docx,
+    picture_id: html_to_docx.js.Val,
+    picture_name: html_to_docx.js.Val,
+    picture_description: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let doc_pr = d.xml.ele_ns(f, "@wp", "docPr")?
+    let _ = d.xml.att(doc_pr, "id", picture_id)?
+    let _ = d.xml.att(doc_pr, "name", picture_name)?
+    if picture_description.truthy() {
+        let _ = d.xml.att(doc_pr, "descr", picture_description)?
+    }
+    f
+}
+
+pub fn build_wrap_square(mut d: html_to_docx.docx_document.Docx, distances: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let top = d.heap.get(distances.clone(), "top")
+    let bottom = d.heap.get(distances.clone(), "bottom")
+    let left = d.heap.get(distances.clone(), "left")
+    let right = d.heap.get(distances, "right")
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let e = d.xml.ele_ns(f, "@wp", "wrapSquare")?
+    let _ = d.xml.att(e, "wrapText", .Str("bothSides".clone()))?
+    let _ = d.xml.att(e, "distT", top)?
+    let _ = d.xml.att(e, "distB", bottom)?
+    let _ = d.xml.att(e, "distL", left)?
+    let _ = d.xml.att(e, "distR", right)?
+    f
+}
+
+pub fn build_wrap_none(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let _ = d.xml.ele_ns(f, "@wp", "wrapNone")?
+    f
+}
+
+pub fn build_effect_extent_fragment(mut d: html_to_docx.docx_document.Docx, border: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let e = d.xml.ele_ns(f, "@wp", "effectExtent")?
+    if !border.truthy() {
+        let _ = d.xml.att(e, "b", .Str("0".clone()))?
+        let _ = d.xml.att(e, "l", .Str("0".clone()))?
+        let _ = d.xml.att(e, "r", .Str("0".clone()))?
+        let _ = d.xml.att(e, "t", .Str("0".clone()))?
+    } else {
+        let width = d.heap.number(d.heap.get(border, "width"))
+        let reach = html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(width))
+        let _ = d.xml.att(e, "l", .Str(reach.clone()))?
+        let _ = d.xml.att(e, "t", .Str(reach.clone()))?
+        let _ = d.xml.att(e, "r", .Str(reach.clone()))?
+        let _ = d.xml.att(e, "b", .Str(reach))?
+    }
+    f
+}
+
+pub fn build_extent(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let width = d.heap.get(attributes.clone(), "width")
+    let height = d.heap.get(attributes, "height")
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let e = d.xml.ele_ns(f, "@wp", "extent")?
+    let _ = d.xml.att(e, "cx", width)?
+    let _ = d.xml.att(e, "cy", height)?
+    f
+}
+
+pub fn line_reach_of(h: html_to_docx.js.Heap, border: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if border.truthy() { h.get(border, "width") } else { .Num(0.0) }
+}
+
+priv fn wrap_is_left_or_right(placement: html_to_docx.js.Val, h: html_to_docx.js.Heap) -> bool {
+    let wrap = h.get(placement, "wrap")
+    val_is_str(wrap.clone(), "left") || val_is_str(wrap, "right")
+}
+
+pub fn build_position_h(
+    mut d: html_to_docx.docx_document.Docx,
+    placement: html_to_docx.js.Val,
+    border: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let position = d.xml.ele_ns(f, "@wp", "positionH")?
+    let wrap = d.heap.get(placement.clone(), "wrap")
+    if val_is_str(wrap.clone(), "left") || val_is_str(wrap.clone(), "right") {
+        let _ = d.xml.att(position, "relativeFrom", .Str("column".clone()))?
+        let align = d.xml.ele_ns(position, "@wp", "align")?
+        let _ = d.xml.txt(align, wrap)?
+    } else {
+        let from = if val_is_str(d.heap.get(placement.clone(), "position"), "page") { "page" } else { "column" }
+        let _ = d.xml.att(position, "relativeFrom", .Str(from.clone()))?
+        let offset = d.xml.ele_ns(position, "@wp", "posOffset")?
+        let x = d.heap.number(d.heap.get(placement, "x"))
+        let reach = d.heap.number(line_reach_of(d.heap, border))
+        let value = html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(x + reach))
+        let _ = d.xml.txt(offset, .Str(value))?
+    }
+    f
+}
+
+pub fn build_position_v(
+    mut d: html_to_docx.docx_document.Docx,
+    placement: html_to_docx.js.Val,
+    border: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let wrapped = wrap_is_left_or_right(placement.clone(), d.heap)
+    let reach = d.heap.number(line_reach_of(d.heap, border))
+    let is_page = val_is_str(d.heap.get(placement.clone(), "position"), "page")
+    let from = if !wrapped && is_page { "page" } else { "line" }
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let position = d.xml.ele_ns(f, "@wp", "positionV")?
+    let _ = d.xml.att(position, "relativeFrom", .Str(from.clone()))?
+    let offset = d.xml.ele_ns(position, "@wp", "posOffset")?
+    let value = if wrapped { reach } else { d.heap.number(d.heap.get(placement, "y")) + reach }
+    let text = html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(value))
+    let _ = d.xml.txt(offset, .Str(text))?
+    f
+}
+
+pub fn build_simple_pos(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let e = d.xml.ele_ns(f, "@wp", "simplePos")?
+    let _ = d.xml.att(e, "x", .Str("0".clone()))?
+    let _ = d.xml.att(e, "y", .Str("0".clone()))?
+    f
+}
+
+pub fn build_anchored_drawing(
+    mut d: html_to_docx.docx_document.Docx,
+    graphic_type: str,
+    attributes: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let own_placement = d.heap.get(attributes.clone(), "placement")
+    let placement = if own_placement.truthy() { own_placement } else {
+        let p = d.heap.object()
+        d.heap.set(p, "wrap", .Str("left".clone()))
+        d.heap.set(p, "gap", .Num(12.0))
+        d.heap.set(p, "position", .Str("text".clone()))
+        d.heap.set(p, "x", .Num(0.0))
+        d.heap.set(p, "y", .Num(0.0))
+        p
+    }
+    let wrap = d.heap.get(placement.clone(), "wrap")
+    let wrapped = wrap_is_left_or_right(placement.clone(), d.heap)
+    let gap_value = if wrapped { d.heap.number(d.heap.get(placement.clone(), "gap")) } else { 0.0 }
+    let gap = html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(gap_value))
+    let distances = d.heap.object()
+    d.heap.set(distances, "top", .Str("0".clone()))
+    d.heap.set(distances, "bottom", .Str(gap.clone()))
+    d.heap.set(distances, "left", .Str(if val_is_str(wrap.clone(), "right") { gap.clone() } else { "0".clone() }))
+    d.heap.set(distances, "right", .Str(if val_is_str(wrap.clone(), "left") { gap.clone() } else { "0".clone() }))
+
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let anchor = d.xml.ele_ns(f, "@wp", "anchor")?
+    let _ = d.xml.att(anchor, "distT", d.heap.get(distances.clone(), "top"))?
+    let _ = d.xml.att(anchor, "distB", d.heap.get(distances.clone(), "bottom"))?
+    let _ = d.xml.att(anchor, "distL", d.heap.get(distances.clone(), "left"))?
+    let _ = d.xml.att(anchor, "distR", d.heap.get(distances.clone(), "right"))?
+    let _ = d.xml.att(anchor, "simplePos", .Str("0".clone()))?
+    let relative = d.heap.get(attributes.clone(), "relativeHeight")
+    let relative_height = if relative.truthy() { d.heap.text(relative) } else { "251658240".clone() }
+    let _ = d.xml.att(anchor, "relativeHeight", .Str(relative_height))?
+    let _ = d.xml.att(anchor, "behindDoc", .Str(if val_is_str(wrap.clone(), "behind") { "1".clone() } else { "0".clone() }))?
+    let _ = d.xml.att(anchor, "locked", .Str("0".clone()))?
+    let _ = d.xml.att(anchor, "layoutInCell", .Str("1".clone()))?
+    let _ = d.xml.att(anchor, "allowOverlap", .Str(if wrapped { "0".clone() } else { "1".clone() }))?
+    let simple = build_simple_pos(mut d)?
+    d.import(anchor, simple)?
+    let border = d.heap.get(attributes.clone(), "border")
+    let pos_h = build_position_h(mut d, placement.clone(), border.clone())?
+    d.import(anchor, pos_h)?
+    let pos_v = build_position_v(mut d, placement, border.clone())?
+    d.import(anchor, pos_v)?
+    let extent = build_extent(mut d, attributes.clone())?
+    d.import(anchor, extent)?
+    let effect = build_effect_extent_fragment(mut d, border.clone())?
+    d.import(anchor, effect)?
+    if wrapped {
+        let square = build_wrap_square(mut d, distances)?
+        d.import(anchor, square)?
+    } else {
+        let none = build_wrap_none(mut d)?
+        d.import(anchor, none)?
+    }
+    let description_on_drawing = d.heap.get(attributes.clone(), "descriptionOnDrawing").truthy()
+    let description: html_to_docx.js.Val = if description_on_drawing { d.heap.get(attributes.clone(), "description") } else { .Undefined }
+    let id = d.heap.get(attributes.clone(), "id")
+    let file_name = d.heap.get(attributes.clone(), "fileNameWithExtension")
+    let properties = build_drawing_object_non_visual_properties(mut d, id, file_name, description)?
+    d.import(anchor, properties)?
+    let graphic = build_graphic(mut d, graphic_type, attributes)?
+    d.import(anchor, graphic)?
+    anchor
+}
+
+pub fn build_inline_drawing(
+    mut d: html_to_docx.docx_document.Docx,
+    graphic_type: str,
+    attributes: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let inline = d.xml.ele_ns(f, "@wp", "inline")?
+    let _ = d.xml.att(inline, "distB", .Str("0".clone()))?
+    let _ = d.xml.att(inline, "distL", .Str("0".clone()))?
+    let _ = d.xml.att(inline, "distR", .Str("0".clone()))?
+    let _ = d.xml.att(inline, "distT", .Str("0".clone()))?
+    let extent = build_extent(mut d, attributes.clone())?
+    d.import(inline, extent)?
+    let border = d.heap.get(attributes.clone(), "border")
+    let effect = build_effect_extent_fragment(mut d, border)?
+    d.import(inline, effect)?
+    let description_on_drawing = d.heap.get(attributes.clone(), "descriptionOnDrawing").truthy()
+    let description: html_to_docx.js.Val = if description_on_drawing { d.heap.get(attributes.clone(), "description") } else { .Undefined }
+    let id = d.heap.get(attributes.clone(), "id")
+    let file_name = d.heap.get(attributes.clone(), "fileNameWithExtension")
+    let properties = build_drawing_object_non_visual_properties(mut d, id, file_name, description)?
+    d.import(inline, properties)?
+    let graphic = build_graphic(mut d, graphic_type, attributes)?
+    d.import(inline, graphic)?
+    inline
+}
+
+pub fn build_drawing(
+    mut d: html_to_docx.docx_document.Docx,
+    inline_or_anchored: bool,
+    graphic_type: str,
+    attributes: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let drawing = d.w_ele(f, "drawing")?
+    let inner = if inline_or_anchored {
+        build_inline_drawing(mut d, graphic_type, attributes)?
+    } else {
+        build_anchored_drawing(mut d, graphic_type, attributes)?
+    }
+    d.import(drawing, inner)?
+    drawing
+}

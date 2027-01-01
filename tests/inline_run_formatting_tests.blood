@@ -1,5 +1,5 @@
 /// Ported from reference/tests/inline-run-formatting.test.js.
-namespace html_to_docx.inline_run_formatting
+namespace html_to_docx.suites.inline_run_formatting
 
 priv const SUITE: str = "inline-run-formatting"
 

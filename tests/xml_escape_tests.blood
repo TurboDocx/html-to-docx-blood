@@ -1,5 +1,5 @@
 // Ported from reference/tests/xml-escape.test.js.
-namespace html_to_docx.xml_escape
+namespace html_to_docx.suites.xml_escape
 
 priv const SUITE: str = "xml-escape"
 

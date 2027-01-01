@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-wrap.test.js.
-namespace html_to_docx.table_wrap
+namespace html_to_docx.suites.table_wrap
 
 priv const SUITE: str = "table-wrap"
 priv const TWIPS_PER_PX: u64 = 15

@@ -1,0 +1,297 @@
+/// The recorded calls of xmlbuilder2, src/xml.blood. See internal_tests.blood.
+namespace html_to_docx.support
+
+priv fn xml_fail(message: str) -> html_to_docx.Error {
+    html_to_docx.Error.Failed { message: message.clone() }
+}
+
+priv fn xml_at(v: std.json.Value, i: u64) -> std.json.Value fails { html_to_docx.Error } {
+    v.at(i) catch { _ => fail xml_fail("missing item $i") }
+}
+
+priv fn xml_text(v: std.json.Value, i: u64) -> str fails { html_to_docx.Error } {
+    let item = xml_at(v, i)?
+    match item.as_str() {
+        .Some(s) => s.clone(),
+        .None => fail xml_fail("item $i is not a string"),
+    }
+}
+
+priv fn xml_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let got = v.get(key) catch { _ => return .None }
+    .Some(got)
+}
+
+priv fn xml_object(v: std.json.Value) -> std.json.Value {
+    if v.is_object() { return v.clone() }
+    .Null
+}
+
+priv fn xml_val(v: std.json.Value) -> html_to_docx.js.Val {
+    match v {
+        .Null => .Null,
+        .Bool { value } => .Bool(value),
+        .Number { value } => .Num(html_to_docx.js.text_number(value.text)),
+        .Str { value } => .Str(value.clone()),
+        .List { .. } => .Null,
+        .Object { keys, .. } => {
+            if keys.len() > 0 && (keys[0] == "$$undefined" || keys[0] == "$$$$undefined") { return .Undefined }
+            .Null
+        },
+    }
+}
+
+/// JavaScript's `undefined` in the recordings.
+priv fn xml_undefined() -> std.json.Value {
+    let b = std.json.object()
+    b.push("$$undefined", .Bool { value: true })
+    b.finish()
+}
+
+priv fn xml_number(n: u64) -> std.json.Value {
+    .Number { value: std.json.Number { text: html_to_docx.js.number_text(n.to_f64()) } }
+}
+
+/// The alias table and default element namespace of a `fragment` options object.
+priv fn xml_fragment_options(options: std.json.Value) -> (Vec<(str, str)>, str) {
+    let aliases: Vec<(str, str)> = []
+    let default_ns = ""
+    let o = xml_object(options)
+    if o.is_object() {
+        if xml_get(o, "namespaceAlias") is .Some(alias_value) {
+            if alias_value.is_object() {
+                let .Object { keys, values } = alias_value else { return (aliases, default_ns) }
+                for i in 0..keys.len() {
+                    if values[i].as_str() is .Some(s) { aliases.push((keys[i].clone(), s.clone())) }
+                }
+            }
+        }
+        if xml_get(o, "defaultNamespace") is .Some(defaults) {
+            if xml_get(defaults, "ele") is .Some(ele) {
+                if ele.as_str() is .Some(s) { default_ns = s.clone() }
+            }
+        }
+    }
+    (aliases, default_ns)
+}
+
+/// Runs one recorded `xmlbuilder2.build` script.
+priv fn xml_build(mut x: html_to_docx.xml.Xml, ops: std.json.Value, pretty: bool) -> std.json.Value fails { html_to_docx.Error } {
+    let n = ops.len()
+    let builders: Vec<html_to_docx.xml.Node> = []
+    let is_builder: Vec<bool> = []
+    let bids: Vec<u64> = []
+    let values: Vec<std.json.Value> = []
+    let i: u64 = 0
+    while i < n {
+        let op = xml_at(ops, i)?
+        let at_value = xml_at(op, 0)?
+        if at_value is .Null {
+            let method = xml_text(op, 1)?
+            if method == "fragment" {
+                let aliases: Vec<(str, str)> = []
+                let default_ns = ""
+                let text = ""
+                if op.len() > 2 {
+                    let first = xml_at(op, 2)?
+                    if first is .Str(_) {
+                        text = first.as_str() ?? ""
+                    } else if first.is_object() {
+                        let parsed = xml_fragment_options(first)
+                        aliases = parsed.0
+                        default_ns = parsed.1
+                        if op.len() > 3 {
+                            let t = xml_at(op, 3)?
+                            if t.as_str() is .Some(s) { text = s.clone() }
+                        }
+                    }
+                }
+                let node = html_to_docx.xml.Xml.fragment(mut x, aliases, default_ns, text)?
+                builders.push(node)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else if method == "create" {
+                let text = ""
+                if op.len() > 3 {
+                    let t = xml_at(op, 3)?
+                    if t.as_str() is .Some(s) { text = s.clone() }
+                }
+                let node = html_to_docx.xml.Xml.create(mut x, text)?
+                builders.push(node)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else {
+                fail xml_fail("unknown start $method")
+            }
+        } else {
+            let at = at_value.as_u64() ?? fail xml_fail("register is not an index")
+            if at >= is_builder.len() || !is_builder[at] {
+                fail xml_fail("register $at is not a builder")
+            }
+            let bid = bids[at]
+            let node = builders[bid]
+            let method = xml_text(op, 1)?
+            if method == "localName" {
+                is_builder.push(false)
+                bids.push(0)
+                if html_to_docx.xml.Xml.is_element(x, node) {
+                    values.push(text_value(html_to_docx.xml.Xml.local_name(x, node)))
+                } else {
+                    values.push(xml_undefined())
+                }
+            } else if method == "tagName" {
+                is_builder.push(false)
+                bids.push(0)
+                if html_to_docx.xml.Xml.is_element(x, node) {
+                    values.push(text_value(html_to_docx.xml.Xml.tag_name(x, node)))
+                } else {
+                    values.push(xml_undefined())
+                }
+            } else if method == "childCount" {
+                let count = html_to_docx.xml.Xml.children(x, node).len()
+                is_builder.push(false)
+                bids.push(0)
+                values.push(xml_number(count))
+            } else if method == "import" {
+                let other_value = xml_at(op, 2)?
+                let other_index = other_value.as_u64() ?? fail xml_fail("import target is not an index")
+                if other_index >= is_builder.len() || !is_builder[other_index] {
+                    fail xml_fail("import target is not a builder")
+                }
+                let other = builders[bids[other_index]]
+                let _ = html_to_docx.xml.Xml.import(mut x, node, other)?
+                is_builder.push(true)
+                bids.push(bid)
+                values.push(.Null)
+            } else if method == "att" {
+                let argc = op.len() - 2
+                let changed = if argc >= 3 {
+                    let ns_value = xml_at(op, 2)?
+                    let ns = match ns_value.as_str() { .Some(s) => s.clone(), .None => "" }
+                    let name = xml_text(op, 3)?
+                    let value = xml_val(xml_at(op, 4)?)
+                    html_to_docx.xml.Xml.att_ns(mut x, node, ns, name, value)?
+                } else {
+                    let name = xml_text(op, 2)?
+                    let value: html_to_docx.js.Val = if argc >= 2 { xml_val(xml_at(op, 3)?) } else { .Undefined }
+                    html_to_docx.xml.Xml.att(mut x, node, name, value)?
+                }
+                builders[bid] = changed
+                is_builder.push(true)
+                bids.push(bid)
+                values.push(.Null)
+            } else if method == "txt" {
+                let value = xml_val(xml_at(op, 2)?)
+                let changed = html_to_docx.xml.Xml.txt(mut x, node, value)?
+                builders[bid] = changed
+                is_builder.push(true)
+                bids.push(bid)
+                values.push(.Null)
+            } else if method == "ele" {
+                let argc = op.len() - 2
+                let child = if argc >= 2 {
+                    let ns = xml_text(op, 2)?
+                    let name = xml_text(op, 3)?
+                    html_to_docx.xml.Xml.ele_ns(mut x, node, ns, name)?
+                } else {
+                    let name = xml_text(op, 2)?
+                    html_to_docx.xml.Xml.ele(mut x, node, name)?
+                }
+                builders.push(child)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else if method == "up" {
+                let parent = html_to_docx.xml.Xml.up(x, node)?
+                builders.push(parent)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else if method == "first" {
+                let child = html_to_docx.xml.Xml.first(x, node)?
+                builders.push(child)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else if method == "last" {
+                let child = html_to_docx.xml.Xml.last(x, node)?
+                builders.push(child)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else if method == "root" {
+                let root = html_to_docx.xml.Xml.root(x, node)?
+                builders.push(root)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else if method == "doc" {
+                let target = html_to_docx.xml.Xml.doc(x, node)?
+                builders.push(target)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else if method == "remove" {
+                let parent = html_to_docx.xml.Xml.remove(mut x, node)?
+                builders.push(parent)
+                is_builder.push(true)
+                bids.push(builders.len() - 1)
+                values.push(.Null)
+            } else {
+                fail xml_fail("unknown method $method")
+            }
+        }
+        i += 1
+    }
+    let out: buf<std.json.Value> = std.buf.new()
+    let k: u64 = 0
+    while k < n {
+        let op = xml_at(ops, k)?
+        let start = xml_at(op, 0)? is .Null
+        if start {
+            if !is_builder[k] { fail xml_fail("start op is not a builder") }
+            let text = html_to_docx.xml.Xml.to_string(x, builders[bids[k]], pretty)?
+            out.push(text_value(text))
+        } else if !is_builder[k] {
+            out.push(values[k].clone())
+        } else {
+            out.push(.Null)
+        }
+        k += 1
+    }
+    .List { items: out }
+}
+
+pub fn call_xml(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    match name {
+        "xmlbuilder2.create" => {
+            let text = xml_text(args, 0)?
+            let pretty = if args.len() > 1 {
+                let options = xml_at(args, 1)?
+                match xml_get(options, "prettyPrint") { .Some(v) => v.as_bool() ?? false, .None => false }
+            } else { false }
+            let x = html_to_docx.xml.Xml.new()
+            let doc = html_to_docx.xml.Xml.create(mut x, text)?
+            let out = html_to_docx.xml.Xml.to_string(x, doc, pretty)?
+            Called { out: text_value(out) }
+        }
+        "xmlbuilder2.fragment" => {
+            let text = xml_text(args, 0)?
+            let x = html_to_docx.xml.Xml.new()
+            let frag = html_to_docx.xml.Xml.fragment(mut x, [], "", text)?
+            let out = html_to_docx.xml.Xml.to_string(x, frag)?
+            Called { out: text_value(out) }
+        }
+        "xmlbuilder2.build" => {
+            let ops = xml_at(args, 0)?
+            let pretty = if args.len() > 1 { let flag = xml_at(args, 1)?; flag.as_bool() ?? false } else { false }
+            let x = html_to_docx.xml.Xml.new()
+            let out = xml_build(mut x, ops, pretty)?
+            Called { out: out }
+        }
+        _ => fail .NotImplemented
+    }
+}

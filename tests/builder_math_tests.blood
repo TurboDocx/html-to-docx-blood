@@ -1,0 +1,106 @@
+/// What no recording shows of src/math.blood.
+namespace html_to_docx.math_checks
+
+priv layer html_to_docx.Host.StubMath(answer: str, failing: bool, want_mathml: str, want_display: bool, check: bool): html_to_docx.Host {
+    fn now_ms() -> i64 { 0 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        fail .Failed { message: "unexpected download" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "unexpected raster" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        if check && (mathml != want_mathml || display != want_display) {
+            fail .Failed { message: "unexpected converter input: $mathml / $display" }
+        }
+        if failing { fail .Failed { message: answer.clone() } }
+        .Str { value: answer.clone() }
+    }
+}
+
+
+priv fn text_node(mut h: html_to_docx.js.Heap, text: str) -> html_to_docx.js.Val {
+    html_to_docx.vdom.vtext(mut h, .Str(text.clone()))
+}
+
+priv fn element(mut h: html_to_docx.js.Heap, tag: str, children: Vec<html_to_docx.js.Val>) -> html_to_docx.js.Val {
+    let attrs = h.object()
+    let props = h.object()
+    h.set(props, "attributes", attrs)
+    let list = h.list(children.clone())
+    html_to_docx.vdom.vnode(mut h, .Str(tag.clone()), props, list)
+}
+
+priv fn math_with_display(mut h: html_to_docx.js.Heap, display: str, children: Vec<html_to_docx.js.Val>) -> html_to_docx.js.Val {
+    let attrs = h.object()
+    if !display.is_empty() { h.set(attrs, "display", .Str(display.clone())) }
+    let props = h.object()
+    h.set(props, "attributes", attrs)
+    let list = h.list(children.clone())
+    html_to_docx.vdom.vnode(mut h, .Str("math"), props, list)
+}
+
+test "math checks: buildMath passes the serialized MathML and display, and counts the equation" {
+    let want = "<math display=\"block\" xmlns=\"http://www.w3.org/1998/Math/MathML\">x</math>"
+    provide { html_to_docx.Host.StubMath("<m:oMath><m:r><m:t>0&lt;n</m:t></m:r></m:oMath>", false, want, true, true) } {
+        let h = html_to_docx.js.Heap.new()
+        let math = math_with_display(mut h, "block", [text_node(mut h, "x")])
+        let d = html_to_docx.docx_document.Docx { heap: h, xml: html_to_docx.xml.Xml.new(), this: .Undefined }
+        let frag = html_to_docx.math.build_math(mut d, math, .None)?
+        let xml = d.xml.to_string(frag)?
+        assert xml == "<m:oMathPara xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><m:oMath><m:r><m:t>0&lt;n</m:t></m:r></m:oMath></m:oMathPara>"
+        assert d.equations == 1
+        assert d.logs.len() == 0
+    }
+}
+
+test "math checks: buildMath falls back to collapsed text without annotations and imports run properties" {
+    provide { html_to_docx.Host.StubMath("boom", true, "", false, false) } {
+        let h = html_to_docx.js.Heap.new()
+        let mi = element(mut h, "mi", [text_node(mut h, "y")])
+        let annotation = element(mut h, "annotation", [text_node(mut h, "\\gamma")])
+        let ci = element(mut h, "ci", [text_node(mut h, "content")])
+        let annotation_xml = element(mut h, "annotation-xml", [ci])
+        let semantics = element(mut h, "semantics", [mi, annotation, annotation_xml])
+        let mtext = element(mut h, "mtext", [text_node(mut h, " a \n b ")])
+        let math = math_with_display(mut h, "", [semantics, mtext])
+        let d = html_to_docx.docx_document.Docx { heap: h, xml: html_to_docx.xml.Xml.new(), this: .Undefined }
+        let rp_frag = d.w_fragment()?
+        let rp = d.w_ele(rp_frag, "rPr")?
+        let _ = d.w_ele(rp, "b")?
+        let frag = html_to_docx.math.build_math(mut d, math, .Some(rp_frag))?
+        let xml = d.xml.to_string(frag)?
+        let parsed = html_to_docx.support.parse_strict(xml.clone())?
+        assert parsed.name == "w:r"
+        assert parsed.children.len() == 2
+        assert parsed.children[0].name == "w:rPr"
+        assert parsed.children[0].children.len() == 1
+        assert parsed.children[0].children[0].name == "w:b"
+        assert parsed.children[1].name == "w:t"
+        assert parsed.children[1].text == "y a b"
+        assert parsed.children[1].attributes.len() == 1
+        assert parsed.children[1].attributes[0].name == "xml:space"
+        assert parsed.children[1].attributes[0].value == "preserve"
+        assert !xml.contains("gamma")
+        assert !xml.contains("content")
+        assert d.equations == 1
+        assert d.logs.len() == 1
+        assert d.logs[0].level == "warn"
+        assert d.logs[0].message == "[html-to-docx] MathML conversion failed, using plain text: boom"
+    }
+}
+test "math checks: buildMath falls back when the converter output is not OMML" {
+    provide { html_to_docx.Host.StubMath("<w:r><w:t>x</w:t></w:r>", false, "", false, false) } {
+        let h = html_to_docx.js.Heap.new()
+        let math = math_with_display(mut h, "", [text_node(mut h, "z")])
+        let d = html_to_docx.docx_document.Docx { heap: h, xml: html_to_docx.xml.Xml.new(), this: .Undefined }
+        let frag = html_to_docx.math.build_math(mut d, math, .None)?
+        let xml = d.xml.to_string(frag)?
+        assert !xml.contains("<oMath")
+        assert xml.contains(">z<")
+        assert d.equations == 1
+        assert d.logs.len() == 1
+        assert d.logs[0].message == "[html-to-docx] MathML conversion failed, using plain text: Converter output must start with <m:oMath> or <m:oMathPara>"
+    }
+}

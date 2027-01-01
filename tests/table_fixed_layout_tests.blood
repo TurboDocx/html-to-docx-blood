@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-fixed-layout.test.js.
-namespace html_to_docx.table_fixed_layout
+namespace html_to_docx.suites.table_fixed_layout
 
 priv const SUITE: str = "table-fixed-layout"
 

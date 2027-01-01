@@ -1,0 +1,29 @@
+/// Times the port: `bench <html file> <options file> <output file> <milliseconds>`. Prints one time in ms per line.
+namespace bench
+
+layer Offline(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } { fail .Failed { message: "offline" } }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } { fail .Failed { message: "Sharp is not installed" } }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } { fail .Failed { message: "no equations" } }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, html_to_docx.Error } {
+    provide { std.sys.Host, Offline() } {
+        let a = std.os.args()
+        let html = std.sys.Fs.read_text(a[0])?
+        let options = std.json.decode<std.json.Value>(std.sys.Fs.read_text(a[1])?)?
+        let budget = std.text.parse_u64(a[3])? * 1000000
+        let begin = std.perf.now_ns()
+        let first = true
+        while first || std.perf.now_ns() - begin < budget {
+            let start = std.perf.now_ns()
+            let made = html_to_docx.convert(html_to_docx.Input { html: .Str { value: html.clone() }, options: options.clone() })?
+            let took = std.perf.now_ns() - start
+            std.sys.Stdio.write_out("${took.to_f64() / 1000000.0}\n")?
+            if first { std.sys.Fs.write(a[2], made.docx)? }
+            first = false
+        }
+    }
+}

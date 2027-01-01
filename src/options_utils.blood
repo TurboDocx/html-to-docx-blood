@@ -1,0 +1,194 @@
+/// A port of src/utils/options-utils.js.
+namespace html_to_docx.options_utils
+
+/// Creates document options by normalizing the provided options and merging them with the defaults.
+pub fn create_document_options_and_merge_with_defaults(mut h: html_to_docx.js.Heap, document_options: html_to_docx.js.Val, now: str) -> html_to_docx.js.Val fails { html_to_docx.Error } {
+    let defaults = html_to_docx.constants.default_document_options(mut h, now)
+    let normalized = h.spread(document_options)
+
+    for key in h.keys(normalized) {
+        match key {
+            "pageSize" | "margins" => {
+                let current = h.get(normalized, key)
+                let fallback = h.get(defaults, key)
+                let value = normalize_units(mut h, current, fallback)?
+                h.set(normalized, key, value)
+            }
+            "fontSize" | "complexScriptFontSize" => {
+                let current = h.get(normalized, key)
+                let value = fixup_font_size(h, current)?
+                h.set(normalized, key, value)
+            }
+            _ => {}
+        }
+    }
+
+    let sections = h.get(normalized, "sections")
+    if sections is .List(_) {
+        let items = h.items(sections)
+        let mapped: Vec<html_to_docx.js.Val> = []
+        for section in items {
+            if !is_js_object(section) {
+                mapped.push(section.clone())
+                continue
+            }
+            let normalized_section = h.spread(section)
+            for key in ["pageSize", "margins"] {
+                let dimensions = h.get(section, key)
+                if !(dimensions is .Undefined) {
+                    let value = normalize_section_units(mut h, dimensions)
+                    h.set(normalized_section, key, value)
+                }
+            }
+            mapped.push(normalized_section)
+        }
+        let list = h.list(move mapped)
+        h.set(normalized, "sections", list)
+    }
+
+    let out = h.object()
+    for key in h.keys(defaults) {
+        let value = if h.has(normalized, key) { h.get(normalized, key) } else { h.get(defaults, key) }
+        h.set(out, key, value)
+    }
+    for key in h.keys(normalized) {
+        if !h.has(defaults, key) {
+            let value = h.get(normalized, key)
+            h.set(out, key, value)
+        }
+    }
+    out
+}
+
+priv fn is_js_object(v: html_to_docx.js.Val) -> bool {
+    match v {
+        .Object(_) | .List(_) | .Date(_) => true,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------- units
+
+priv fn normalize_units(mut h: html_to_docx.js.Heap, dimensioning_object: html_to_docx.js.Val, default_dimensions_property: html_to_docx.js.Val) -> html_to_docx.js.Val fails { html_to_docx.Error } {
+    if !is_js_object(dimensioning_object) { return .Null }
+    let result = h.object()
+    let given = h.spread(dimensioning_object)
+    for key in h.keys(given) {
+        let value = h.get(given, key)
+        let text = h.text(value)
+        let twips: Option<f64> = if html_to_docx.unit_conversion.pixel_match(text) is .Some(part) {
+            .Some(html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(part)))
+        } else if html_to_docx.unit_conversion.cm_match(text) is .Some(part) {
+            .Some(html_to_docx.unit_conversion.cm_to_twip(html_to_docx.js.text_number(part)))
+        } else if html_to_docx.unit_conversion.inch_match(text) is .Some(part) {
+            .Some(html_to_docx.unit_conversion.inch_to_twip(html_to_docx.js.text_number(part)))
+        } else { .None }
+        if twips is .Some(n) {
+            if !(value is .Str(_)) { fail not_text("dimensioningObject[key]") }
+            h.set(result, key, .Num(n))
+        } else if value.truthy() {
+            h.set(result, key, value)
+        } else {
+            let fallback = h.get(default_dimensions_property, key)
+            h.set(result, key, fallback)
+        }
+    }
+    result
+}
+
+priv fn fixup_font_size(h: html_to_docx.js.Heap, font_size: html_to_docx.js.Val) -> html_to_docx.js.Val fails { html_to_docx.Error } {
+    let text = h.text(font_size)
+    if html_to_docx.unit_conversion.point_match(text) is .Some(part) {
+        if !(font_size is .Str(_)) { fail not_text("fontSize") }
+        let amount = html_to_docx.js.text_number(part)
+        return .Num(html_to_docx.unit_conversion.point_to_hip(amount))
+    }
+    if font_size.truthy() { return font_size.clone() }
+    .Null
+}
+
+/// What JavaScript throws for `["12pt"]`: its text matches the pattern, but an array has no `match`.
+priv fn not_text(name: str) -> html_to_docx.Error { .Failed { message: "$name.match is not a function" } }
+
+priv struct SectionSize { amount: str, unit: str }
+
+/// `sectionUnitRegex`: an optional signless number with an optional unit, surrounded by spaces.
+priv fn parse_section_size(s: str) -> Option<SectionSize> {
+    let i = html_to_docx.js.skip_space(s, 0)
+    let start = i
+    while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+    let whole = i - start
+    if whole > 0 {
+        if i < s.len() && s.byte(i) == 46u8 {
+            let dot = i
+            i += 1
+            let frac_start = i
+            while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+            if i == frac_start { i = dot }
+        }
+    } else {
+        if i < s.len() && s.byte(i) == 46u8 {
+            i += 1
+            let frac_start = i
+            while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+            if i == frac_start { return .None }
+        } else {
+            return .None
+        }
+    }
+    let amount = s[start..i].clone()
+    i = html_to_docx.js.skip_space(s, i)
+    let unit = ""
+    for name in ["px", "pt", "cm", "mm", "in"] { if html_to_docx.js.word_at(s, i, name) { unit = name.clone() } }
+    if html_to_docx.js.skip_space(s, i + unit.len()) < s.len() { return .None }
+    .Some(SectionSize { amount, unit })
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn section_value_to_twip(value: html_to_docx.js.Val) -> Option<f64> {
+    match value {
+        .Num(n) => if std.f64.is_finite(n) { .Some(n) } else { .None },
+        .Str(s) => {
+            let found = parse_section_size(s)
+            match found {
+                .Some(size) => {
+                    let amount = html_to_docx.js.text_number(size.amount)
+                    if size.unit.is_empty() { return .Some(amount) }
+                    if size.unit == "px" { return .Some(html_to_docx.unit_conversion.pixel_to_twip(amount)) }
+                    if size.unit == "pt" { return .Some(html_to_docx.unit_conversion.point_to_twip(amount)) }
+                    if size.unit == "cm" { return .Some(html_to_docx.unit_conversion.cm_to_twip(amount)) }
+                    if size.unit == "mm" { return .Some(html_to_docx.unit_conversion.cm_to_twip(amount / 10.0)) }
+                    .Some(html_to_docx.unit_conversion.inch_to_twip(amount))
+                }
+                .None => .None,
+            }
+        }
+        _ => .None,
+    }
+}
+
+priv fn unsigned_section_key(key: str) -> bool {
+    key == "left" || key == "right" || key == "header" || key == "footer" || key == "gutter"
+}
+
+priv fn positive_section_key(key: str) -> bool { key == "width" || key == "height" }
+
+/// A section's page size or margins in twips; not a size is undefined.
+priv fn normalize_section_units(mut h: html_to_docx.js.Heap, dimensions: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if !is_js_object(dimensions) { return .Undefined }
+    let normalized = h.object()
+    let given = h.spread(dimensions)
+    for key in h.keys(given) {
+        let value = h.get(given, key)
+        let twips = section_value_to_twip(value)
+        match twips {
+            .Some(n) => {
+                let invalid = (n < 0.0 && unsigned_section_key(key)) || (n <= 0.0 && positive_section_key(key))
+                if !invalid { h.set(normalized, key, .Num(n)) }
+            }
+            .None => {}
+        }
+    }
+    normalized
+}

@@ -1,0 +1,61 @@
+/// The recorded calls of src/xml_builder/cell_properties.blood. See internal_tests.blood and internal_bench_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_builder_cell_properties(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let b = bench(args)
+    match name {
+        "helpers/xml-builder.buildGridSpanFragment" => {
+            let span = b.arg(0)
+            let n = html_to_docx.xml_builder.build_grid_span_fragment(mut b.d, span)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableCellSpacing" => {
+            let spacing = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_cell_spacing(mut b.d, spacing)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableCellBorders" => {
+            let border = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_cell_borders(mut b.d, border)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableCellWidth" => {
+            let width = b.arg(0)
+            let parent_width = b.arg(1)
+            let n = html_to_docx.xml_builder.build_table_cell_width(mut b.d, width, parent_width)?
+            match n {
+                .Some(node) => b.xml(node, args)?,
+                .None => b.value(.Undefined, args),
+            }
+        }
+        "helpers/xml-builder.buildCellMargin" => {
+            let side = b.d.heap.text(b.arg(0))
+            let margin = b.arg(1)
+            let n = html_to_docx.xml_builder.build_cell_margin(mut b.d, side, margin)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableCellMarginFragment" => {
+            let margin = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_cell_margin_fragment(mut b.d, margin)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableCellProperties" => {
+            let attributes = b.arg(0)
+            let parent_width = b.arg(1)
+            let n = html_to_docx.xml_builder.build_table_cell_properties(mut b.d, attributes, parent_width)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.fixupTableCellBorder" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let options = b.arg(2)
+            let row = b.d.heap.text(b.arg(3))
+            let column = b.d.heap.text(b.arg(4))
+            let exact = b.arg(5).truthy()
+            let _ = html_to_docx.xml_builder.fixup_table_cell_border(mut b.d.heap, v_node, attributes, options, row, column, exact)?
+            b.value(.Undefined, args)
+        }
+        _ => fail .NotImplemented
+    }
+}

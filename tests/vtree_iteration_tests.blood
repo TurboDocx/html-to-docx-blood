@@ -1,5 +1,5 @@
 // Ported from reference/tests/vtree-iteration.test.js.
-namespace html_to_docx.vtree_iteration
+namespace html_to_docx.suites.vtree_iteration
 
 priv const SUITE: str = "vtree-iteration"
 

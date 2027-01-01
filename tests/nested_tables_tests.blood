@@ -1,5 +1,5 @@
 /// Ported from reference/tests/nested-tables.test.js.
-namespace html_to_docx.nested_tables
+namespace html_to_docx.suites.nested_tables
 
 priv const SUITE: str = "nested-tables"
 priv const PNG_1X1: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="

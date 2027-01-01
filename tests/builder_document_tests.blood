@@ -1,0 +1,59 @@
+/// Whole conversions of rare input; what is expected is what v1.25.0 wrote for it.
+namespace html_to_docx.builder_document_checks
+
+priv layer html_to_docx.Host.Alone(): html_to_docx.Host {
+    fn now_ms() -> i64 { 0 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } { fail .Failed { message: "offline" } }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } { fail .Failed { message: "Sharp is not installed" } }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } { fail .Failed { message: "no math" } }
+}
+
+/// word/document.xml with browserLayout
+priv fn document(html: str) -> str fails { html_to_docx.Error } {
+    let options = std.json.decode<std.json.Value>(r#"{"browserLayout":true}"#) catch { _ => fail .Failed { message: "bad options" } }
+    let made = provide { html_to_docx.Host.Alone() } { html_to_docx.convert(html_to_docx.Input { html: .Str { value: html.clone() }, options })? }
+    let out = html_to_docx.support.Docx.open(made.docx) catch { _ => fail .Failed { message: "no zip" } }
+    out.text("word/document.xml") catch { _ => fail .Failed { message: "no document" } }
+}
+
+test "builder document: capitalize leaves circled letters and Roman numerals alone" {
+    assert document("<p style=\"text-transform:capitalize\">ⓐbc ⅳx ßa dž</p>")?.contains(">ⓐbc ⅳx SSa Dž<")
+}
+
+test "builder document: a rule's height takes a unit in lower case only" {
+    assert document("<hr style=\"height:10px;background:red\">")?.contains("w:sz=\"60\"")
+    let out = document("<hr style=\"height:10PX;background:red\">")?
+    assert out.contains("w:sz=\"6\"") && out.contains("w:color=\"808080\"")
+}
+
+test "builder document: a dotted capital I is no i" {
+    assert !document("<p><span style=\"font-style:İTALİC\">b</span></p>")?.contains("<w:i/>")
+    assert !document("<p align=\"rİght\">x</p>")?.contains("w:val=\"right\"")
+    assert document("<p align=\"RIGHT\">x</p>")?.contains("<w:jc w:val=\"right\"/>")
+    assert document("<table align=\"rİght\"><tr><td>a</td></tr></table>")?.contains("<w:jc w:val=\"center\"/>")
+}
+
+test "builder document: a table border beyond 2^53 rounds as parseInt does" {
+    assert document("<table border=\"99999999999999999\"><tr><td>a</td></tr></table>")?.contains("w:sz=\"100000000000000000\"")
+    assert document("<table border=\"0x10\"><tr><td>a</td></tr></table>")?.contains("w:sz=\"16\"")
+}
+
+test "builder document: names every JavaScript object has are found in the lookup tables" {
+    assert document("<p><span data-field=\"constructor\">a</span></p>")?.contains(">function Object() { [native code] }</w:instrText>")
+    assert document("<p><span data-field=\"__proto__\">a</span></p>")?.contains(">[object Object]</w:instrText>")
+    assert !document("<p><span data-field=\"tostring\">a</span></p>")?.contains("instrText")
+    let line = "<p><span data-shape=\"line\" data-left=\"1\" data-top=\"2\" data-width=\"9\" data-stroke=\"#f00\" data-stroke-style=\"constructor\"></span></p>"
+    assert document(line)?.contains("prstDash val=\"function Object() { [native code] }\"")
+}
+
+test "builder document: rows and runs share the column widths, and copy the rest" {
+    let h = html_to_docx.js.Heap.new()
+    let attributes = h.object()
+    h.set(attributes, "tableGridColumnWidths", h.list([.Num { value: 1.0 }]))
+    h.set(attributes, "tableBorder", h.object())
+    let copy = html_to_docx.xml_builder.clone_attributes(mut h, attributes)
+    assert h.get(copy, "tableGridColumnWidths") == h.get(attributes, "tableGridColumnWidths")
+    assert h.get(copy, "tableBorder") != h.get(attributes, "tableBorder")
+    assert h.keys(copy) == h.keys(attributes)
+}

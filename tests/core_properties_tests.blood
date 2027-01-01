@@ -1,5 +1,5 @@
 /// Ported from reference/tests/core-properties.test.js.
-namespace html_to_docx.core_properties
+namespace html_to_docx.suites.core_properties
 
 priv const SUITE: str = "core-properties"
 

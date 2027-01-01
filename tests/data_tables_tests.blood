@@ -1,0 +1,16 @@
+namespace html_to_docx.data_tables
+
+test "named references are found with and without a semicolon" {
+    assert html_to_docx.named_references.lookup("amp;") == .Some("&")
+    assert html_to_docx.named_references.lookup("amp") == .Some("&")
+    assert html_to_docx.named_references.lookup("AElig") == .Some("Æ")
+    assert html_to_docx.named_references.lookup("zwnj;") == .Some("\u{200c}")
+    assert html_to_docx.named_references.lookup("alpha") is .None
+    assert html_to_docx.named_references.lookup("") is .None
+}
+
+test "extensions have their MIME type" {
+    assert html_to_docx.mime_db.lookup("png") == .Some("image/png")
+    assert html_to_docx.mime_db.lookup("123") == .Some("application/vnd.lotus-1-2-3")
+    assert html_to_docx.mime_db.lookup("zzz") is .None
+}

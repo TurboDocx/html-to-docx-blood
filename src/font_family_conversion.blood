@@ -1,0 +1,64 @@
+/// A port of src/utils/font-family-conversion.js.
+namespace html_to_docx.font_family_conversion
+
+@derive(Eq, Show)
+pub struct FontTable {
+    pub font_name: str
+    pub generic_font_name: str
+}
+
+/// `fontFamilyToTableObject(fontFamilyString, fallbackFont)`: the first and last names of the list,
+/// with quotes around a name removed. An empty list uses the fallback for both.
+pub fn font_family_to_table_object(font_family: str, fallback: str) -> FontTable {
+    if font_family.is_empty() {
+        return FontTable { font_name: fallback.clone(), generic_font_name: fallback.clone() }
+    }
+    let elements: Vec<str> = []
+    for part in split_commas(font_family) {
+        let trimmed = html_to_docx.js.trim(part)
+        let name = match quoted_text(trimmed) {
+            .Some(inner) => inner,
+            .None => trimmed,
+        }
+        elements.push(name)
+    }
+    FontTable {
+        font_name: elements[0].clone(),
+        generic_font_name: elements[elements.len() - 1].clone(),
+    }
+}
+
+/// `String.prototype.split(',')`, keeping empty parts on both sides.
+priv fn split_commas(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == 44u8 {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+/// `/(["'])(.*?)\1/`: the text between the first pair of matching quotes, before any line end.
+priv fn quoted_text(s: str) -> Option<str> {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 34u8 || c == 39u8 {
+            let quote: u32 = c.to_u32()
+            let j = i + 1
+            while j < s.len() {
+                let d = std.text.decode_char(s, j)
+                let u: u32 = d.c
+                if u == 10 || u == 13 || u == 0x2028 || u == 0x2029 { break }
+                if u == quote { return .Some(s[i + 1..j].clone()) }
+                j += d.len
+            }
+        }
+        i += std.text.decode_char(s, i).len
+    }
+    .None
+}

@@ -1,0 +1,29 @@
+/// A port of reference/src/schemas/settings.js.
+namespace html_to_docx.schemas
+
+pub fn settings_xml() -> str {
+    let out = ""
+    out.push(r#"
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+    <w:settings xmlns:w=""#)
+    out.push(html_to_docx.namespaces.W)
+    out.push(r#"" xmlns:o=""#)
+    out.push(html_to_docx.namespaces.O)
+    out.push(r#"" xmlns:r=""#)
+    out.push(html_to_docx.namespaces.R)
+    out.push(r#"" xmlns:v=""#)
+    out.push(html_to_docx.namespaces.V)
+    out.push(r#"" xmlns:w10=""#)
+    out.push(html_to_docx.namespaces.W10)
+    out.push(r#"" xmlns:sl=""#)
+    out.push(html_to_docx.namespaces.SL)
+    out.push(r#"">
+        <w:zoom w:percent="100"/>
+        <w:defaultTabStop w:val="720"/>
+        <w:decimalSymbol w:val="."/>
+        <w:listSeparator w:val=","/>
+    </w:settings>
+"#)
+    out
+}

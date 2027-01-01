@@ -1,5 +1,5 @@
 /// Ported from reference/tests/run-fonts-east-asia.test.js.
-namespace html_to_docx.run_fonts_east_asia
+namespace html_to_docx.suites.run_fonts_east_asia
 
 priv const SUITE: str = "run-fonts-east-asia"
 priv const SPAN: str = r#"<p><span style="font-family: Consolas">x = 1 # 注释</span></p>"#

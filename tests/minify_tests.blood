@@ -1,0 +1,53 @@
+/// Checks of src/minify.blood that the recordings lack. Every expected text is what html-minifier-terser 7.2.0
+/// answers.
+namespace html_to_docx.minify_checks
+
+priv fn minified(html: str) -> str { html_to_docx.minify.minify_html_string(html, true) }
+
+test "a tag name can start with an underscore" {
+    assert minified("<_foo>\n  \n  </_foo>") == "<_foo></_foo>"
+}
+
+test "names are lowered as toLowerCase does" {
+    assert minified("<b İ=1>x</b>") == "<b i\u{307}=\"1\">x</b>"
+    assert minified("<b ΑΣ=1 ΑΣΑ=2>x</b>") == "<b ας=\"1\" ασα=\"2\">x</b>"
+}
+
+test "white space before a run of end tags is trimmed through comments and up to a pre" {
+    assert minified("<div><b>x </b><!--a--> </div>") == "<div><b>x</b></div>"
+    assert minified("<div><pre> x </pre><b></b> </div>") == "<div><pre> x </pre><b></b></div>"
+    assert minified("<div><i><b>x </b></i></div><p> y </p>") == "<div><i><b>x</b></i></div><p>y</p>"
+}
+
+test "no text can pass for what was set aside" {
+    // Names earlier versions of the port used, whole only once the comments between their halves are gone.
+    for name in ["h2dmin<!---->frag", "h2dmin<!---->ign", "h2dmin<!---->math", "\u{40000}<!---->"] {
+        let whole = name.replace("<!---->", "")
+        assert minified("<%x%>${name}0$name") == "<%x%>${whole}0$whole"
+        assert minified("<math>1</math><span data-math='${name}:0'></span>") == "<math>1</math><span data-math=\"${name}:0\"></span>"
+    }
+    assert minified("<%x%>\u{40000}0\u{40000}<!-- htmlmin:ignore --> A <!-- htmlmin:ignore --><!--\u{40001}0-->") == "<%x%>\u{40000}0\u{40000} A"
+}
+
+/// Each of these once took time that grew with the square of its length.
+test "hostile input is minified in linear time" {
+    provide { std.sys.Host } {
+        let n: u64 = 60000
+        let rows = [
+            "<a${std.text.repeat(" b=c", n)}>",
+            "<meta${std.text.repeat(" b=c", n)}>",
+            "<a${std.text.repeat(" b=c", n)}>${std.text.repeat("x</q>", n)}",
+            std.text.repeat("<div>", n),
+            std.text.repeat("<tr><td>x", n),
+            "${std.text.repeat("<b>", n)}${std.text.repeat("</i>", n)}",
+            "${std.text.repeat("<b>", n)}${std.text.repeat("x ", n)}${std.text.repeat("</b>", n)}",
+            "<svg>${std.text.repeat("<WBR> x", n)}",
+            "<nobr></nobr>${std.text.repeat("</nobr> x", n)}",
+        ]
+        for row in rows {
+            let timer = std.time.Timer.start()
+            assert !minified(row).is_empty()
+            assert timer.elapsed_ms() < 20000
+        }
+    }
+}

@@ -1,0 +1,177 @@
+/// Direct checks of src/xml_builder/text.blood: branches and helpers no recording calls.
+namespace html_to_docx.builder_text_checks
+
+priv fn new_doc() -> html_to_docx.docx_document.Docx {
+    html_to_docx.docx_document.Docx {
+        heap: html_to_docx.js.Heap.new(),
+        xml: html_to_docx.xml.Xml.new(),
+        this: html_to_docx.js.Val.Undefined,
+    }
+}
+
+priv fn option(mut h: html_to_docx.js.Heap, key: str, value: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.object()
+    h.set(out, key, value.clone())
+    out
+}
+
+test "builder text: sortRprChildren orders children by schema slot and keeps ties" {
+    let d = new_doc()
+    let f = d.w_fragment()?
+    let rpr = d.w_ele(f, "rPr")?
+    let _ = d.w_ele(rpr, "u")?
+    let c1 = d.w_ele(rpr, "color")?
+    d.w_att_str(c1, "val", "111111")?
+    let _ = d.w_ele(rpr, "b")?
+    let c2 = d.w_ele(rpr, "color")?
+    d.w_att_str(c2, "val", "222222")?
+    html_to_docx.xml_builder.sort_rpr_children(mut d, rpr)?
+    let children = d.xml.children(rpr)
+    assert children.len() == 4
+    assert d.xml.local_name(children[0]) == "b"
+    assert d.xml.local_name(children[1]) == "color"
+    assert d.xml.local_name(children[2]) == "color"
+    assert d.xml.local_name(children[3]) == "u"
+    assert d.xml.to_string(children[1])?.contains("111111")
+    assert d.xml.to_string(children[2])?.contains("222222")
+
+    let f2 = d.w_fragment()?
+    let only = d.w_ele(f2, "rPr")?
+    let _ = d.w_ele(only, "color")?
+    html_to_docx.xml_builder.sort_rpr_children(mut d, only)?
+    assert d.xml.children(only).len() == 1
+}
+
+test "builder text: buildOrderedProperties sorts known slots and keeps unknown names last" {
+    let d = new_doc()
+    let f = d.w_fragment()?
+    let props = d.w_ele(f, "tcPr")?
+
+    let fa = d.w_fragment()?
+    let _ = d.w_ele(fa, "vAlign")?
+    let fb = d.w_fragment()?
+    let _ = d.w_ele(fb, "tcW")?
+    let fc = d.w_fragment()?
+    let _ = d.w_ele(fc, "unknown")?
+    let fd = d.w_fragment()?
+    let _ = d.w_ele(fd, "alsoUnknown")?
+    let children: Vec<html_to_docx.xml_builder.Child> = [
+        html_to_docx.xml_builder.Child { name: "vAlign".clone(), fragment: fa },
+        html_to_docx.xml_builder.Child { name: "tcW".clone(), fragment: fb },
+        html_to_docx.xml_builder.Child { name: "unknown".clone(), fragment: fc },
+        html_to_docx.xml_builder.Child { name: "alsoUnknown".clone(), fragment: fd },
+    ]
+    let order: [str] = ["tcW", "shd", "vAlign"]
+    html_to_docx.xml_builder.build_ordered_properties(mut d, props, children.clone(), order, true)?
+    let sorted = d.xml.children(props)
+    assert sorted.len() == 4
+    assert d.xml.local_name(sorted[0]) == "tcW"
+    assert d.xml.local_name(sorted[1]) == "vAlign"
+    assert d.xml.local_name(sorted[2]) == "unknown"
+    assert d.xml.local_name(sorted[3]) == "alsoUnknown"
+
+    let f2 = d.w_fragment()?
+    let props2 = d.w_ele(f2, "tcPr")?
+    html_to_docx.xml_builder.build_ordered_properties(mut d, props2, children, order, false)?
+    let kept = d.xml.children(props2)
+    assert kept.len() == 4
+    assert d.xml.local_name(kept[0]) == "vAlign"
+    assert d.xml.local_name(kept[1]) == "tcW"
+}
+
+test "builder text: importFragments imports every fragment's children into the parent" {
+    let d = new_doc()
+    let parent = d.w_fragment()?
+    let f1 = d.w_fragment()?
+    let t1 = d.w_ele(f1, "t")?
+    let _ = d.xml.txt(t1, .Str { value: "a".clone() })?
+    let f2 = d.w_fragment()?
+    let t2 = d.w_ele(f2, "t")?
+    let _ = d.xml.txt(t2, .Str { value: "b".clone() })?
+    html_to_docx.xml_builder.import_fragments(mut d, parent, [f1, f2])?
+    let children = d.xml.children(parent)
+    assert children.len() == 2
+    assert d.xml.local_name(children[0]) == "t"
+    assert d.xml.local_name(children[1]) == "t"
+    let out = d.xml.to_string(parent)?
+    assert out.contains(">a</t>")
+    assert out.contains(">b</t>")
+}
+
+test "builder text: transformText uses full Unicode case maps and browser capitalisation" {
+    let h = html_to_docx.js.Heap.new()
+    let browser = option(mut h, "browserLayout", .Bool { value: true })
+    let plain = option(mut h, "browserLayout", .Bool { value: false })
+    assert html_to_docx.xml_builder.transform_text(h, "straße", .Str { value: "uppercase".clone() }, .Undefined) == "STRASSE"
+    assert html_to_docx.xml_builder.transform_text(h, "ÄÖ", .Str { value: "lowercase".clone() }, plain.clone()) == "äö"
+    assert html_to_docx.xml_builder.transform_text(h, "naïve café", .Str { value: "capitalize".clone() }, browser.clone()) == "Naïve Café"
+    assert html_to_docx.xml_builder.transform_text(h, "naïve café", .Str { value: "capitalize".clone() }, plain) == "NaïVe Café"
+    assert html_to_docx.xml_builder.transform_text(h, "don't \"quote\" {a} (b) [c]", .Str { value: "capitalize".clone() }, browser) == "Don't \"Quote\" {A} (B) [C]"
+    assert html_to_docx.xml_builder.transform_text(h, "keep", .Undefined, .Undefined) == "keep"
+}
+
+test "builder text: buildTextElement splits tabs and buildTextElements splits preformatted lines" {
+    let d = new_doc()
+    let options = d.heap.object()
+    d.heap.set(options, "browserLayout", .Bool { value: true })
+    let tabbed = html_to_docx.xml_builder.build_text_element(mut d, .Str { value: "a\tb\t".clone() }, options.clone())?
+    let out = d.xml.to_string(tabbed)?
+    assert std.text.count(out, "<tab") == 2
+    assert std.text.count(out, "<t ") == 2
+    assert out.contains(">a</t>")
+    assert out.contains(">b</t>")
+
+    let lines = html_to_docx.xml_builder.build_text_elements(mut d, .Str { value: "a\r\nb\nc".clone() }, .Bool { value: true }, options)?
+    assert lines.len() == 5
+    assert d.xml.to_string(lines[0])?.contains(">a</t>")
+    assert d.xml.to_string(lines[1])?.contains("<br")
+    assert d.xml.to_string(lines[2])?.contains(">b</t>")
+    assert d.xml.to_string(lines[3])?.contains("<br")
+    assert d.xml.to_string(lines[4])?.contains(">c</t>")
+}
+
+test "builder text: defaults of buildBorder and cssBorderParser" {
+    let d = new_doc()
+    let border = html_to_docx.xml_builder.build_border(mut d, .Undefined, .Undefined, .Undefined, .Undefined, .Undefined)?
+    let out = d.xml.to_string(border)?
+    assert out.starts_with("<top ")
+    assert out.contains("val=\"single\"")
+    assert out.contains("sz=\"0\"")
+    assert out.contains("space=\"0\"")
+    assert out.contains("color=\"000000\"")
+
+    let h = html_to_docx.js.Heap.new()
+    let parsed = html_to_docx.xml_builder.css_border_parser(mut h, .Str { value: "2px solid red".clone() }, .Undefined, false)
+    match h.at(parsed, 0) { .Num { value } => assert value == 16.0, _ => assert false }
+    match h.at(parsed, 1) { .Str { value } => assert value == "single", _ => assert false }
+    match h.at(parsed, 2) { .Str { value } => assert value == "FF0000", _ => assert false }
+    let exact = html_to_docx.xml_builder.border_size_parser(h, .Str { value: "2px".clone() }, true)
+    let loose = html_to_docx.xml_builder.border_size_parser(h, .Str { value: "2px".clone() }, false)
+    match exact { .Num { value } => assert value == 12.0, _ => assert false }
+    match loose { .Num { value } => assert value == 16.0, _ => assert false }
+}
+
+test "builder text: paragraph border hides none and clamps widths" {
+    let h = html_to_docx.js.Heap.new()
+    assert html_to_docx.xml_builder.parse_paragraph_border(mut h, .Str { value: "2px none red".clone() }) is .Null
+    let tiny = html_to_docx.xml_builder.parse_paragraph_border(mut h, .Str { value: ".01px solid red".clone() })
+    match h.get(tiny, "size") { .Num { value } => assert value == 2.0, _ => assert false }
+    let huge = html_to_docx.xml_builder.parse_paragraph_border(mut h, .Str { value: "100px solid red".clone() })
+    match h.get(huge, "size") { .Num { value } => assert value == 96.0, _ => assert false }
+    match h.get(huge, "color") { .Str { value } => assert value == "FF0000", _ => assert false }
+}
+
+test "builder text: writtenBackground takes the last named background and rejects colorless values" {
+    let h = html_to_docx.js.Heap.new()
+    let style = h.object()
+    h.set(style, "background-color", .Str { value: "#0000ff".clone() })
+    h.set(style, "background", .Str { value: "red".clone() })
+    h.set(style, "background-color", .Str { value: "transparent".clone() })
+    match html_to_docx.xml_builder.written_background(h, style) {
+        .Str { value } => assert value == "ff0000",
+        _ => assert false,
+    }
+    let none = h.object()
+    h.set(none, "background", .Str { value: "auto".clone() })
+    assert html_to_docx.xml_builder.written_background(h, none) is .Undefined
+}

@@ -1,5 +1,5 @@
 /// Ported from reference/tests/tab-characters.test.js.
-namespace html_to_docx.tab_characters
+namespace html_to_docx.suites.tab_characters
 
 priv const SUITE: str = "tab-characters"
 priv const TAB: str = "<tab>"

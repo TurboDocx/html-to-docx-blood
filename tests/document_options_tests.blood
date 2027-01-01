@@ -1,5 +1,5 @@
 /// Ported from reference/tests/document-options.test.js.
-namespace html_to_docx.document_options
+namespace html_to_docx.suites.document_options
 
 priv const SUITE: str = "document-options"
 

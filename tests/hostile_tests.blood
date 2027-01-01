@@ -1,0 +1,71 @@
+/// Whole conversions of input that is made to hurt: nothing may crash, hang, or ask the host for what it must not.
+namespace html_to_docx.hostile
+
+/// A host that reaches nothing.
+priv layer html_to_docx.Host.Offline(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } { fail .Failed { message: "offline" } }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } { fail .Failed { message: "Sharp is not installed" } }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } { .Str { value: mathml.clone() } }
+}
+
+priv fn made(html: str, options: str = "{}") -> html_to_docx.Converted fails { html_to_docx.Error } {
+    let given = std.json.decode<std.json.Value>(options) catch { _ => fail .Failed { message: "bad options" } }
+    provide { html_to_docx.Host.Offline() } { html_to_docx.convert(html_to_docx.Input { html: .Str { value: html.clone() }, options: given })? }
+}
+
+/// "ok", or why it failed
+priv fn outcome(html: str, options: str) -> str {
+    let _ = made(html, options) catch { html_to_docx.Error.Failed { message } => return message.clone(), _ => return "not implemented" }
+    "ok"
+}
+
+priv fn nested(open: str, close: str, levels: u64) -> str { "${std.text.repeat(open, levels)}x${std.text.repeat(close, levels)}" }
+
+test "nesting up to the limit converts, and deeper is refused" {
+    for options in ["{}", r#"{"browserLayout":true,"css":"p{color:red}"}"#] {
+        for (open, close, each) in [("<div>", "</div>", 1u64), ("<span>", "</span>", 1u64), ("<b>", "</b>", 1u64), ("<blockquote>", "</blockquote>", 1u64), ("<ul><li>", "</li></ul>", 2u64), ("<ol><li><div>", "</div></li></ol>", 3u64), ("<table><tr><td>", "</td></tr></table>", 3u64)] {
+            assert outcome(nested(open, close, 250 / each), options) == "ok"
+            assert outcome(nested(open, close, 100000), options) == "The HTML is nested more than 256 levels deep"
+        }
+    }
+}
+
+test "the host is only asked for web addresses, and told that private ones are not allowed" {
+    let html = r#"<p>a</p><img src="http://127.0.0.1/a.png"><img src="file:///etc/passwd"><img src="ftp://example.com/a.png"><img src="/etc/passwd"><p><img src="http://[::1]/b.png"></p>"#
+    for options in ["{}", r#"{"browserLayout":true}"#] {
+        let out = made(html, options)?
+        assert out.requests.len() > 0
+        for request in out.requests {
+            assert request.url.starts_with("http://")
+            assert !request.allow_private_network
+            assert request.max_bytes > 0
+        }
+    }
+}
+
+test "values that are no sane number" {
+    for value in ["1e999px", "-1e30px", "99999999999999999999999pt", "NaNpx", "0", "1e-400em", "%", "١px"] {
+        let html = "<table border=\"$value\" width=\"$value\" style=\"width:$value;border:$value solid red;margin-left:$value\"><colgroup><col width=\"$value\"></colgroup><tr><td colspan=\"$value\" rowspan=\"$value\" style=\"padding:$value;width:$value\">a</td><td>b</td></tr><tr style=\"height:$value\"><td>c</td></tr></table><p style=\"font-size:$value;line-height:$value;text-indent:$value;margin:$value\">x</p><ol start=\"$value\" data-start=\"$value\"><li>y</li></ol><img width=\"$value\" height=\"$value\" style=\"width:$value\" src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAFCAYAAAB8ZH1oAAAAEklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC\"><svg width=\"$value\" height=\"$value\"></svg>"
+        for options in ["{}", r#"{"browserLayout":true}"#] { assert outcome(html, options) == "ok" }
+    }
+    for number in ["1e300", "-5", "0.5", "99999999999"] {
+        let options = "{\"fontSize\":$number,\"browserLayout\":true,\"pageSize\":{\"width\":$number,\"height\":$number},\"margins\":{\"top\":$number,\"left\":$number},\"numbering\":{\"levelIndent\":$number},\"table\":{\"borderOptions\":{\"size\":$number}}}"
+        let _ = outcome("<table><tr><td>a</td></tr></table><ul><li>b</li></ul>", options)
+    }
+}
+
+test "large documents take time in proportion" {
+    let row = "<tr><td style=\"border:1px solid red\">a <b>b</b></td><td colspan=\"2\">c</td></tr>"
+    for html in [
+        "<table>${std.text.repeat(row, 10000)}</table>",
+        "<ul>${std.text.repeat("<li>a <i>b</i></li>", 20000)}</ul>",
+        std.text.repeat("<p style=\"color:red\">some <b>bold</b> and <a href=\"https://example.com/\">linked</a> text</p>", 10000),
+        "<p>${std.text.repeat("<b>a</b> ", 50000)}</p>",
+        "<p>${std.text.repeat("word ", 400000)}</p>",
+        std.text.repeat("<br>", 20000),
+    ] {
+        assert made(html, r#"{"browserLayout":true}"#)?.docx.len() > 0
+    }
+}

@@ -24,7 +24,8 @@ pub struct Input {
 }
 
 /// An image to download. Unless `allow_private_network`, a host must refuse addresses on this
-/// machine and its private network, on every redirect too.
+/// machine and its private network, on every redirect too: the address it connects to, not only the name.
+/// A redirect may only lead to http or https, and reading stops at `max_bytes`.
 @derive(Eq, Show)
 pub struct Request {
     pub url: str
@@ -46,9 +47,12 @@ pub service Host {
     fn now_ms() -> i64
     /// The random part of the `n`th image's file name.
     fn media_id(n: u64) -> str
-    /// Downloads an image, within the request's limits; `attempt` counts from 1.
+    /// Downloads an image, within the request's limits; `attempt` counts from 1. Only status 200 is an answer.
+    /// The message of a failure is logged as it is: `Request timeout after 5000ms`, `HTTP 404: Not Found`,
+    /// `<host> is on a private network (see imageProcessing.allowPrivateNetwork)` or `Network error: <why>`.
     fn download(request: Request, attempt: u64) -> Download fails { Error }
     /// Draws an SVG as a PNG at `density` dots per inch. A missing side keeps the picture's proportions.
+    /// A host that cannot draw fails with `Sharp is not installed`, and the document holds the SVG itself.
     fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Error }
     /// Turns one MathML equation into OMML (the `math.converter` option).
     fn math(mathml: str, display: bool) -> std.json.Value fails { Error }
@@ -64,6 +68,72 @@ pub struct Converted { pub docx: Vec<u8>, pub logs: Vec<Log>, pub requests: Vec<
 
 /// Converts the HTML.
 pub fn convert(input: Input) -> Converted needs { Host } fails { Error } {
-    let _ = Host.now_ms()
-    fail .NotImplemented
+    let now = iso(Host.now_ms())
+    let h = html_to_docx.js.Heap.new()
+    let given = html_to_docx.js.from_json(mut h, input.options)
+    let options = html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, given, now)?
+    let keep_math = h.get(h.get(options, "math"), "converter") is .Function
+    let html = html_to_docx.js.from_json(mut h, input.html)
+    let header = html_to_docx.js.from_json(mut h, input.header)
+    let footer = html_to_docx.js.from_json(mut h, input.footer)
+
+    if !h.get(h.get(options, "preprocessing"), "skipHTMLMinify").truthy() {
+        html = minified(html, keep_math)
+        header = minified(header, keep_math)
+        footer = minified(footer, keep_math)
+        // Page 1's header and footer, and a section's, are HTML too.
+        let first_page = h.get(options, "firstPage")
+        if first_page.truthy() { let bands = minified_bands(mut h, first_page, keep_math); h.set(options, "firstPage", bands) }
+        if h.get(options, "sections") is .List(_) {
+            let sections: Vec<html_to_docx.js.Val> = []
+            for section in h.items(h.get(options, "sections")) { sections.push(minified_bands(mut h, section, keep_math)) }
+            let list = h.list(move sections)
+            h.set(options, "sections", list)
+        }
+    }
+
+    if h.get(options, "header").truthy() && !header.truthy() { header = .Str(html_to_docx.constants.DEFAULT_HTMLSTRING) }
+    if h.get(options, "footer").truthy() && !footer.truthy() { footer = .Str(html_to_docx.constants.DEFAULT_HTMLSTRING) }
+    let decode_unicode = h.get(options, "decodeUnicode").truthy()
+    if decode_unicode {
+        header = decoded(h, header)
+        html = decoded(h, html)
+        footer = decoded(h, footer)
+    }
+    let first_page = h.get(options, "firstPage")
+    let d = html_to_docx.docx_document.new(move h, options, html, now)
+    d.add_files(header, footer, decode_unicode, first_page)?
+
+    // Stored, not deflated, as JSZip writes by default.
+    let archive = zip.Archive.new()
+    for name in d.files.keys() {
+        archive.put(name, d.files.get_cloned(name) ?? [], .Stored) catch { e => fail .Failed { message: "$e" } }
+    }
+    Converted { docx: archive.to_bytes(), logs: d.logs.clone(), requests: d.requests.clone(), equations: d.equations }
+}
+
+/// `new Date(ms).toISOString()`
+priv fn iso(ms: i64) -> str {
+    // A clock outside the years 1970 to 2262 reads as the nearest of them.
+    let at = if ms < 0 { 0i64 } else if ms > 9223372036000 { 9223372036000i64 } else { ms }
+    let millis = at % 1000
+    let text = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: at * 1000000 }), "%Y-%m-%dT%H:%M:%S")
+    "$text.${if millis < 10 { "00" } else if millis < 100 { "0" } else { "" }}${millis}Z"
+}
+
+/// `minifyHTMLString`; anything but text is no HTML.
+priv fn minified(html: html_to_docx.js.Val, keep_math: bool) -> html_to_docx.js.Val {
+    if !html.truthy() { return html.clone() }
+    match html { .Str(text) => .Str(html_to_docx.minify.minify_html_string(text, keep_math)), _ => .Null }
+}
+
+priv fn minified_bands(mut h: html_to_docx.js.Heap, bands: html_to_docx.js.Val, keep_math: bool) -> html_to_docx.js.Val {
+    if !(bands is .Object(_)) { return bands.clone() }
+    let out = h.spread(bands)
+    for key in ["headerHTML", "footerHTML"] { let v = minified(h.get(bands, key), keep_math); if v.truthy() || h.has(out, key) { h.set(out, key, move v) } }
+    out
+}
+
+priv fn decoded(h: html_to_docx.js.Heap, html: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if html.truthy() { .Str(html_to_docx.html_entities.decode(h.text(html))) } else { .Str("") }
 }

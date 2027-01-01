@@ -1,0 +1,783 @@
+/// A port of src/docx-document.js: the document while it is made, and its parts.
+namespace html_to_docx.docx_document
+
+/// `this` is the JavaScript object, with its keys (`browserLayout`, `relationships`, ...), on `heap`. Beside it is what is no
+/// plain value there: XML, the files of the package, downloaded pictures, and what the host and the console got.
+pub struct Docx {
+    pub heap: html_to_docx.js.Heap
+    pub xml: html_to_docx.xml.Xml
+    pub this: html_to_docx.js.Val
+    /// The package in writing order; a folder's path ends in `/`.
+    pub files: std.OrderedMap<str, Vec<u8>> = std.OrderedMap.new()
+    /// `this.documentXML`
+    pub document_xml: Option<html_to_docx.xml.Node> = .None
+    /// `this._imageCache`: by address, a data URL, or `FAILED`; the least recently used comes first.
+    pub image_cache: std.OrderedMap<str, str> = std.OrderedMap.new()
+    pub image_cache_size: u64 = 0
+    pub media_ids: u64 = 0
+    pub warned_about_sharp: bool = false
+    pub now: str = ""
+    pub logs: Vec<html_to_docx.Log> = []
+    pub requests: Vec<html_to_docx.Request> = []
+    pub equations: u64 = 0
+}
+
+// ---------------------------------------------------------------- shorthands
+
+/// `this[key]`
+pub fn Docx.get(d: Docx, key: str) -> html_to_docx.js.Val { d.heap.get(d.this, key) }
+
+/// `this[key] = v`
+pub fn Docx.set(mut d: Docx, key: str, move v: html_to_docx.js.Val) { d.heap.set(d.this, key, move v) }
+
+/// `this[key]` as a number
+pub fn Docx.num(d: Docx, key: str) -> f64 { d.heap.number(d.heap.get(d.this, key)) }
+
+/// Whether `this[key]` is truthy
+pub fn Docx.is(d: Docx, key: str) -> bool { d.heap.get(d.this, key).truthy() }
+
+/// `fragment({ namespaceAlias: { w: namespaces.w } })`
+pub fn Docx.w_fragment(mut d: Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } { d.xml.fragment([("w", html_to_docx.namespaces.W)])? }
+
+/// `at.ele('@w', name)`
+pub fn Docx.w_ele(mut d: Docx, at: html_to_docx.xml.Node, name: str) -> html_to_docx.xml.Node fails { html_to_docx.Error } { d.xml.ele_ns(at, "@w", name)? }
+
+/// `at.att('@w', name, value)`
+pub fn Docx.w_att(mut d: Docx, at: html_to_docx.xml.Node, name: str, value: html_to_docx.js.Val) fails { html_to_docx.Error } {
+    // Only the heap has a list's items.
+    if value is .List { .. } { return d.w_att_str(at, name, d.heap.text(value))? }
+    let _ = d.xml.att_ns(at, "@w", name, value)?
+}
+
+/// `at.att('@w', name, value)` for a text
+pub fn Docx.w_att_str(mut d: Docx, at: html_to_docx.xml.Node, name: str, value: str) fails { html_to_docx.Error } { let _ = d.xml.att_ns(at, "@w", name, .Str(value.clone()))? }
+
+/// `at.ele('@w', name).att('@w', 'val', value)`
+pub fn Docx.w_ele_val(mut d: Docx, at: html_to_docx.xml.Node, name: str, value: str) fails { html_to_docx.Error } {
+    let inner = d.w_ele(at, name)?
+    d.w_att_str(inner, "val", value)?
+}
+
+/// `at.import(other)`
+pub fn Docx.import(mut d: Docx, at: html_to_docx.xml.Node, other: html_to_docx.xml.Node) fails { html_to_docx.Error } { let _ = d.xml.import(at, other)? }
+
+/// `console[level](message)`
+pub fn Docx.log(mut d: Docx, level: str, message: str) { d.logs.push(html_to_docx.Log { level: level.clone(), message: message.clone() }) }
+
+/// `zip.folder('word').folder('media').file(name, bytes)` is `add_file("word/media/", name, bytes)`.
+pub fn Docx.add_file(mut d: Docx, folder: str, name: str, move bytes: Vec<u8>) {
+    d.add_folder(folder)
+    d.files.insert("$folder$name", move bytes)
+}
+
+priv fn Docx.add_folder(mut d: Docx, folder: str) {
+    for i in 0..folder.len() {
+        if folder.byte(i) != 47 { continue }
+        let path = folder[0..i + 1]
+        if !d.files.contains(path) { d.files.insert(path.clone(), []) }
+    }
+}
+
+priv fn Docx.add_text(mut d: Docx, folder: str, name: str, text: str) { d.add_file(folder, name, std.bytes.of_str(text)) }
+
+/// `a || b`
+pub fn either(a: html_to_docx.js.Val, b: html_to_docx.js.Val) -> html_to_docx.js.Val { if a.truthy() { a.clone() } else { b.clone() } }
+
+priv fn text_or(a: html_to_docx.js.Val, b: str) -> html_to_docx.js.Val { if a.truthy() { a.clone() } else { .Str(b.clone()) } }
+
+// ---------------------------------------------------------------- the constructor
+
+/// `new DocxDocument({ zip, htmlString, ...documentOptions })`; `now` as `toISOString()` writes it.
+pub fn new(move heap: html_to_docx.js.Heap, options: html_to_docx.js.Val, html: html_to_docx.js.Val, now: str) -> Docx {
+    let h = move heap
+    let this = h.instance(.Document)
+    let p = h.spread(options)
+    let defaults = html_to_docx.constants.default_document_options(mut h, now)
+    let truthy_or = [
+        ("pageSize", h.get(defaults, "pageSize")), ("deterministicIds", .Bool(false)), ("title", .Str("")), ("subject", .Str("")),
+        ("creator", .Str(html_to_docx.constants.APPLICATION_NAME)), ("keywords", h.get(defaults, "keywords")), ("description", .Str("")),
+        ("lastModifiedBy", .Str(html_to_docx.constants.APPLICATION_NAME)), ("revision", .Num(1.0)), ("createdAt", .Date(now.clone())), ("modifiedAt", .Date(now.clone())),
+        ("headerType", .Str("default")), ("header", .Bool(false)), ("footerType", .Str("default")), ("footer", .Bool(false)),
+        ("font", .Str(html_to_docx.constants.DEFAULT_FONT)), ("fontSize", .Num(html_to_docx.constants.DEFAULT_FONT_SIZE)),
+        ("complexScriptFontSize", .Num(html_to_docx.constants.DEFAULT_FONT_SIZE)), ("lang", .Str(html_to_docx.constants.DEFAULT_LANG)), ("direction", .Str("ltr")),
+        ("pageNumber", .Bool(false)), ("skipFirstHeaderFooter", .Bool(false)), ("heading", h.get(defaults, "heading")),
+        ("imageProcessing", h.get(defaults, "imageProcessing")), ("math", h.object()),
+    ]
+    h.set(this, "htmlString", html.clone())
+    h.set(this, "orientation", h.get(p, "orientation"))
+    for (key, standard) in truthy_or { let v = either(h.get(p, key), standard); h.set(this, key, move v) }
+
+    let is_portrait = h.get(this, "orientation") == html_to_docx.js.str_val(html_to_docx.constants.DEFAULT_ORIENTATION)
+    let page_size = h.get(this, "pageSize")
+    let height = either(h.get(page_size, "height"), .Num(html_to_docx.constants.LANDSCAPE_HEIGHT))
+    let width = either(h.get(page_size, "width"), .Num(html_to_docx.constants.LANDSCAPE_WIDTH))
+    h.set(this, "width", if is_portrait { width.clone() } else { height.clone() })
+    h.set(this, "height", if is_portrait { height.clone() } else { width.clone() })
+    let margins = if is_portrait { html_to_docx.constants.portrait_margins(mut h) } else { html_to_docx.constants.landscape_margins(mut h) }
+    let own_margins = h.get(p, "margins")
+    for side in ["top", "right", "bottom", "left", "header", "footer", "gutter"] {
+        let given = h.get(own_margins, side)
+        if !(given is .Undefined) { h.set(margins, side, move given) }
+    }
+    h.set(this, "margins", margins.clone())
+    h.set(this, "availableDocumentSpace", .Num(h.number(h.get(this, "width")) - h.number(h.get(margins, "left")) - h.number(h.get(margins, "right"))))
+    h.set(this, "availableDocumentHeight", .Num(h.number(h.get(this, "height")) - h.number(h.get(margins, "top")) - h.number(h.get(margins, "bottom"))))
+    let sections: Vec<html_to_docx.js.Val> = []
+    for section in h.items(h.get(p, "sections")) { sections.push(resolve_section(mut h, this, section)) }
+    let list = h.list(move sections)
+    h.set(this, "sections", list)
+
+    let table = h.get(p, "table")
+    let default_table = h.get(defaults, "table")
+    h.set(this, "tableRowCantSplit", either(h.get(h.get(table, "row"), "cantSplit"), .Bool(false)))
+    h.set(this, "tableCellHeadings", .Bool(h.get(table, "cellHeadings").truthy()))
+    let browser_layout: html_to_docx.js.Val = .Bool(h.get(p, "browserLayout").truthy())
+    h.set(this, "browserLayout", browser_layout.clone())
+    let parser_options = h.object()
+    h.set(parser_options, "css", h.get(p, "css"))
+    h.set(parser_options, "browserLayout", browser_layout.clone())
+    h.set(this, "parserOptions", parser_options)
+    let symbol_font = html_to_docx.constants.default_symbol_font(mut h)
+    for kind in ["checkbox", "glyph"] { let v = either(h.get(h.get(p, "symbolFont"), kind), h.get(symbol_font, kind)); h.set(symbol_font, kind, move v) }
+    h.set(this, "symbolFont", symbol_font.clone())
+    let numbering = h.get(p, "numbering")
+    let level_indent = indent(h, h.get(numbering, "levelIndent"))
+    h.set(this, "listLevelIndent", .Num(level_indent ?? 720.0))
+    h.set(this, "listLevelIndentIsSet", .Bool(level_indent.is_some()))
+    h.set(this, "listHangingIndent", .Num(indent(h, h.get(numbering, "hangingIndent")) ?? 360.0))
+    h.set(this, "tableBorders", either(h.get(table, "borderOptions"), h.get(default_table, "borderOptions")))
+    h.set(this, "lineNumber", if h.get(p, "lineNumber").truthy() { h.get(p, "lineNumberOptions") } else { .Null })
+    let spacing_after = h.get(table, "addSpacingAfter")
+    h.set(this, "addSpacingAfterTable", if spacing_after is .Undefined { h.get(default_table, "addSpacingAfter") } else { spacing_after.clone() })
+    for key in ["lastNumberingId", "lastMediaId", "lastHeaderId", "lastFooterId"] { h.set(this, key, .Num(0.0)) }
+    for key in ["stylesObjects", "numberingObjects", "fontTableObjects", "mediaFiles", "headerObjects", "footerObjects", "relationships"] { let l = h.list([]); h.set(this, key, l) }
+    h.set(this, "relationshipFilename", .Str(html_to_docx.constants.DOCUMENT_FILE_NAME))
+    let list_defaults = h.spread(h.get(defaults, "numbering"))
+    h.assign(list_defaults, numbering)
+    let builder = html_to_docx.list.list_style_builder(mut h, list_defaults, browser_layout, h.get(symbol_font, "glyph"))
+    h.set(this, "ListStyleBuilder", builder)
+
+    let d = Docx { heap: move h, xml: html_to_docx.xml.Xml.new(), this, now: now.clone() }
+    let _ = d.relationships_of(html_to_docx.constants.DOCUMENT_FILE_NAME, 5.0)
+    d
+}
+
+/// A list indent in whole twips, when it is a number of 0 or more.
+priv fn indent(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> Option<f64> {
+    if v.nullish() || v == html_to_docx.js.str_val("") { return .None }
+    let n = h.number(v)
+    if n >= 0.0 && n < std.f64.INFINITY { .Some(html_to_docx.js.round(n)) } else { .None }
+}
+
+/// A section's page, with the document's for what it leaves out.
+priv fn resolve_section(mut h: html_to_docx.js.Heap, this: html_to_docx.js.Val, section: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let page_size = h.spread(h.get(this, "pageSize"))
+    h.assign(page_size, h.get(section, "pageSize"))
+    let orientation = either(h.get(section, "orientation"), h.get(this, "orientation"))
+    let is_portrait = orientation == html_to_docx.js.str_val(html_to_docx.constants.DEFAULT_ORIENTATION)
+    let height = h.number(either(h.get(page_size, "height"), .Num(html_to_docx.constants.LANDSCAPE_HEIGHT)))
+    let width = h.number(either(h.get(page_size, "width"), .Num(html_to_docx.constants.LANDSCAPE_WIDTH)))
+    let section_width = if is_portrait { width } else { height }
+    let section_height = if is_portrait { height } else { width }
+    let margins = h.spread(h.get(this, "margins"))
+    h.assign(margins, h.get(section, "margins"))
+    let out = h.object()
+    h.set(out, "orientation", .Str(if is_portrait { "portrait" } else { "landscape" }))
+    h.set(out, "width", .Num(section_width))
+    h.set(out, "height", .Num(section_height))
+    h.set(out, "margins", margins.clone())
+    h.set(out, "availableDocumentSpace", .Num(section_width - h.number(h.get(margins, "left")) - h.number(h.get(margins, "right"))))
+    h.set(out, "availableDocumentHeight", .Num(section_height - h.number(h.get(margins, "top")) - h.number(h.get(margins, "bottom"))))
+    h.set(out, "headerHTML", either(h.get(section, "headerHTML"), .Null))
+    h.set(out, "footerHTML", either(h.get(section, "footerHTML"), .Null))
+    h.set(out, "headerRelationshipId", .Null)
+    h.set(out, "footerRelationshipId", .Null)
+    out
+}
+
+// ---------------------------------------------------------------- what the renderer registers
+
+pub fn Docx.create_numbering(mut d: Docx, kind: html_to_docx.js.Val, properties: html_to_docx.js.Val, outline: bool = false, base_level: html_to_docx.js.Val = .Num(0.0)) -> html_to_docx.js.Val {
+    if kind == html_to_docx.js.str_val("ul") {
+        let font = html_to_docx.list.get_unordered_list_font(d.heap, d.get("ListStyleBuilder"), d.heap.get(properties, "style"), d.heap.get(properties, "attributes"))
+        if html_to_docx.js.str_val(font) == d.heap.get(d.get("symbolFont"), "glyph") { let _ = d.register_symbol_font("glyph") }
+    }
+    let id = d.num("lastNumberingId") + 1.0
+    d.set("lastNumberingId", .Num(id))
+    let object = d.heap.object()
+    d.heap.set(object, "numberingId", .Num(id))
+    d.heap.set(object, "type", kind.clone())
+    d.heap.set(object, "properties", properties.clone())
+    d.heap.set(object, "outline", .Bool(outline))
+    d.heap.set(object, "baseLevel", either(base_level, .Num(0.0)))
+    d.heap.push(d.get("numberingObjects"), object)
+    .Num(id)
+}
+
+pub fn Docx.create_drawing_id(mut d: Docx) -> html_to_docx.js.Val {
+    let id = d.num("lastMediaId") + 1.0
+    d.set("lastMediaId", .Num(id))
+    .Num(id)
+}
+
+/// Lists the font of a `font-family`, and gives its name.
+pub fn Docx.create_font(mut d: Docx, font_family: str) -> html_to_docx.js.Val {
+    let found = html_to_docx.font_family_conversion.font_family_to_table_object(font_family, d.heap.text(d.get("font")))
+    // Word takes no longer name.
+    let end: u64 = 0
+    let units: u64 = 0
+    while end < found.font_name.len() {
+        let c = std.text.decode_char(found.font_name, end)
+        units += if c.len == 4 { 2 } else { 1 }
+        if units > 100 { break }
+        end += c.len
+    }
+    let name = found.font_name[0..end].clone()
+    let object = d.heap.object()
+    d.heap.set(object, "fontName", .Str(name.clone()))
+    d.heap.set(object, "genericFontName", .Str(found.generic_font_name.clone()))
+    d.heap.push(d.get("fontTableObjects"), object)
+    .Str(name)
+}
+
+pub fn Docx.register_symbol_font(mut d: Docx, kind: str) -> html_to_docx.js.Val {
+    let name = d.heap.get(d.get("symbolFont"), kind)
+    let alternatives = html_to_docx.constants.symbol_font_alternative(mut d.heap)
+    let alternative = d.heap.get(alternatives, kind)
+    let fonts = d.get("fontTableObjects")
+    for font in d.heap.items(fonts) { if d.heap.get(font, "fontName") == name { return name } }
+    let object = d.heap.object()
+    d.heap.set(object, "fontName", name.clone())
+    d.heap.set(object, "genericFontName", .Str("sans-serif"))
+    d.heap.set(object, "altName", if alternative == name { d.heap.get(alternatives, "glyph") } else { alternative.clone() })
+    d.heap.push(fonts, object)
+    name
+}
+
+/// The part's entry of `this.relationships`, made when it is missing.
+priv fn Docx.relationships_of(mut d: Docx, file_name: str, last_id: f64) -> html_to_docx.js.Val {
+    let all = d.get("relationships")
+    for entry in d.heap.items(all) { if d.heap.get(entry, "fileName") == html_to_docx.js.str_val(file_name) { return entry.clone() } }
+    let entry = d.heap.object()
+    let rels = d.heap.list([])
+    d.heap.set(entry, "fileName", .Str(file_name.clone()))
+    d.heap.set(entry, "lastRelsId", .Num(last_id))
+    d.heap.set(entry, "rels", rels)
+    d.heap.push(all, entry.clone())
+    entry
+}
+
+/// `createDocumentRelationships(this.relationshipFilename, type, target, targetMode)`: the new relationship's id.
+pub fn Docx.create_document_relationships(mut d: Docx, kind: str, target: html_to_docx.js.Val, target_mode: str = "External") -> html_to_docx.js.Val {
+    let entry = d.relationships_of(d.heap.text(d.get("relationshipFilename")), 0.0)
+    let id = d.heap.number(d.heap.get(entry, "lastRelsId")) + 1.0
+    d.heap.set(entry, "lastRelsId", .Num(id))
+    let uri: html_to_docx.js.Val = match kind {
+        "hyperlink" => .Str(html_to_docx.namespaces.HYPERLINKS),
+        "image" => .Str(html_to_docx.namespaces.IMAGES),
+        "header" => .Str(html_to_docx.namespaces.HEADERS),
+        "footer" => .Str(html_to_docx.namespaces.FOOTERS),
+        "theme" => .Str(html_to_docx.namespaces.THEMES),
+        _ => .Undefined,
+    }
+    let rel = d.heap.object()
+    d.heap.set(rel, "relationshipId", .Num(id))
+    d.heap.set(rel, "type", uri)
+    d.heap.set(rel, "target", target.clone())
+    d.heap.set(rel, "targetMode", .Str(target_mode.clone()))
+    d.heap.push(d.heap.get(entry, "rels"), rel)
+    .Num(id)
+}
+
+/// A picture that goes into the package.
+pub struct MediaFile { pub id: f64, pub content: Vec<u8>, pub file_name: str, pub is_svg: bool }
+
+/// `createMediaFile(base64String)`, for a data URL.
+pub fn Docx.create_media_file(mut d: Docx, data_url: str) -> MediaFile needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let .Some(parsed) = html_to_docx.image.parse_data_url(data_url) else { fail .Failed { message: "Invalid base64 string" } }
+    let base64 = parsed.base64.clone()
+    let slash = parsed.mime_type.find("/") catch { _ => parsed.mime_type.len() }
+    let after = if slash < parsed.mime_type.len() { parsed.mime_type[slash + 1..parsed.mime_type.len()].clone() } else { "octet-stream" }
+    let extension = if after == "octet-stream" { "png" } else { after }
+    let content = html_to_docx.image.bytes_from_base64(base64)
+    let handling = d.heap.get(d.get("imageProcessing"), "svgHandling")
+    if html_to_docx.image.is_svg(.Str(parsed.mime_type.clone())) {
+        extension = "svg"
+        if !handling.truthy() || handling == html_to_docx.js.str_val("convert") {
+            let size = html_to_docx.image.parse_svg_dimensions(std.text.from_utf8_lossy(content))
+            match d.rasterize(base64, size.width, size.height) {
+                .Ok(png) => { content = png; extension = "png" }
+                .Err(message) => d.warn_about_svg(message),
+            }
+        }
+    }
+    let last = d.num("lastMediaId")
+    let id = if d.is("deterministicIds") { html_to_docx.js.number_text(last) } else {
+        d.media_ids += 1
+        html_to_docx.Host.media_id(d.media_ids - 1)
+    }
+    d.set("lastMediaId", .Num(last + 1.0))
+    MediaFile { id: last + 1.0, content, file_name: "image-$id.$extension", is_svg: extension == "svg" }
+}
+
+priv fn Docx.rasterize(mut d: Docx, base64: str, width: f64, height: f64) -> Result<Vec<u8>, str> needs { html_to_docx.Host } {
+    let options = d.heap.object()
+    d.heap.set(options, "width", .Num(width))
+    d.heap.set(options, "height", .Num(height))
+    .Ok(html_to_docx.image.convert_svg_to_png(d.heap, .Text { value: base64.clone() }, options) catch {
+        html_to_docx.Error.Failed { message } => return .Err(message.clone()),
+        _ => return .Err("not implemented"),
+    })
+}
+
+priv fn Docx.warn_about_svg(mut d: Docx, message: str) {
+    if !message.contains("Sharp is not installed") { d.log("error", "[ERROR] Failed to convert SVG to PNG: $message"); return }
+    if d.warned_about_sharp || d.heap.get(d.get("imageProcessing"), "suppressSharpWarning").truthy() { return }
+    d.warned_about_sharp = true
+    d.log("warn", "\n[INFO] Sharp not installed - SVG images will be embedded natively (requires Office 2019+ or Microsoft 365).\nFor maximum compatibility with all Word versions, install sharp: npm install sharp\nLearn more: https://github.com/TurboDocx/html-to-docx#svg-image-support\n")
+}
+
+// ---------------------------------------------------------------- the parts
+
+/// `removeNotAllowedInXML(part.toString({ prettyPrint: true }))`
+priv fn Docx.printed(d: Docx, part: html_to_docx.xml.Node) -> str fails { html_to_docx.Error } {
+    html_to_docx.xml_escape.remove_not_allowed_in_xml(d.xml.to_string(part, true)?)
+}
+
+/// The XML writer escapes the `&` of the entities it was given: this puts them right.
+priv fn unescape_entities(xml: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < xml.len() {
+        let found = xml.find_from("&amp;", at) catch { _ => xml.len() }
+        out.push_str(xml[at..found])
+        if found == xml.len() { break }
+        let rest = xml[found + 5..xml.len()]
+        let (written, used): (str, u64) = if rest.starts_with("amp;") { ("&amp;", 4) } else if rest.starts_with("lt;") { ("&lt;", 3) } else if rest.starts_with("gt;") { ("&gt;", 3) }
+            else if rest.starts_with("quot;") { ("&quot;", 5) } else if rest.starts_with("apos;") { ("'", 5) } else { ("&amp;", 0) }
+        out.push_str(written)
+        at = found + 5 + used
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn Docx.generate_xml_string(mut d: Docx, xml: str, is_rtl: bool = false) -> str fails { html_to_docx.Error } {
+    let part = d.xml.create(xml)?
+    if is_rtl {
+        let fragment = d.w_fragment()?
+        let style = d.w_ele(fragment, "style")?
+        d.w_att_str(style, "type", "paragraph")?
+        d.w_att_str(style, "styleId", "RTLDefault")?
+        d.w_ele_val(style, "name", "RTL Default")?
+        let properties = d.w_ele(style, "pPr")?
+        d.w_ele_val(properties, "jc", "right")?
+        let _ = d.w_ele(properties, "bidi")?
+        let root = d.xml.root(part)?
+        d.import(root, fragment)?
+    }
+    unescape_entities(d.xml.to_string(part, true)?)
+}
+
+/// `generateHeaderXML` and `generateFooterXML`: the new part's number and its XML.
+pub fn Docx.generate_section_xml(mut d: Docx, tree: html_to_docx.js.Val, kind: str) -> (f64, str) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let part = d.xml.create(html_to_docx.schemas.generate_section_template(kind))?
+    let fragment = d.xml.fragment()?
+    html_to_docx.render_document_file.convert_vtree_to_xml(mut d, tree, fragment)?
+    if kind == "footer" {
+        let first = d.xml.first(fragment)?
+        if d.xml.tag_name(first) == "p" && d.is("pageNumber") {
+            let field_fragment = d.w_fragment()?
+            let field = d.w_ele(field_fragment, "fldSimple")?
+            d.w_att_str(field, "instr", "PAGE")?
+            let _ = d.w_ele(field, "r")?
+            d.import(first, field_fragment)?
+        }
+    }
+    let root = d.xml.root(part)?
+    d.import(root, fragment)?
+    let counter = if kind == "header" { "lastHeaderId" } else { "lastFooterId" }
+    let id = d.num(counter) + 1.0
+    d.set(counter, .Num(id))
+    (id, d.printed(part)?)
+}
+
+priv fn Docx.generate_content_types_xml(mut d: Docx) -> str fails { html_to_docx.Error } {
+    let part = d.xml.create(html_to_docx.schemas.content_types_xml())?
+    let root = d.xml.root(part)?
+    for kind in ["header", "footer"] {
+        for object in d.heap.items(d.get("${kind}Objects")) {
+            let fragment = d.xml.fragment([], html_to_docx.namespaces.CONTENT_TYPES)?
+            let element = d.xml.ele(fragment, "Override")?
+            let _ = d.xml.att(element, "PartName", .Str("/word/$kind${d.heap.text(d.heap.get(object, "${kind}Id"))}.xml"))?
+            let _ = d.xml.att(element, "ContentType", .Str("application/vnd.openxmlformats-officedocument.wordprocessingml.$kind+xml"))?
+            d.import(root, fragment)?
+        }
+    }
+    d.xml.to_string(part, true)?
+}
+
+priv fn Docx.generate_section_reference_xml(mut d: Docx, at: html_to_docx.xml.Node, kind: str) fails { html_to_docx.Error } {
+    let objects = d.heap.items(d.get("${kind}Objects"))
+    if !d.is(kind) || objects.is_empty() { return }
+    let omits_first = d.is(if kind == "header" { "firstPageHeaderRelationshipId" } else { "firstPageFooterRelationshipId" })
+    let fragment = d.xml.fragment()?
+    for object in objects {
+        let type_ = d.heap.get(object, "type")
+        if type_ == html_to_docx.js.str_val("sectionOnly") || (omits_first && type_ == html_to_docx.js.str_val("first")) { continue }
+        let reference_fragment = d.xml.fragment([("w", html_to_docx.namespaces.W), ("r", html_to_docx.namespaces.R)])?
+        let reference = d.w_ele(reference_fragment, "${kind}Reference")?
+        let _ = d.xml.att_ns(reference, "@r", "id", .Str("rId${d.heap.text(d.heap.get(object, "relationshipId"))}"))?
+        d.w_att(reference, "type", type_)?
+        d.import(fragment, reference_fragment)?
+    }
+    d.import(at, fragment)?
+}
+
+priv fn Docx.has_first_page(d: Docx) -> bool { d.is("firstPageHeaderRelationshipId") || d.is("firstPageFooterRelationshipId") }
+
+priv fn Docx.skips_first_header_footer(d: Docx) -> bool { (d.is("header") || d.is("footer")) && d.is("skipFirstHeaderFooter") }
+
+/// Page 1's own header and footer, as the first section names them.
+priv fn Docx.first_page_references_xml(d: Docx) -> str {
+    let out = ""
+    let header = d.get("firstPageHeaderRelationshipId")
+    let footer = d.get("firstPageFooterRelationshipId")
+    if header.truthy() { out.push("<w:headerReference r:id=\"rId${d.heap.text(header)}\" w:type=\"first\"/>") }
+    if footer.truthy() { out.push("<w:footerReference r:id=\"rId${d.heap.text(footer)}\" w:type=\"first\"/>") }
+    out
+}
+
+/// The header and footer that a section break names.
+priv fn Docx.section_references_xml(d: Docx, section: html_to_docx.js.Val, is_first: bool) -> str {
+    let out = ""
+    for kind in ["header", "footer"] {
+        let first_page_id = d.get(if kind == "header" { "firstPageHeaderRelationshipId" } else { "firstPageFooterRelationshipId" })
+        let own_id = d.heap.get(section, "${kind}RelationshipId")
+        // The first page's band is only ever named by the first section's break.
+        let of_document: html_to_docx.js.Val = .Undefined
+        for object in d.heap.items(d.get("${kind}Objects")) {
+            let type_ = d.heap.get(object, "type")
+            if type_ == html_to_docx.js.str_val("sectionOnly") || (first_page_id.truthy() && type_ == html_to_docx.js.str_val("first")) { continue }
+            of_document = object.clone()
+            break
+        }
+        let id: html_to_docx.js.Val = if own_id.truthy() { own_id.clone() } else if d.is(kind) { d.heap.get(of_document, "relationshipId") } else { .Null }
+        if !id.truthy() { continue }
+        let part_type = if own_id.truthy() { html_to_docx.js.str_val("default") } else { text_or(d.heap.get(of_document, "type"), "default") }
+        out.push("<w:${kind}Reference r:id=\"rId${d.heap.text(id)}\" w:type=\"${html_to_docx.xml_escape.escape_xml(d.heap.text(part_type))}\"/>")
+    }
+    if is_first { out.push(d.first_page_references_xml()) }
+    out
+}
+
+/// The section that holds page 1: that of the first section break in the body, if there is one.
+pub fn Docx.first_section_break_index(d: Docx) -> Option<u64> fails { html_to_docx.Error } {
+    let .Some(body) = d.document_xml else { return .None }
+    // Every break is made by `buildSectionBreak`; text cannot hold a `<`.
+    let xml = d.xml.to_string(body)?
+    let at = xml.find("tdxSectionTitlePage") catch { _ => return .None }
+    let start = xml.find_from("val=\"", at) catch { _ => return .None }
+    leading_number(xml, start + 5)
+}
+
+priv fn leading_number(text: str, from: u64) -> Option<u64> {
+    let n: u64 = 0
+    let at = from
+    while at < text.len() && text.byte(at) >= 48 && text.byte(at) <= 57 && n < 1000000000 { n = n * 10 + (text.byte(at) - 48).to_u64(); at += 1 }
+    if at == from { .None } else { .Some(n) }
+}
+
+priv fn Docx.add_to_section_properties(mut d: Docx, at: html_to_docx.xml.Node, name: str) fails { html_to_docx.Error } {
+    let fragment = d.w_fragment()?
+    let _ = d.w_ele(fragment, name)?
+    d.import(at, fragment)?
+}
+
+priv fn Docx.generate_document_xml(mut d: Docx) -> str fails { html_to_docx.Error } {
+    let width = d.get("width")
+    let height = d.get("height")
+    let orientation = d.get("orientation")
+    let margins = d.get("margins")
+    let part = d.xml.create(html_to_docx.schemas.generate_document_template(mut d.heap, width, height, orientation, margins))?
+    let root = d.xml.root(part)?
+    let body = d.xml.first(root)?
+    if d.document_xml is .Some(content) { d.import(body, content)? }
+    let properties = d.xml.first(body)?
+    // Page 1 belongs to the first section break written; without one, the body's properties carry it.
+    let body_carries_first_page = d.heap.len(d.get("sections")) == 0 || d.first_section_break_index()? is .None
+    d.generate_section_reference_xml(properties, "header")?
+    d.generate_section_reference_xml(properties, "footer")?
+    if body_carries_first_page && d.has_first_page() { d.add_to_section_properties(properties, "tdxFirstPage")? }
+    if body_carries_first_page && d.skips_first_header_footer() && !d.has_first_page() { d.add_to_section_properties(properties, "titlePg")? }
+    let line_number = d.get("lineNumber")
+    if line_number.truthy() {
+        let fragment = d.w_fragment()?
+        let element = d.w_ele(fragment, "lnNumType")?
+        for key in ["countBy", "start", "restart"] { let v = d.heap.get(line_number, key); d.w_att(element, key, v)? }
+        d.import(properties, fragment)?
+    }
+    if body_carries_first_page && d.has_first_page() { d.add_to_section_properties(properties, "tdxFirstPageTitle")? }
+    // The body's own section properties go last, as the schema has them.
+    d.import(body, properties)?
+    let _ = d.xml.remove(properties)?
+
+    let xml = d.printed(part)?
+    let out = std.bytes.Bytes.new()
+    let references_seen = false
+    let title_seen = false
+    let at: u64 = 0
+    while at < xml.len() {
+        let found = xml.find_from("<w:tdx", at) catch { _ => xml.len() }
+        out.push_str(xml[at..found])
+        if found == xml.len() { break }
+        let end = (xml.find_from("/>", found) catch { _ => xml.len() - 2 }) + 2
+        let marker = xml[found..end]
+        at = end
+        if marker.starts_with("<w:tdxSectionReferences w:val=\"") {
+            let .Some(index) = leading_number(marker, 31) else { continue }
+            let section = d.heap.at(d.get("sections"), index)
+            if section is .Undefined { continue }
+            out.push_str(d.section_references_xml(section, !references_seen))
+            references_seen = true
+        } else if marker.starts_with("<w:tdxSectionTitlePage") {
+            if !title_seen && (d.has_first_page() || d.skips_first_header_footer()) { out.push_str("<w:titlePg/>") }
+            title_seen = true
+        } else if marker == "<w:tdxFirstPage/>" {
+            out.push_str(d.first_page_references_xml())
+        } else if marker == "<w:tdxFirstPageTitle/>" {
+            out.push_str("<w:titlePg/>")
+        } else {
+            out.push_str(marker)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn Docx.generate_font_table_xml(mut d: Docx) -> str fails { html_to_docx.Error } {
+    let part = d.xml.create(html_to_docx.schemas.font_table_xml())?
+    let root = d.xml.root(part)?
+    let names: std.OrderedMap<str, bool> = std.OrderedMap.new()
+    for name in ["Arial", "Calibri", "Calibri Light", "Courier New", "Symbol", "Times New Roman"] { names.insert(name.clone(), true) }
+    for object in d.heap.items(d.get("fontTableObjects")) {
+        let name = d.heap.text(d.heap.get(object, "fontName"))
+        if names.contains(name) { continue }
+        names.insert(name.clone(), true)
+        let fragment = d.w_fragment()?
+        let font = d.w_ele(fragment, "font")?
+        d.w_att_str(font, "name", name)?
+        let (alternative, family, pitch) = match d.heap.get(object, "genericFontName").as_str() ?? "" {
+            "serif" => ("Times New Roman", "roman", "variable"),
+            "sans-serif" => (d.heap.text(text_or(d.heap.get(object, "altName"), "Arial")), "swiss", "variable"),
+            "monospace" => ("Courier New", "modern", "fixed"),
+            _ => ("", "", ""),
+        }
+        if !family.is_empty() {
+            d.w_ele_val(font, "altName", alternative)?
+            d.w_ele_val(font, "family", family)?
+            d.w_ele_val(font, "pitch", pitch)?
+        }
+        d.import(root, font)?
+    }
+    d.printed(part)?
+}
+
+priv fn Docx.generate_numbering_xml(mut d: Docx) -> str fails { html_to_docx.Error } {
+    let part = d.xml.create(html_to_docx.schemas.generate_numbering_xml_template())?
+    let abstract_fragments = d.xml.fragment()?
+    let number_fragments = d.xml.fragment()?
+    let builder = d.get("ListStyleBuilder")
+    for object in d.heap.items(d.get("numberingObjects")) {
+        let id = d.heap.text(d.heap.get(object, "numberingId"))
+        let properties = d.heap.get(object, "properties")
+        let style = d.heap.get(properties, "style")
+        let attributes = d.heap.get(properties, "attributes")
+        let is_ordered = d.heap.get(object, "type") == html_to_docx.js.str_val("ol")
+        let is_outline = is_ordered && d.heap.get(object, "outline").truthy()
+        let base_level = d.heap.number(d.heap.get(object, "baseLevel")).to_u64()
+        let start = either(d.heap.get(attributes, "data-start"), either(d.heap.get(properties, "start"), .Num(1.0)))
+        let abstract_fragment = d.w_fragment()?
+        let abstract_num = d.w_ele(abstract_fragment, "abstractNum")?
+        d.w_att_str(abstract_num, "abstractNumId", id)?
+        for level in 0..9u64 {
+            let level_start = if is_ordered && (!is_outline || level == base_level) { start.clone() } else { html_to_docx.js.str_val("1") }
+            let format = if is_outline { html_to_docx.js.str_val("decimal") } else if is_ordered { html_to_docx.list.get_list_style_type(d.heap, builder, d.heap.get(style, "list-style-type")) } else { html_to_docx.js.str_val("bullet") }
+            let text = if is_outline { html_to_docx.list.get_outline_list_level_text(level, base_level) }
+                else if is_ordered { html_to_docx.list.get_list_prefix_suffix(d.heap, builder, style, level, attributes) }
+                else { html_to_docx.list.get_unordered_list_prefix_suffix(d.heap, builder, style, attributes) }
+            let hanging = d.num("listHangingIndent")
+            if is_outline {
+                // The count gets a place wider with each level.
+                if level > base_level { hanging += 180.0 * (level - base_level).to_f64() }
+            } else if d.is("browserLayout") && format == html_to_docx.js.str_val("decimalZero") { hanging += 180.0 }
+            let left: html_to_docx.js.Val = .Num((level + 1).to_f64() * d.num("listLevelIndent"))
+
+            let fragment = d.w_fragment()?
+            let element = d.w_ele(fragment, "lvl")?
+            d.w_att_str(element, "ilvl", "$level")?
+            let start_element = d.w_ele(element, "start")?
+            d.w_att(start_element, "val", level_start)?
+            let format_element = d.w_ele(element, "numFmt")?
+            d.w_att(format_element, "val", format)?
+            d.w_ele_val(element, "lvlText", text)?
+            d.w_ele_val(element, "lvlJc", "left")?
+            let paragraph = d.w_ele(element, "pPr")?
+            let tabs = d.w_ele(paragraph, "tabs")?
+            let tab = d.w_ele(tabs, "tab")?
+            d.w_att_str(tab, "val", "num")?
+            d.w_att(tab, "pos", left)?
+            let ind = d.w_ele(paragraph, "ind")?
+            d.w_att(ind, "left", left)?
+            d.w_att(ind, "hanging", .Num(hanging))?
+            if !is_ordered {
+                let font = html_to_docx.list.get_unordered_list_font(d.heap, builder, style, attributes)
+                let run_fragment = d.w_fragment()?
+                let run = d.w_ele(run_fragment, "rPr")?
+                let fonts = d.w_ele(run, "rFonts")?
+                d.w_att_str(fonts, "ascii", font)?
+                d.w_att_str(fonts, "hAnsi", font)?
+                if font != "Symbol" {
+                    d.w_att_str(fonts, "eastAsia", font)?
+                    d.w_att_str(fonts, "cs", font)?
+                }
+                d.w_att_str(fonts, "hint", "default")?
+                d.import(element, run_fragment)?
+            }
+            d.import(abstract_num, fragment)?
+        }
+        d.import(abstract_fragments, abstract_fragment)?
+        let number_fragment = d.w_fragment()?
+        let num = d.w_ele(number_fragment, "num")?
+        d.w_att_str(num, "numId", id)?
+        d.w_ele_val(num, "abstractNumId", id)?
+        d.import(number_fragments, number_fragment)?
+    }
+    let root = d.xml.root(part)?
+    d.import(root, abstract_fragments)?
+    d.import(root, number_fragments)?
+    d.printed(part)?
+}
+
+priv fn Docx.add_rels(mut d: Docx) fails { html_to_docx.Error } {
+    for entry in d.heap.items(d.get("relationships")) {
+        let file_name = d.heap.text(d.heap.get(entry, "fileName"))
+        let template = if file_name == html_to_docx.constants.DOCUMENT_FILE_NAME { html_to_docx.schemas.document_rels_xml() } else { html_to_docx.schemas.generic_rels_xml() }
+        let part = d.xml.create(template)?
+        let root = d.xml.root(part)?
+        for rel in d.heap.items(d.heap.get(entry, "rels")) {
+            let fragment = d.xml.fragment([], html_to_docx.namespaces.RELATIONSHIP)?
+            let element = d.xml.ele(fragment, "Relationship")?
+            let _ = d.xml.att(element, "Id", .Str("rId${d.heap.text(d.heap.get(rel, "relationshipId"))}"))?
+            let _ = d.xml.att(element, "Type", d.heap.get(rel, "type"))?
+            let _ = d.xml.att(element, "Target", d.heap.get(rel, "target"))?
+            let _ = d.xml.att(element, "TargetMode", d.heap.get(rel, "targetMode"))?
+            d.import(root, fragment)?
+        }
+        let text = d.printed(part)?
+        d.add_text("word/_rels/", "$file_name.xml.rels", text)
+    }
+}
+
+pub fn Docx.generate_core_xml(mut d: Docx) -> str fails { html_to_docx.Error } {
+    let core = html_to_docx.schemas.Core {
+        title: d.get("title"), subject: d.get("subject"), creator: d.get("creator"), keywords: d.get("keywords"), description: d.get("description"),
+        last_modified_by: d.get("lastModifiedBy"), revision: d.get("revision"), created_at: d.get("createdAt"), modified_at: d.get("modifiedAt"),
+    }
+    html_to_docx.schemas.generate_core_xml(mut d.xml, d.heap, core, d.now)?
+}
+
+// ---------------------------------------------------------------- src/html-to-docx.js
+
+/// Writes a header or footer part and its relationship; gives its number and the relationship's id.
+priv fn Docx.add_band(mut d: Docx, kind: str, html: str) -> (html_to_docx.js.Val, html_to_docx.js.Val) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let tree = html_to_docx.html_parser.convert_html(mut d.heap, d.get("parserOptions"), html)?
+    let counter = if kind == "header" { "lastHeaderId" } else { "lastFooterId" }
+    // Its pictures' relationships go with its own part.
+    d.set("relationshipFilename", .Str("$kind${html_to_docx.js.number_text(d.num(counter) + 1.0)}"))
+    let (id, xml) = d.generate_section_xml(tree, kind)?
+    d.set("relationshipFilename", .Str(html_to_docx.constants.DOCUMENT_FILE_NAME))
+    let file_name = "$kind${html_to_docx.js.number_text(id)}.xml"
+    let relationship = d.create_document_relationships(kind, .Str(file_name.clone()), html_to_docx.constants.INTERNAL_RELATIONSHIP)
+    d.add_text("word/", file_name, xml)
+    (.Num(id), relationship)
+}
+
+priv fn Docx.list_band(mut d: Docx, kind: str, id: html_to_docx.js.Val, relationship: html_to_docx.js.Val, type_: html_to_docx.js.Val) {
+    let object = d.heap.object()
+    d.heap.set(object, "${kind}Id", id.clone())
+    d.heap.set(object, "relationshipId", relationship.clone())
+    d.heap.set(object, "type", type_.clone())
+    d.heap.push(d.get("${kind}Objects"), object)
+}
+
+/// `addSectionPart`: a band of a section's own, laid out on that section's page.
+priv fn Docx.add_section_part(mut d: Docx, kind: str, html: str, section: html_to_docx.js.Val) -> html_to_docx.js.Val needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let space = d.get("availableDocumentSpace")
+    let height = d.get("availableDocumentHeight")
+    let own_space = d.heap.get(section, "availableDocumentSpace")
+    let own_height = d.heap.get(section, "availableDocumentHeight")
+    d.set("availableDocumentSpace", own_space)
+    d.set("availableDocumentHeight", own_height)
+    let (id, relationship) = d.add_band(kind, html)?
+    d.set("availableDocumentSpace", space)
+    d.set("availableDocumentHeight", height)
+    d.list_band(kind, id, relationship, html_to_docx.js.str_val("sectionOnly"))
+    relationship
+}
+
+priv fn decoded(html: str, decode_unicode: bool) -> str { if decode_unicode { html_to_docx.html_entities.decode(html) } else { html.clone() } }
+
+/// `addFilesToContainer`, after `new DocxDocument`. `header` and `footer` are their HTML, `decode_unicode` and `first_page` are options.
+pub fn Docx.add_files(mut d: Docx, header: html_to_docx.js.Val, footer: html_to_docx.js.Val, decode_unicode: bool, first_page: html_to_docx.js.Val) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let body = html_to_docx.render_document_file.render_document_file(mut d)?
+    d.document_xml = .Some(body)
+    let rels = d.xml.create(html_to_docx.schemas.rels_xml())?
+    let rels_text = d.xml.to_string(rels, true)?
+    d.add_text("_rels/", ".rels", rels_text)
+    let core = d.generate_core_xml()?
+    d.add_text("docProps/", "core.xml", core)
+
+    for (kind, html) in [("header", header.clone()), ("footer", footer.clone())] {
+        if !d.is(kind) || !html.truthy() { continue }
+        let (id, relationship) = d.add_band(kind, d.heap.text(html))?
+        d.list_band(kind, id, relationship, d.get("${kind}Type"))
+    }
+    if first_page.truthy() {
+        // Laid out on the page of the section that holds page 1.
+        let index = d.first_section_break_index()?
+        let section = match index { .Some(n) => d.heap.at(d.get("sections"), n), .None => d.this.clone() }
+        if !section.truthy() { section = d.this.clone() }
+        for (kind, html_key, id_key) in [("header", "headerHTML", "firstPageHeaderRelationshipId"), ("footer", "footerHTML", "firstPageFooterRelationshipId")] {
+            if !d.is(kind) { continue }
+            let html = text_or(d.heap.get(first_page, html_key), html_to_docx.constants.DEFAULT_HTMLSTRING)
+            let id = d.add_section_part(kind, decoded(d.heap.text(html), decode_unicode), section)?
+            d.set(id_key, id)
+        }
+    }
+    for section in d.heap.items(d.get("sections")) {
+        for (kind, html_key) in [("header", "headerHTML"), ("footer", "footerHTML")] {
+            let html = d.heap.get(section, html_key)
+            if !d.is(kind) || !html.truthy() { continue }
+            let id = d.add_section_part(kind, decoded(d.heap.text(html), decode_unicode), section)?
+            d.heap.set(section, "${kind}RelationshipId", id)
+        }
+    }
+    let _ = d.create_document_relationships(html_to_docx.constants.THEME_TYPE, .Str("theme/theme1.xml"), html_to_docx.constants.INTERNAL_RELATIONSHIP)
+    let theme = d.generate_xml_string(html_to_docx.schemas.generate_theme_xml(d.heap, d.get("font")))?
+    d.add_text("word/theme/", "theme1.xml", theme)
+    let document = d.generate_document_xml()?
+    d.add_text("word/", "document.xml", document)
+    let fonts = d.generate_font_table_xml()?
+    d.add_text("word/", "fontTable.xml", fonts)
+    let styles_template = html_to_docx.schemas.generate_styles_xml(mut d.heap, d.get("font"), d.get("fontSize"), d.get("complexScriptFontSize"), d.get("lang"), d.get("heading"))
+    let styles = d.generate_xml_string(styles_template, d.get("direction") == html_to_docx.js.str_val("rtl"))?
+    d.add_text("word/", "styles.xml", styles)
+    let numbering = d.generate_numbering_xml()?
+    d.add_text("word/", "numbering.xml", numbering)
+    let settings = d.generate_xml_string(html_to_docx.schemas.settings_xml())?
+    d.add_text("word/", "settings.xml", settings)
+    let web_settings = d.generate_xml_string(html_to_docx.schemas.web_settings_xml())?
+    d.add_text("word/", "webSettings.xml", web_settings)
+    d.add_rels()?
+    let content_types = d.generate_content_types_xml()?
+    d.add_text("", "[Content_Types].xml", content_types)
+}

@@ -1,0 +1,1524 @@
+/// A port of css-tree 3.2.1 as `src/helpers/css-resolver.js` uses it: its tokenizer, parser and
+/// generator for style sheets, rules, selector lists and declaration lists, and the value and
+/// selector nodes the resolver reads or writes. What is in an at-rule is parsed for its errors only.
+///
+/// css-tree is MIT licensed, Copyright (C) 2016-2026 by Roman Dvornov.
+namespace html_to_docx.css_tree
+
+@derive(Copy, Eq)
+priv enum TokenKind {
+    Eof, Ident, Function, AtKeyword, Hash, Str, BadString, Url, BadUrl, Delim, Number,
+    Percentage, Dimension, WhiteSpace, CDO, CDC, Colon, Semicolon, Comma, LeftSquare,
+    RightSquare, LeftParen, RightParen, LeftCurly, RightCurly, Comment,
+}
+
+@derive(Copy)
+priv struct Token { kind: TokenKind, start: u64, end: u64 }
+
+/// `Other` is a node nobody reads: an at-rule, a comment, `<!--` or `-->`.
+@derive(Copy, Eq)
+pub enum NodeKind {
+    StyleSheet, Rule, Block, Declaration, SelectorList, Selector, Value, Raw, Other,
+    Identifier, Hash, String, Url, Number, Percentage, Dimension, Operator, UnicodeRange,
+    Function, Parentheses, Brackets,
+    TypeSelector, IdSelector, ClassSelector, AttributeSelector, PseudoClassSelector,
+    PseudoElementSelector, Combinator, NestingSelector, Nth,
+}
+
+/// `text` is what the generator writes: a token, a name, or a function's name with its `(`. For a
+/// declaration it is the property. A rule holds its prelude and its block, a declaration its value.
+pub struct CssNode {
+    pub kind: NodeKind,
+    pub text: str = "",
+    pub children: Vec<u64> = [],
+    pub important: bool = false,
+}
+
+/// Node 0 is the style sheet.
+pub struct Tree { pub nodes: Vec<CssNode> }
+
+/// `errors` is the number of times css-tree calls `onParseError`.
+pub struct Parsed { pub tree: Tree, pub errors: u64 }
+
+/// How deep parentheses, selectors and blocks may nest. What is deeper is read as raw text, as the
+/// original does where its stack ends; a selector that is not too long to apply is never this deep.
+priv const DEEPEST: u64 = 600
+
+// ---------------------------------------------------------------- tokenizer
+
+priv fn char_at(source: [u8], at: u64) -> u8 { if at < source.len() { source[at] } else { 0 } }
+
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn is_hex_digit(c: u8) -> bool { is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+priv fn is_name_start(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128 || c == 95 }
+priv fn is_name(c: u8) -> bool { is_name_start(c) || is_digit(c) || c == 45 }
+priv fn is_newline(c: u8) -> bool { c == 10 || c == 13 || c == 12 }
+priv fn is_white_space(c: u8) -> bool { is_newline(c) || c == 32 || c == 9 }
+priv fn is_non_printable(c: u8) -> bool { c <= 8 || c == 11 || (c >= 14 && c <= 31) || c == 127 }
+priv fn is_valid_escape(first: u8, second: u8) -> bool { first == 92 && second != 0 && !is_newline(second) }
+
+priv fn is_identifier_start(source: [u8], at: u64) -> bool {
+    let first = char_at(source, at)
+    let second = char_at(source, at + 1)
+    if first == 45 {
+        return is_name_start(second) || second == 45 || is_valid_escape(second, char_at(source, at + 2))
+    }
+    is_name_start(first) || is_valid_escape(first, second)
+}
+
+priv fn is_number_start(source: [u8], at: u64) -> bool {
+    let first = char_at(source, at)
+    let from = if first == 43 || first == 45 { at + 1 } else { at }
+    is_digit(char_at(source, from)) || (char_at(source, from) == 46 && is_digit(char_at(source, from + 1)))
+}
+
+priv fn newline_length(source: [u8], at: u64) -> u64 {
+    if char_at(source, at) == 13 && char_at(source, at + 1) == 10 { 2 } else { 1 }
+}
+
+priv fn lower(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+priv fn is_word(source: [u8], start: u64, end: u64, word: str) -> bool {
+    if end - start != word.len() { return false }
+    for i in 0..word.len() {
+        if lower(source[start + i]) != word.byte(i) { return false }
+    }
+    true
+}
+
+priv fn white_space_end(source: [u8], from: u64) -> u64 {
+    let at = from
+    while is_white_space(char_at(source, at)) { at += 1 }
+    at
+}
+
+priv fn digits_end(source: [u8], from: u64) -> u64 {
+    let at = from
+    while is_digit(char_at(source, at)) { at += 1 }
+    at
+}
+
+priv fn char_length(first: u8) -> u64 {
+    if first < 0xc0 { 1 } else if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
+}
+
+/// The end of the escape at `from`, which is a valid one.
+priv fn consume_escaped(source: [u8], from: u64) -> u64 {
+    let first = char_at(source, from + 1)
+    if !is_hex_digit(first) { return from + 1 + char_length(first) }
+    let at = from + 2
+    while at < from + 7 && is_hex_digit(char_at(source, at)) { at += 1 }
+    if is_white_space(char_at(source, at)) { at + newline_length(source, at) } else { at }
+}
+
+priv fn consume_name(source: [u8], from: u64) -> u64 {
+    let at = from
+    loop {
+        let c = char_at(source, at)
+        if is_name(c) { at += 1 }
+        else if is_valid_escape(c, char_at(source, at + 1)) { at = consume_escaped(source, at) }
+        else { return at }
+    }
+    at
+}
+
+priv fn consume_number(source: [u8], from: u64) -> u64 {
+    let at = from
+    if char_at(source, at) == 43 || char_at(source, at) == 45 { at += 1 }
+    at = digits_end(source, at)
+    if char_at(source, at) == 46 && is_digit(char_at(source, at + 1)) { at = digits_end(source, at + 1) }
+    if lower(char_at(source, at)) == 101 {
+        let sign = char_at(source, at + 1)
+        let digits = if sign == 43 || sign == 45 { at + 2 } else { at + 1 }
+        if is_digit(char_at(source, digits)) { at = digits_end(source, digits) }
+    }
+    at
+}
+
+/// As the original, this skips one UTF-16 unit more after an escape, even a `)`.
+priv fn consume_bad_url(source: [u8], from: u64) -> (TokenKind, u64) {
+    let at = from
+    while at < source.len() {
+        let c = source[at]
+        if c == 41 { return (.BadUrl, at + 1) }
+        if is_valid_escape(c, char_at(source, at + 1)) {
+            let is_astral = source[at + 1] >= 0xf0
+            at = consume_escaped(source, at)
+            if is_astral || at >= source.len() { continue }
+            at += char_length(source[at])
+        } else {
+            at += 1
+        }
+    }
+    (.BadUrl, at)
+}
+
+priv fn consume_numeric(source: [u8], from: u64) -> (TokenKind, u64) {
+    let at = consume_number(source, from)
+    if is_identifier_start(source, at) { return (.Dimension, consume_name(source, at)) }
+    if char_at(source, at) == 37 { (.Percentage, at + 1) } else { (.Number, at) }
+}
+
+priv fn consume_ident_like(source: [u8], from: u64) -> (TokenKind, u64) {
+    let at = consume_name(source, from)
+    if char_at(source, at) != 40 { return (.Ident, at) }
+    if is_word(source, from, at, "url") {
+        let value = white_space_end(source, at + 1)
+        if char_at(source, value) != 34 && char_at(source, value) != 39 { return consume_url(source, value) }
+    }
+    (.Function, at + 1)
+}
+
+priv fn consume_string(source: [u8], from: u64) -> (TokenKind, u64) {
+    let quote = source[from]
+    let at = from + 1
+    while at < source.len() {
+        let c = source[at]
+        if c == quote { return (.Str, at + 1) }
+        if is_newline(c) { return (.BadString, at + newline_length(source, at)) }
+        let next = char_at(source, at + 1)
+        if is_valid_escape(c, next) { at = consume_escaped(source, at) }
+        else if c == 92 && is_newline(next) { at += 1 + newline_length(source, at + 1) }
+        else { at += 1 }
+    }
+    (.Str, at)
+}
+
+priv fn consume_url(source: [u8], from: u64) -> (TokenKind, u64) {
+    let at = from
+    while at < source.len() {
+        let c = source[at]
+        if c == 41 { return (.Url, at + 1) }
+        if is_white_space(c) {
+            at = white_space_end(source, at)
+            if at >= source.len() { return (.Url, at) }
+            return if source[at] == 41 { (.Url, at + 1) } else { consume_bad_url(source, at) }
+        }
+        if is_valid_escape(c, char_at(source, at + 1)) { at = consume_escaped(source, at); continue }
+        if c == 34 || c == 39 || c == 40 || c == 92 || is_non_printable(c) { return consume_bad_url(source, at) }
+        at += 1
+    }
+    (.Url, at)
+}
+
+priv fn next_token(source: [u8], at: u64) -> (TokenKind, u64) {
+    let c = source[at]
+    let next = char_at(source, at + 1)
+    if is_white_space(c) { return (.WhiteSpace, white_space_end(source, at)) }
+    if c == 34 || c == 39 { return consume_string(source, at) }
+    if c == 35 && (is_name(next) || is_valid_escape(next, char_at(source, at + 2))) {
+        return (.Hash, consume_name(source, at + 1))
+    }
+    if is_number_start(source, at) { return consume_numeric(source, at) }
+    if c == 45 && next == 45 && char_at(source, at + 2) == 62 { return (.CDC, at + 3) }
+    if is_identifier_start(source, at) { return consume_ident_like(source, at) }
+    if c == 47 && next == 42 {
+        let end = at + 2
+        while end < source.len() && !(source[end] == 42 && char_at(source, end + 1) == 47) { end += 1 }
+        return (.Comment, std.num.min(end + 2, source.len()))
+    }
+    if c == 60 && next == 33 && char_at(source, at + 2) == 45 && char_at(source, at + 3) == 45 {
+        return (.CDO, at + 4)
+    }
+    if c == 64 && is_identifier_start(source, at + 1) { return (.AtKeyword, consume_name(source, at + 1)) }
+    let kind: TokenKind = match c {
+        40 => .LeftParen, 41 => .RightParen, 44 => .Comma, 58 => .Colon, 59 => .Semicolon,
+        91 => .LeftSquare, 93 => .RightSquare, 123 => .LeftCurly, 125 => .RightCurly, _ => .Delim,
+    }
+    (kind, at + 1)
+}
+
+priv fn tokenize(text: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let source: [u8] = text
+    // A byte order mark, in either order.
+    let at: u64 = if text.starts_with("\u{feff}") || text.starts_with("\u{fffe}") { 3 } else { 0 }
+    while at < source.len() {
+        let (kind, end) = next_token(source, at)
+        out.push(Token { kind, start: at, end })
+        at = end
+    }
+    out
+}
+
+// ---------------------------------------------------------------- token stream
+
+@derive(Copy, Eq)
+priv enum ParseError { Syntax }
+
+/// Where raw text ends, next to the end of the block it is in.
+@derive(Copy, Eq)
+priv enum Until { BlockEnd, LeftCurly, LeftCurlyOrSemicolon, ExclamationOrSemicolon, AfterSemicolon }
+
+@derive(Copy, Eq)
+priv enum Scope { Prelude, Selector, Value }
+
+priv struct Parser {
+    source: str,
+    /// The last one is the end of the source.
+    tokens: Vec<Token>,
+    /// The token that ends the block a token opens or is in; for that ending token, the one that opens it.
+    balance: Vec<u64>,
+    cursor: u64,
+    /// Stays set when the parser goes back to read raw text, as in the original.
+    eof: bool,
+    nodes: Vec<CssNode>,
+    errors: u64,
+    depth: u64,
+}
+
+@derive(Copy)
+priv struct Mark { cursor: u64, nodes: u64, depth: u64 }
+
+priv fn closer_of(kind: TokenKind) -> TokenKind {
+    match kind {
+        .Function | .LeftParen => .RightParen,
+        .LeftSquare => .RightSquare,
+        .LeftCurly => .RightCurly,
+        _ => .Eof,
+    }
+}
+
+priv fn parser_new(source: str) -> Parser {
+    let tokens = tokenize(source)
+    let count = tokens.len()
+    tokens.push(Token { kind: .Eof, start: source.len(), end: source.len() })
+    let outside = count + 1
+    let balance = std.Vec.filled<u64>(count + 2, 0)
+    let opener = outside
+    let closer: TokenKind = .Eof
+    for i in 0..count {
+        let kind = tokens[i].kind
+        balance[i] = opener
+        if kind == closer {
+            let around = balance[opener]
+            balance[opener] = i
+            opener = around
+            closer = if around < count { closer_of(tokens[around].kind) } else { .Eof }
+        } else if closer_of(kind) != .Eof {
+            opener = i
+            closer = closer_of(kind)
+        }
+    }
+    balance[count] = count
+    for i in 0..count {
+        let end = if balance[i] <= i { balance[balance[i]] } else { std.num.min(balance[i], count) }
+        if end != i { balance[i] = end }
+    }
+    Parser { source: source.clone(), tokens, balance, cursor: 0, eof: count == 0, nodes: [], errors: 0, depth: 0 }
+}
+
+priv fn look(p: Parser, ahead: u64) -> TokenKind {
+    p.tokens[std.num.min(p.cursor + ahead, p.tokens.len() - 1)].kind
+}
+
+priv fn kind(p: Parser) -> TokenKind { p.tokens[p.cursor].kind }
+priv fn start(p: Parser) -> u64 { p.tokens[p.cursor].start }
+
+/// The kind of the `nth` token from here that is neither white space nor a comment.
+priv fn look_past_space(p: Parser, nth: u64) -> TokenKind {
+    let left = nth
+    for i in p.cursor..p.tokens.len() {
+        let kind = p.tokens[i].kind
+        if kind == .WhiteSpace || kind == .Comment { continue }
+        if left == 0 { return kind }
+        left -= 1
+    }
+    .Eof
+}
+
+priv fn is_delim_at(p: Parser, ahead: u64, c: u8) -> bool {
+    look(p, ahead) == .Delim && p.source.byte(p.tokens[p.cursor + ahead].start) == c
+}
+
+priv fn is_delim(p: Parser, c: u8) -> bool { is_delim_at(p, 0, c) }
+
+priv fn is_token(p: Parser, word: str) -> bool {
+    let token = p.tokens[p.cursor]
+    is_word(p.source, token.start, token.end, word)
+}
+
+priv fn go_to(mut p: Parser, cursor: u64) {
+    let last = p.tokens.len() - 1
+    p.cursor = std.num.min(cursor, last)
+    if cursor >= last { p.eof = true }
+}
+
+priv fn advance(mut p: Parser) {
+    let next = p.cursor + 1
+    go_to(mut p, next)
+}
+
+priv fn skip_space(mut p: Parser) {
+    while kind(p) == .WhiteSpace || kind(p) == .Comment { advance(mut p) }
+}
+
+priv fn is_balance_edge(p: Parser, from: u64) -> bool { p.balance[p.cursor] < from }
+
+priv fn eat(mut p: Parser, wanted: TokenKind) fails { ParseError } {
+    if kind(p) != wanted { fail .Syntax }
+    advance(mut p)
+}
+
+/// A closing bracket may be missing at the end of the source.
+priv fn eat_closer(mut p: Parser, wanted: TokenKind) fails { ParseError } {
+    if !p.eof { eat(mut p, wanted)? }
+}
+
+priv fn eat_delim(mut p: Parser, c: u8) fails { ParseError } {
+    if !is_delim(p, c) { fail .Syntax }
+    advance(mut p)
+}
+
+priv fn eat_word(mut p: Parser, word: str) fails { ParseError } {
+    if kind(p) != .Ident || !is_token(p, word) { fail .Syntax }
+    advance(mut p)
+}
+
+priv fn read_from(p: Parser, from: u64) -> str {
+    let end = start(p)
+    if end > from { p.source[from..end].clone() } else { "" }
+}
+
+priv fn consume(mut p: Parser, wanted: TokenKind) -> str fails { ParseError } {
+    let from = start(p)
+    eat(mut p, wanted)?
+    read_from(p, from)
+}
+
+priv fn add(mut p: Parser, move node: CssNode) -> u64 {
+    p.nodes.push(move node)
+    p.nodes.len() - 1
+}
+
+priv fn add_token(mut p: Parser, kind: NodeKind, wanted: TokenKind) -> u64 fails { ParseError } {
+    let text = consume(mut p, wanted)?
+    add(mut p, CssNode { kind, text })
+}
+
+priv fn deeper(mut p: Parser) fails { ParseError } {
+    if p.depth >= DEEPEST { fail .Syntax }
+    p.depth += 1
+}
+
+priv fn mark(p: Parser) -> Mark { Mark { cursor: p.cursor, nodes: p.nodes.len(), depth: p.depth } }
+
+/// Goes back after an error, which the original reports once its fallback has read on.
+priv fn rewind(mut p: Parser, to: Mark) {
+    go_to(mut p, to.cursor)
+    p.nodes.truncate(to.nodes)
+    p.depth = to.depth
+}
+
+priv fn parse_raw(mut p: Parser, until: Until, without_space: bool) -> u64 {
+    let first = p.cursor
+    let from = start(p)
+    let at = first
+    while at + 1 < p.tokens.len() && p.balance[at] >= first {
+        let c = p.source.byte(p.tokens[at].start)
+        let stops = match until {
+            .BlockEnd => false,
+            .LeftCurly => c == 123,
+            .LeftCurlyOrSemicolon => c == 123 || c == 59,
+            .ExclamationOrSemicolon => c == 33 || c == 59,
+            .AfterSemicolon => c == 59,
+        }
+        if stops {
+            if until == .AfterSemicolon { at += 1 }
+            break
+        }
+        at = if closer_of(p.tokens[at].kind) != .Eof { p.balance[at] + 1 } else { at + 1 }
+    }
+    go_to(mut p, at)
+    let end = start(p)
+    if without_space && p.cursor > first && p.tokens[p.cursor - 1].kind == .WhiteSpace {
+        end = p.tokens[p.cursor - 1].start
+    }
+    let text = p.source[from..end].clone()
+    add(mut p, CssNode { kind: .Raw, text })
+}
+
+/// `parseWithFallback()` with raw text to fall back on.
+priv fn raw_instead(mut p: Parser, to: Mark, until: Until, without_space: bool) -> u64 {
+    rewind(mut p, to)
+    p.errors += 1
+    parse_raw(mut p, until, without_space)
+}
+
+// ---------------------------------------------------------------- strings and urls
+
+/// The character of an escape, without its backslash.
+priv fn decode_escaped(escaped: str) -> str {
+    if !is_hex_digit(escaped.byte(0)) { return escaped.clone() }
+    let code: u32 = 0
+    for i in 0..escaped.len() {
+        let c = lower(escaped.byte(i))
+        if !is_hex_digit(c) { break }
+        code = code * 16 + (if c >= 97 { c - 87 } else { c - 48 }).to_u32()
+    }
+    if code == 0 || (code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF { code = 0xFFFD }
+    let out = ""
+    out.push_scalar(code)
+    out
+}
+
+priv fn decode(raw: str, from: u64, end: u64) -> str {
+    let out = ""
+    let at = from
+    while at < end {
+        let run = at
+        while at < end && raw.byte(at) != 92 { at += 1 }
+        out.push(raw[run..at])
+        if at >= end { break }
+        if at + 1 == end {
+            // As the original, an escaped quote or `)` that ends an unclosed one replaces the text.
+            if end < raw.len() { out = raw[end..raw.len()].clone() }
+            break
+        }
+        if is_valid_escape(92, raw.byte(at + 1)) {
+            let next = consume_escaped(raw, at)
+            out.push(decode_escaped(raw[at + 1..next].clone()))
+            at = next
+        } else {
+            at += 1 + newline_length(raw, at + 1)
+        }
+    }
+    out
+}
+
+priv fn decode_string(raw: str) -> str {
+    let closed = raw.len() > 1 && raw.byte(raw.len() - 1) == raw.byte(0)
+    decode(raw, 1, if closed { raw.len() - 1 } else { raw.len() })
+}
+
+priv fn decode_url(raw: str) -> str {
+    let from: u64 = 4
+    let end = if raw.ends_with(")") { raw.len() - 1 } else { raw.len() }
+    while from + 1 < end && is_white_space(raw.byte(from)) { from += 1 }
+    while from + 1 < end && is_white_space(raw.byte(end - 1)) { end -= 1 }
+    decode(raw, from, end)
+}
+
+priv fn encode(value: str, is_url: bool) -> str {
+    let out = if is_url { "url(" } else { "\"" }
+    let space_before_hex = false
+    let from: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c <= 31 || c == 127 {
+            out.push(value[from..i])
+            from = i + 1
+            if c == 0 { out.push("\u{fffd}"); continue }
+            out.push("\\")
+            if c >= 16 { out.push(if c == 127 { "7" } else { "1" }) }
+            out.push("0123456789abcdef"[(c % 16).to_u64()..(c % 16).to_u64() + 1])
+            space_before_hex = true
+            continue
+        }
+        let is_escaped = c == 92 || c == 34 || (is_url && (c == 32 || c == 39 || c == 40 || c == 41))
+        if is_escaped || (space_before_hex && (is_hex_digit(c) || c == 32)) {
+            out.push(value[from..i])
+            from = i
+            out.push(if is_escaped { "\\" } else { " " })
+        }
+        space_before_hex = false
+    }
+    out.push(value[from..value.len()])
+    out.push(if is_url { ")" } else { "\"" })
+    out
+}
+
+priv fn parse_string(mut p: Parser) -> u64 fails { ParseError } {
+    let text = encode(decode_string(consume(mut p, .Str)?), false)
+    add(mut p, CssNode { kind: .String, text })
+}
+
+priv fn parse_url(mut p: Parser) -> u64 fails { ParseError } {
+    let value = ""
+    if kind(p) == .Url {
+        value = decode_url(consume(mut p, .Url)?)
+    } else {
+        if kind(p) != .Function || !is_token(p, "url(") { fail .Syntax }
+        advance(mut p)
+        skip_space(mut p)
+        value = decode_string(consume(mut p, .Str)?)
+        skip_space(mut p)
+        eat_closer(mut p, .RightParen)?
+    }
+    add(mut p, CssNode { kind: .Url, text: encode(value, true) })
+}
+
+// ---------------------------------------------------------------- unicode ranges
+
+priv fn eat_hex(mut p: Parser, offset: u64, allow_dash: bool) -> Option<u64> fails { ParseError } {
+    let token = p.tokens[p.cursor]
+    let length: u64 = 0
+    for at in token.start + offset..token.end {
+        let c = p.source.byte(at)
+        if c == 45 && allow_dash && length != 0 {
+            let _ = eat_hex(mut p, offset + length + 1, false)?
+            return .None
+        }
+        length += 1
+        if !is_hex_digit(c) || length > 6 { fail .Syntax }
+    }
+    advance(mut p)
+    .Some(length)
+}
+
+priv fn eat_question_marks(mut p: Parser, most: u64) fails { ParseError } {
+    let count: u64 = 0
+    while is_delim(p, 63) {
+        count += 1
+        if count > most { fail .Syntax }
+        advance(mut p)
+    }
+}
+
+priv fn parse_unicode_range(mut p: Parser) -> u64 fails { ParseError } {
+    let from = start(p)
+    eat_word(mut p, "u")?
+    if kind(p) == .Number || kind(p) == .Dimension {
+        let is_number = kind(p) == .Number
+        let length = eat_hex(mut p, 1, true)?
+        if is_number && !is_delim(p, 63) {
+            if kind(p) == .Dimension || kind(p) == .Number {
+                if p.source.byte(start(p)) != 45 { fail .Syntax }
+                let _ = eat_hex(mut p, 1, false)?
+            }
+        } else {
+            // After a dash the original allows one more than 6.
+            if length is .Some(n) { eat_question_marks(mut p, 6 - n)? } else if is_number { eat_question_marks(mut p, 7)? }
+        }
+    } else {
+        eat_delim(mut p, 43)?
+        if kind(p) == .Ident {
+            if eat_hex(mut p, 0, true)? is .Some(n) { eat_question_marks(mut p, 6 - n)? }
+        } else {
+            eat_delim(mut p, 63)?
+            eat_question_marks(mut p, 5)?
+        }
+    }
+    let text = read_from(p, from)
+    add(mut p, CssNode { kind: .UnicodeRange, text })
+}
+
+// ---------------------------------------------------------------- values
+
+priv fn is_plus_minus(node: CssNode) -> bool {
+    node.kind == .Operator && (node.text.ends_with("-") || node.text.ends_with("+"))
+}
+
+priv fn on_white_space(mut p: Parser, scope: Scope, next: Option<u64>, mut children: Vec<u64>) {
+    if scope == .Selector {
+        if children.is_empty() { return }
+        if next is .Some(id) && p.nodes[id].kind != .Combinator && p.nodes[children[children.len() - 1]].kind != .Combinator {
+            children.push(add(mut p, CssNode { kind: .Combinator, text: " " }))
+        }
+    } else if scope == .Value {
+        if next is .Some(id) && is_plus_minus(p.nodes[id]) {
+            p.nodes[id].text = " ${p.nodes[id].text}"
+        }
+        if !children.is_empty() {
+            let last = children[children.len() - 1]
+            if is_plus_minus(p.nodes[last]) { p.nodes[last].text = "${p.nodes[last].text} " }
+        }
+    }
+}
+
+priv fn parse_sequence(mut p: Parser, scope: Scope) -> Vec<u64> fails { ParseError } {
+    let children: Vec<u64> = []
+    let space = false
+    while !p.eof {
+        if kind(p) == .Comment { advance(mut p); continue }
+        if kind(p) == .WhiteSpace { space = true; advance(mut p); continue }
+        let child = if scope == .Selector { parse_selector_part(mut p)? } else { parse_value_part(mut p, scope)? }
+        let .Some(id) = child else { break }
+        if space { on_white_space(mut p, scope, .Some(id), mut children) }
+        space = false
+        children.push(id)
+    }
+    if space { on_white_space(mut p, scope, .None, mut children) }
+    children
+}
+
+priv fn parse_function(mut p: Parser, scope: Scope) -> u64 fails { ParseError } {
+    deeper(mut p)?
+    let is_expression = scope == .Value && is_token(p, "expression(")
+    let is_var = scope == .Value && is_token(p, "var(")
+    let text = consume(mut p, .Function)?
+    let children: Vec<u64> = []
+    if is_expression {
+        children.push(parse_raw(mut p, .BlockEnd, false))
+    } else if is_var {
+        skip_space(mut p)
+        children.push(add_token(mut p, .Identifier, .Ident)?)
+        skip_space(mut p)
+        if kind(p) == .Comma {
+            children.push(add_token(mut p, .Operator, .Comma)?)
+            children.push(parse_raw(mut p, .ExclamationOrSemicolon, false))
+        }
+    } else {
+        children = parse_sequence(mut p, scope)?
+    }
+    eat_closer(mut p, .RightParen)?
+    p.depth -= 1
+    add(mut p, CssNode { kind: .Function, text, children })
+}
+
+priv fn parse_value_part(mut p: Parser, scope: Scope) -> Option<u64> fails { ParseError } {
+    let id = match kind(p) {
+        .Hash => add_token(mut p, .Hash, .Hash)?,
+        .Comma => add_token(mut p, .Operator, .Comma)?,
+        .Str => parse_string(mut p)?,
+        .Dimension => add_token(mut p, .Dimension, .Dimension)?,
+        .Percentage => add_token(mut p, .Percentage, .Percentage)?,
+        .Number => add_token(mut p, .Number, .Number)?,
+        .Url => parse_url(mut p)?,
+        .Function => if is_token(p, "url(") { parse_url(mut p)? } else { parse_function(mut p, scope)? },
+        .LeftParen | .LeftSquare => {
+            let is_paren = kind(p) == .LeftParen
+            deeper(mut p)?
+            advance(mut p)
+            let children = parse_sequence(mut p, scope)?
+            eat_closer(mut p, if is_paren { .RightParen } else { .RightSquare })?
+            p.depth -= 1
+            add(mut p, CssNode { kind: if is_paren { .Parentheses } else { .Brackets }, children })
+        }
+        .Ident => {
+            let next = p.tokens[p.cursor].start + 1
+            if lower(p.source.byte(next - 1)) == 117 && char_at(p.source, next) == 43 {
+                parse_unicode_range(mut p)?
+            } else {
+                add_token(mut p, .Identifier, .Ident)?
+            }
+        }
+        .Delim => {
+            if is_delim(p, 35) { fail .Syntax }
+            if !is_delim(p, 47) && !is_delim(p, 42) && !is_delim(p, 43) && !is_delim(p, 45) { return .None }
+            add_token(mut p, .Operator, .Delim)?
+        }
+        _ => return .None,
+    }
+    .Some(id)
+}
+
+// ---------------------------------------------------------------- selectors
+
+priv fn parse_selector_list(mut p: Parser) -> u64 fails { ParseError } {
+    let children: Vec<u64> = []
+    while !p.eof {
+        children.push(parse_selector(mut p)?)
+        if kind(p) != .Comma { break }
+        advance(mut p)
+    }
+    add(mut p, CssNode { kind: .SelectorList, children })
+}
+
+priv fn parse_selector(mut p: Parser) -> u64 fails { ParseError } {
+    let children = parse_sequence(mut p, .Selector)?
+    if children.is_empty() { fail .Syntax }
+    add(mut p, CssNode { kind: .Selector, children })
+}
+
+priv fn parse_selector_part(mut p: Parser) -> Option<u64> fails { ParseError } {
+    let id = match kind(p) {
+        .LeftSquare => parse_attribute_selector(mut p)?,
+        .Hash => add_token(mut p, .IdSelector, .Hash)?,
+        .Colon => parse_pseudo(mut p)?,
+        .Ident => parse_type_selector(mut p)?,
+        .Number | .Percentage => add_token(mut p, .Percentage, .Percentage)?,
+        .Dimension => {
+            // `.1a` is an error, and `1a` ends the selector.
+            if p.source.byte(start(p)) == 46 { fail .Syntax }
+            return .None
+        }
+        .Delim => {
+            let from = start(p)
+            match p.source.byte(from) {
+                43 | 62 | 126 => add_token(mut p, .Combinator, .Delim)?,
+                47 => {
+                    advance(mut p)
+                    eat_word(mut p, "deep")?
+                    eat_delim(mut p, 47)?
+                    let text = read_from(p, from)
+                    add(mut p, CssNode { kind: .Combinator, text })
+                }
+                46 => {
+                    advance(mut p)
+                    add_token(mut p, .ClassSelector, .Ident)?
+                }
+                42 | 124 => parse_type_selector(mut p)?,
+                35 => fail .Syntax,
+                38 => add_token(mut p, .NestingSelector, .Delim)?,
+                _ => return .None,
+            }
+        }
+        _ => return .None,
+    }
+    .Some(id)
+}
+
+priv fn eat_name_or_asterisk(mut p: Parser) fails { ParseError } {
+    if kind(p) != .Ident && !is_delim(p, 42) { fail .Syntax }
+    advance(mut p)
+}
+
+priv fn parse_type_selector(mut p: Parser) -> u64 fails { ParseError } {
+    let from = start(p)
+    if !is_delim(p, 124) { eat_name_or_asterisk(mut p)? }
+    if is_delim(p, 124) {
+        advance(mut p)
+        eat_name_or_asterisk(mut p)?
+    }
+    let text = read_from(p, from)
+    add(mut p, CssNode { kind: .TypeSelector, text })
+}
+
+priv fn parse_attribute_name(mut p: Parser) -> u64 fails { ParseError } {
+    if p.eof { fail .Syntax }
+    let from = start(p)
+    let needs_name = is_delim(p, 42)
+    if needs_name { advance(mut p) } else if !is_delim(p, 124) { eat(mut p, .Ident)? }
+    if is_delim(p, 124) && char_at(p.source, start(p) + 1) != 61 {
+        advance(mut p)
+        eat(mut p, .Ident)?
+    } else if needs_name {
+        fail .Syntax
+    }
+    let text = read_from(p, from)
+    add(mut p, CssNode { kind: .Identifier, text })
+}
+
+priv fn parse_attribute_selector(mut p: Parser) -> u64 fails { ParseError } {
+    eat(mut p, .LeftSquare)?
+    skip_space(mut p)
+    let children = [parse_attribute_name(mut p)?].to_vec()
+    skip_space(mut p)
+    if kind(p) != .RightSquare && kind(p) != .Ident {
+        let from = start(p)
+        match char_at(p.source, from) {
+            61 => advance(mut p),
+            126 | 94 | 36 | 42 | 124 => {
+                advance(mut p)
+                eat_delim(mut p, 61)?
+            }
+            _ => fail .Syntax,
+        }
+        let text = read_from(p, from)
+        children.push(add(mut p, CssNode { kind: .Operator, text }))
+        skip_space(mut p)
+        children.push(if kind(p) == .Str { parse_string(mut p)? } else { add_token(mut p, .Identifier, .Ident)? })
+        skip_space(mut p)
+    }
+    if kind(p) == .Ident {
+        children.push(add_token(mut p, .Identifier, .Ident)?)
+        skip_space(mut p)
+    }
+    eat(mut p, .RightSquare)?
+    add(mut p, CssNode { kind: .AttributeSelector, children })
+}
+
+priv fn parse_pseudo(mut p: Parser) -> u64 fails { ParseError } {
+    eat(mut p, .Colon)?
+    let kind_of: NodeKind = if kind(p) == .Colon { .PseudoElementSelector } else { .PseudoClassSelector }
+    if kind_of == .PseudoElementSelector { advance(mut p) }
+    if kind(p) != .Function { return add_token(mut p, kind_of, .Ident)? }
+    deeper(mut p)?
+    let text = consume(mut p, .Function)?
+    let children: Vec<u64> = []
+    if look_past_space(p, 0) != .RightParen {
+        match std.text.lower(text) {
+            "has(" | "matches(" | "is(" | "where(" | "not(" | "-moz-any(" | "-webkit-any(" => {
+                skip_space(mut p)
+                children.push(parse_selector_list(mut p)?)
+            }
+            "slotted(" | "host(" | "host-context(" => {
+                skip_space(mut p)
+                children.push(parse_selector(mut p)?)
+            }
+            "dir(" => {
+                skip_space(mut p)
+                children.push(add_token(mut p, .Identifier, .Ident)?)
+            }
+            "lang(" => children = parse_languages(mut p)?,
+            "nth-child(" | "nth-last-child(" | "nth-last-of-type(" | "nth-of-type(" => children.push(parse_nth(mut p)?),
+            _ => children.push(parse_raw(mut p, .BlockEnd, false)),
+        }
+        skip_space(mut p)
+    }
+    eat(mut p, .RightParen)?
+    p.depth -= 1
+    add(mut p, CssNode { kind: kind_of, text, children })
+}
+
+priv fn parse_languages(mut p: Parser) -> Vec<u64> fails { ParseError } {
+    let children: Vec<u64> = []
+    skip_space(mut p)
+    while !p.eof && kind(p) != .RightParen {
+        children.push(match kind(p) {
+            .Ident => add_token(mut p, .Identifier, .Ident)?,
+            .Str => parse_string(mut p)?,
+            _ => add_token(mut p, .Operator, .Comma)?,
+        })
+        skip_space(mut p)
+    }
+    children
+}
+
+priv fn parse_nth(mut p: Parser) -> u64 fails { ParseError } {
+    skip_space(mut p)
+    let children: Vec<u64> = []
+    if is_token(p, "odd") || is_token(p, "even") {
+        children.push(add_token(mut p, .Identifier, .Ident)?)
+    } else {
+        let text = parse_an_plus_b(mut p)?
+        children.push(add(mut p, CssNode { kind: .Operator, text }))
+    }
+    skip_space(mut p)
+    if is_token(p, "of") {
+        advance(mut p)
+        children.push(add(mut p, CssNode { kind: .Identifier, text: "of" }))
+        children.push(parse_selector_list(mut p)?)
+    }
+    add(mut p, CssNode { kind: .Nth, children })
+}
+
+/// Fails unless the token is an integer from `offset` on.
+priv fn check_integer(p: Parser, offset: u64, allow_sign: bool) fails { ParseError } {
+    let token = p.tokens[p.cursor]
+    let at = token.start + offset
+    let c = char_at(p.source, at)
+    if c == 43 || c == 45 {
+        if !allow_sign { fail .Syntax }
+        at += 1
+    }
+    while at < token.end {
+        if !is_digit(p.source.byte(at)) { fail .Syntax }
+        at += 1
+    }
+}
+
+/// The number after a `-` that is not part of it.
+priv fn consume_minus(mut p: Parser) -> str fails { ParseError } {
+    skip_space(mut p)
+    check_integer(p, 0, false)?
+    "-${consume(mut p, .Number)?}"
+}
+
+/// `+ 1` or `-1` after an `n`; nothing when there is none.
+priv fn consume_b(mut p: Parser) -> str fails { ParseError } {
+    let ahead: u64 = 0
+    while look(p, ahead) == .WhiteSpace || look(p, ahead) == .Comment { ahead += 1 }
+    let target = p.cursor + ahead
+    if look(p, ahead) == .Number {
+        go_to(mut p, target)
+        let c = p.source.byte(start(p))
+        if c != 43 && c != 45 { fail .Syntax }
+        check_integer(p, 0, true)?
+        return consume(mut p, .Number)?
+    }
+    let is_minus = is_delim_at(p, ahead, 45)
+    if !is_minus && !is_delim_at(p, ahead, 43) { return "" }
+    go_to(mut p, target + 1)
+    if is_minus { return consume_minus(mut p)? }
+    skip_space(mut p)
+    check_integer(p, 0, false)?
+    "+${consume(mut p, .Number)?}"
+}
+
+/// `An+B` as css-tree writes it.
+priv fn parse_an_plus_b(mut p: Parser) -> str fails { ParseError } {
+    if kind(p) == .Number {
+        check_integer(p, 0, true)?
+        let b = consume(mut p, .Number)?
+        return if b.starts_with("+") { b[1..b.len()].clone() } else { b }
+    }
+    if is_delim(p, 43) && look(p, 1) == .Ident && p.source.byte(start(p) + 1) != 45 { advance(mut p) }
+    let token = p.tokens[p.cursor]
+    // Where the `n` is in the token.
+    let n: u64 = 0
+    let a = ""
+    if token.kind == .Dimension {
+        let c = p.source.byte(token.start)
+        let sign: u64 = if c == 43 || c == 45 { 1 } else { 0 }
+        n = digits_end(p.source, token.start + sign) - token.start
+        if n == sign { fail .Syntax }
+        a = p.source[token.start + (if c == 43 { 1 } else { 0 })..token.start + n].clone()
+        if a == "1" { a = "" } else if a == "-1" { a = "-" }
+    } else if token.kind != .Ident {
+        fail .Syntax
+    } else if p.source.byte(token.start) == 45 {
+        n = 1
+        a = "-"
+    }
+    let at = token.start + n
+    if lower(char_at(p.source, at)) != 110 { fail .Syntax }
+    if at + 1 == token.end {
+        advance(mut p)
+        return "${a}n${consume_b(mut p)?}"
+    }
+    if p.source.byte(at + 1) != 45 { fail .Syntax }
+    if at + 2 == token.end {
+        advance(mut p)
+        return "${a}n${consume_minus(mut p)?}"
+    }
+    check_integer(p, n + 2, false)?
+    advance(mut p)
+    "${a}n${p.source[at + 1..token.end]}"
+}
+
+// ---------------------------------------------------------------- at-rule preludes
+
+@derive(Copy, Eq)
+priv enum Feature { Media, Container, Supports }
+
+priv fn parse_ratio(mut p: Parser) fails { ParseError } {
+    parse_ratio_term(mut p)?
+    skip_space(mut p)
+    if is_delim(p, 47) {
+        advance(mut p)
+        parse_ratio_term(mut p)?
+    }
+}
+
+priv fn parse_ratio_term(mut p: Parser) fails { ParseError } {
+    skip_space(mut p)
+    if kind(p) == .Function { let _ = parse_function(mut p, .Value)? } else { eat(mut p, .Number)? }
+}
+
+/// The value of a feature; `is_ratio` is whether a number starts one.
+priv fn parse_feature_value(mut p: Parser, is_ratio: bool) fails { ParseError } {
+    match kind(p) {
+        .Number => if is_ratio { parse_ratio(mut p)? } else { advance(mut p) },
+        .Dimension | .Ident => advance(mut p),
+        .Function => {
+            let from = mark(p)
+            try {
+                let _ = parse_function(mut p, .Value)?
+                skip_space(mut p)
+                if is_delim(p, 47) { fail .Syntax }
+            } catch {
+                _ => {
+                    rewind(mut p, from)
+                    parse_ratio(mut p)?
+                    p.errors += 1
+                }
+            }
+        }
+        _ => fail .Syntax,
+    }
+}
+
+priv fn parse_range_term(mut p: Parser) fails { ParseError } {
+    skip_space(mut p)
+    let ahead: u64 = 1
+    while look(p, ahead) == .WhiteSpace || look(p, ahead) == .Comment { ahead += 1 }
+    parse_feature_value(mut p, is_delim_at(p, ahead, 47))?
+}
+
+priv fn parse_comparison(mut p: Parser) fails { ParseError } {
+    skip_space(mut p)
+    if is_delim(p, 60) || is_delim(p, 62) {
+        advance(mut p)
+        if is_delim(p, 61) { advance(mut p) }
+    } else if !is_delim(p, 61) {
+        fail .Syntax
+    }
+}
+
+/// `(name)`, `(name: value)` or `(1px < name <= 2px)`.
+priv fn parse_feature(mut p: Parser) fails { ParseError } {
+    let third = look_past_space(p, 2)
+    let is_plain = look_past_space(p, 1) == .Ident && (third == .Colon || third == .RightParen || third == .Eof)
+    eat(mut p, .LeftParen)?
+    if !is_plain {
+        parse_range_term(mut p)?
+        parse_comparison(mut p)?
+        parse_range_term(mut p)?
+        if look_past_space(p, 0) != .RightParen {
+            parse_comparison(mut p)?
+            parse_range_term(mut p)?
+        }
+        skip_space(mut p)
+        return eat(mut p, .RightParen)?
+    }
+    skip_space(mut p)
+    eat(mut p, .Ident)?
+    skip_space(mut p)
+    if kind(p) != .RightParen {
+        eat(mut p, .Colon)?
+        skip_space(mut p)
+        let is_ratio = look_past_space(p, 1) == .Delim
+        parse_feature_value(mut p, is_ratio)?
+        skip_space(mut p)
+    }
+    eat_closer(mut p, .RightParen)?
+}
+
+/// `selector(...)` in `@supports` and `style(...)` in `@container`.
+priv fn parse_feature_function(mut p: Parser, feature: Feature) fails { ParseError } {
+    let is_known = match feature {
+        .Supports => is_token(p, "selector("), .Container => is_token(p, "style("), .Media => false,
+    }
+    if !is_known { fail .Syntax }
+    advance(mut p)
+    skip_space(mut p)
+    let from = mark(p)
+    try {
+        let _ = if feature == .Supports { parse_selector(mut p)? } else { parse_declaration(mut p)? }
+        if !p.eof && !is_balance_edge(p, from.cursor) { fail .Syntax }
+    } catch {
+        _ => { let _ = raw_instead(mut p, from, .BlockEnd, false) }
+    }
+    eat_closer(mut p, .RightParen)?
+}
+
+/// What is not known, in parentheses or a function.
+priv fn parse_general(mut p: Parser) fails { ParseError } {
+    advance(mut p)
+    let from = mark(p)
+    try {
+        let _ = parse_sequence(mut p, .Value)?
+        if !p.eof && !is_balance_edge(p, from.cursor) { fail .Syntax }
+    } catch {
+        _ => { let _ = raw_instead(mut p, from, .BlockEnd, false) }
+    }
+    eat_closer(mut p, .RightParen)?
+}
+
+priv fn parse_condition_part(mut p: Parser, feature: Feature) fails { ParseError } {
+    let from = mark(p)
+    try {
+        if kind(p) == .Function {
+            parse_feature_function(mut p, feature)?
+        } else if feature == .Supports {
+            advance(mut p)
+            skip_space(mut p)
+            let _ = parse_declaration(mut p)?
+            eat_closer(mut p, .RightParen)?
+        } else {
+            parse_feature(mut p)?
+        }
+        return
+    } catch {
+        _ => { rewind(mut p, from); p.errors += 1 }
+    }
+    if kind(p) == .Function { return parse_general(mut p)? }
+    try {
+        deeper(mut p)?
+        advance(mut p)
+        parse_condition(mut p, feature)?
+        eat(mut p, .RightParen)?
+        p.depth -= 1
+    } catch {
+        _ => {
+            rewind(mut p, from)
+            parse_general(mut p)?
+            p.errors += 1
+        }
+    }
+}
+
+priv fn parse_condition(mut p: Parser, feature: Feature) fails { ParseError } {
+    let is_empty = true
+    while !p.eof {
+        match kind(p) {
+            .Comment | .WhiteSpace => { advance(mut p); continue }
+            .Ident => advance(mut p),
+            .LeftParen | .Function => parse_condition_part(mut p, feature)?,
+            _ => break,
+        }
+        is_empty = false
+    }
+    if is_empty { fail .Syntax }
+}
+
+priv fn parse_media_query(mut p: Parser) fails { ParseError } {
+    skip_space(mut p)
+    if kind(p) == .Ident && look_past_space(p, 1) != .LeftParen {
+        let has_modifier = is_token(p, "not") || is_token(p, "only")
+        advance(mut p)
+        if has_modifier {
+            skip_space(mut p)
+            eat(mut p, .Ident)?
+        }
+        match look_past_space(p, 0) {
+            .Ident => {
+                skip_space(mut p)
+                eat_word(mut p, "and")?
+                parse_condition(mut p, .Media)?
+            }
+            .LeftCurly | .Semicolon | .Comma | .Eof => {}
+            _ => fail .Syntax,
+        }
+        return
+    }
+    match kind(p) {
+        .Ident | .LeftParen | .Function => parse_condition(mut p, .Media)?,
+        .LeftCurly | .Semicolon | .Eof => {}
+        _ => fail .Syntax,
+    }
+}
+
+priv fn parse_media_queries(mut p: Parser) fails { ParseError } {
+    skip_space(mut p)
+    while !p.eof {
+        parse_media_query(mut p)?
+        if kind(p) != .Comma { break }
+        advance(mut p)
+    }
+}
+
+priv fn parse_layer(mut p: Parser) fails { ParseError } {
+    eat(mut p, .Ident)?
+    while is_delim(p, 46) {
+        advance(mut p)
+        eat(mut p, .Ident)?
+    }
+}
+
+priv fn parse_layers(mut p: Parser) fails { ParseError } {
+    while !p.eof {
+        parse_layer(mut p)?
+        if look_past_space(p, 0) != .Comma { break }
+        skip_space(mut p)
+        advance(mut p)
+        skip_space(mut p)
+    }
+}
+
+priv fn parse_scope_selectors(mut p: Parser) fails { ParseError } {
+    eat(mut p, .LeftParen)?
+    skip_space(mut p)
+    let from = mark(p)
+    let _ = parse_selector_list(mut p) catch { _ => raw_instead(mut p, from, .BlockEnd, true) }
+    skip_space(mut p)
+    eat(mut p, .RightParen)?
+}
+
+priv fn parse_scope(mut p: Parser) fails { ParseError } {
+    if kind(p) == .LeftParen { parse_scope_selectors(mut p)? }
+    if look_past_space(p, 0) == .Ident {
+        skip_space(mut p)
+        eat_word(mut p, "to")?
+        skip_space(mut p)
+        parse_scope_selectors(mut p)?
+    }
+}
+
+/// The end of what is in `layer(...)` or `supports(...)` of an `@import`.
+priv fn check_import_end(mut p: Parser) fails { ParseError } {
+    skip_space(mut p)
+    if kind(p) != .RightParen { fail .Syntax }
+}
+
+priv fn parse_import(mut p: Parser) fails { ParseError } {
+    if kind(p) == .Str { advance(mut p) } else { let _ = parse_url(mut p)? }
+    skip_space(mut p)
+    if kind(p) == .Ident && is_token(p, "layer") {
+        advance(mut p)
+    } else if kind(p) == .Function && is_token(p, "layer(") {
+        advance(mut p)
+        skip_space(mut p)
+        let from = mark(p)
+        try {
+            parse_layer(mut p)?
+            check_import_end(mut p)?
+        } catch {
+            _ => { let _ = raw_instead(mut p, from, .BlockEnd, true) }
+        }
+        eat_closer(mut p, .RightParen)?
+    }
+    skip_space(mut p)
+    if kind(p) == .Function && is_token(p, "supports(") {
+        advance(mut p)
+        skip_space(mut p)
+        let from = mark(p)
+        try {
+            let _ = parse_declaration(mut p)?
+            check_import_end(mut p)?
+        } catch {
+            _ => {
+                rewind(mut p, from)
+                p.errors += 1
+                try {
+                    parse_condition(mut p, .Supports)?
+                    check_import_end(mut p)?
+                } catch {
+                    _ => { let _ = raw_instead(mut p, from, .BlockEnd, true) }
+                }
+            }
+        }
+        eat_closer(mut p, .RightParen)?
+    }
+    let next = look_past_space(p, 0)
+    if next == .Ident || next == .LeftParen { parse_media_queries(mut p)? }
+}
+
+priv fn parse_prelude(mut p: Parser, name: str) fails { ParseError } {
+    match name {
+        "media" => parse_media_queries(mut p)?,
+        "supports" => parse_condition(mut p, .Supports)?,
+        "container" => {
+            let is_name = kind(p) == .Ident && !is_token(p, "none") && !is_token(p, "and")
+                && !is_token(p, "not") && !is_token(p, "or")
+            if is_name { advance(mut p) }
+            parse_condition(mut p, .Container)?
+        }
+        "layer" => parse_layers(mut p)?,
+        "scope" => parse_scope(mut p)?,
+        "import" => parse_import(mut p)?,
+        "page" | "nest" => { let _ = parse_selector_list(mut p)? }
+        _ => { let _ = parse_sequence(mut p, .Prelude)? }
+    }
+    skip_space(mut p)
+    if !p.eof && kind(p) != .LeftCurly && kind(p) != .Semicolon { fail .Syntax }
+}
+
+// ---------------------------------------------------------------- declarations, blocks and rules
+
+priv fn parse_property(mut p: Parser) -> str fails { ParseError } {
+    let from = start(p)
+    if is_delim(p, 47) {
+        advance(mut p)
+        if is_delim(p, 47) { advance(mut p) }
+    } else if is_delim(p, 42) || is_delim(p, 36) || is_delim(p, 43) || is_delim(p, 35) || is_delim(p, 38) {
+        advance(mut p)
+    }
+    eat(mut p, if kind(p) == .Hash { .Hash } else { .Ident })?
+    read_from(p, from)
+}
+
+priv fn parse_declaration(mut p: Parser) -> u64 fails { ParseError } {
+    let first = p.cursor
+    let property = parse_property(mut p)?
+    skip_space(mut p)
+    eat(mut p, .Colon)?
+    let value: u64 = 0
+    if property.starts_with("--") {
+        value = parse_raw(mut p, .ExclamationOrSemicolon, false)
+    } else {
+        skip_space(mut p)
+        let from = mark(p)
+        value = try {
+            let children = parse_sequence(mut p, .Value)?
+            if !p.eof && kind(p) != .Semicolon && !is_delim(p, 33) && !is_balance_edge(p, from.cursor) {
+                fail .Syntax
+            }
+            add(mut p, CssNode { kind: .Value, children })
+        } catch {
+            _ => raw_instead(mut p, from, .ExclamationOrSemicolon, true)
+        }
+    }
+    let important = is_delim(p, 33)
+    if important {
+        // Any word counts: `!ie` is a hack css-tree keeps.
+        advance(mut p)
+        skip_space(mut p)
+        eat(mut p, .Ident)?
+        skip_space(mut p)
+    }
+    if !p.eof && kind(p) != .Semicolon && !is_balance_edge(p, first) { fail .Syntax }
+    add(mut p, CssNode { kind: .Declaration, text: property, children: [value], important })
+}
+
+/// Whether the block of an at-rule css-tree does not know holds declarations.
+priv fn is_declaration_block(p: Parser) -> bool {
+    for i in p.cursor + 1..p.tokens.len() {
+        match p.tokens[i].kind {
+            .RightCurly => return true,
+            .LeftCurly | .AtKeyword => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+priv fn parse_atrule(mut p: Parser, in_style_block: bool) -> u64 fails { ParseError } {
+    let nodes = p.nodes.len()
+    let name = std.text.lower(consume(mut p, .AtKeyword)?)
+    name = name[1..name.len()].clone()
+    skip_space(mut p)
+    if !p.eof && kind(p) != .LeftCurly && kind(p) != .Semicolon {
+        let from = mark(p)
+        try { parse_prelude(mut p, name)? } catch {
+            _ => { let _ = raw_instead(mut p, from, .LeftCurlyOrSemicolon, true) }
+        }
+        skip_space(mut p)
+    }
+    if kind(p) == .Semicolon {
+        advance(mut p)
+    } else if kind(p) == .LeftCurly {
+        let is_style_block = match name {
+            "font-face" | "page" | "nest" => true,
+            "layer" => false,
+            "media" | "supports" | "container" | "scope" | "starting-style" => in_style_block,
+            _ => is_declaration_block(p),
+        }
+        let _ = parse_block(mut p, is_style_block)?
+    }
+    p.nodes.truncate(nodes)
+    add(mut p, CssNode { kind: .Other })
+}
+
+priv fn parse_block_part(mut p: Parser, is_style_block: bool) -> u64 {
+    let from = mark(p)
+    if kind(p) == .AtKeyword {
+        return parse_atrule(mut p, is_style_block) catch { _ => raw_instead(mut p, from, .BlockEnd, true) }
+    }
+    if !is_style_block || is_delim(p, 38) {
+        return parse_rule(mut p) catch { _ => raw_instead(mut p, from, .BlockEnd, true) }
+    }
+    if kind(p) == .Semicolon { return parse_raw(mut p, .AfterSemicolon, true) }
+    let id = parse_declaration(mut p) catch { _ => raw_instead(mut p, from, .AfterSemicolon, true) }
+    if kind(p) == .Semicolon { advance(mut p) }
+    id
+}
+
+priv fn parse_block(mut p: Parser, is_style_block: bool) -> u64 fails { ParseError } {
+    deeper(mut p)?
+    eat(mut p, .LeftCurly)?
+    let children: Vec<u64> = []
+    while !p.eof && kind(p) != .RightCurly {
+        if kind(p) == .WhiteSpace || kind(p) == .Comment { advance(mut p) }
+        else { children.push(parse_block_part(mut p, is_style_block)) }
+    }
+    eat_closer(mut p, .RightCurly)?
+    p.depth -= 1
+    add(mut p, CssNode { kind: .Block, children })
+}
+
+priv fn parse_rule(mut p: Parser) -> u64 fails { ParseError } {
+    let from = mark(p)
+    let prelude = try {
+        let list = parse_selector_list(mut p)?
+        if !p.eof && kind(p) != .LeftCurly { fail .Syntax }
+        list
+    } catch {
+        _ => raw_instead(mut p, from, .LeftCurly, true)
+    }
+    let block = parse_block(mut p, true)?
+    add(mut p, CssNode { kind: .Rule, children: [prelude, block] })
+}
+
+/// `parse(cssText, { onParseError })`
+pub fn parse(css: str) -> Parsed {
+    let p = parser_new(css)
+    let _ = add(mut p, CssNode { kind: .StyleSheet })
+    let children: Vec<u64> = []
+    while !p.eof {
+        let from = mark(p)
+        children.push(match kind(p) {
+            .WhiteSpace | .Comment | .CDO | .CDC => { advance(mut p); continue }
+            .AtKeyword => parse_atrule(mut p, false) catch { _ => raw_instead(mut p, from, .BlockEnd, false) },
+            _ => parse_rule(mut p) catch { _ => raw_instead(mut p, from, .BlockEnd, false) },
+        })
+    }
+    p.nodes[0].children = children
+    Parsed { tree: Tree { nodes: p.nodes }, errors: p.errors }
+}
+
+// ---------------------------------------------------------------- generator
+
+/// What decides whether a space goes between two tokens: the kind, and the character of a `Delim`.
+@derive(Copy)
+priv struct Edge { kind: TokenKind, c: u8 }
+
+priv struct Writer { text: str, last: Edge }
+
+/// The pairs of css-tree's `token-before.js`, in its `safe` mode.
+priv fn needs_space(last: Edge, next: Edge) -> bool {
+    let is_minus = next.kind == .Delim && next.c == 45
+    let is_word = is_minus || next.kind is .Ident | .Function | .Url | .BadUrl
+    let is_number = next.kind is .Number | .Percentage | .Dimension
+    let is_any = is_word || is_number || next.kind == .CDC
+    match last.kind {
+        .Ident => is_any || next.kind is .LeftParen | .Hash,
+        .AtKeyword => is_any || next.kind is .LeftParen | .Str | .Colon,
+        .Hash | .Dimension => is_any || next.kind == .Hash,
+        .Number => (is_any && !is_minus) || (next.kind == .Delim && next.c == 37),
+        .Percentage => is_minus || next.kind is .Percentage | .Dimension | .Function,
+        .RightParen => is_minus || next.kind is .Ident | .Function | .Percentage | .Dimension | .Hash,
+        .Delim => match last.c {
+            35 | 45 => is_any,
+            64 => is_word || next.kind == .CDC,
+            46 | 43 => is_number,
+            47 => next.kind == .Delim && next.c == 42,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+priv fn write(mut w: Writer, kind: TokenKind, text: str, may_space: bool) {
+    let first = char_at(text, 0)
+    let is_signed = first == 43 || (first == 45 && !(kind is .Ident | .Function | .CDC))
+    let next = if is_signed { Edge { kind: .Delim, c: first } } else { Edge { kind, c: first } }
+    if may_space && needs_space(w.last, next) { w.text.push(" ") }
+    w.last = Edge { kind, c: first }
+    w.text.push(text)
+    if kind == .Delim && first == 92 { w.text.push("\n") }
+}
+
+priv fn write_tokens(mut w: Writer, text: str) {
+    for token in tokenize(text) { write(mut w, token.kind, text[token.start..token.end], token.start == 0) }
+}
+
+priv fn write_children(mut w: Writer, tree: Tree, id: u64) {
+    for child in tree.nodes[id].children { write_node(mut w, tree, child) }
+}
+
+priv fn write_node(mut w: Writer, tree: Tree, id: u64) {
+    let node = tree.nodes[id]
+    match node.kind {
+        .Identifier => write(mut w, .Ident, node.text, true),
+        .Hash => write(mut w, .Hash, node.text, true),
+        .String => write(mut w, .Str, node.text, true),
+        .Url => write(mut w, .Url, node.text, true),
+        .Number => write(mut w, .Number, node.text, true),
+        .Percentage => write(mut w, .Percentage, node.text, true),
+        .Dimension => write(mut w, .Dimension, node.text, true),
+        .IdSelector | .NestingSelector => write(mut w, .Delim, node.text, true),
+        .ClassSelector => {
+            write(mut w, .Delim, ".", true)
+            write(mut w, .Ident, node.text, true)
+        }
+        .Raw | .Operator | .UnicodeRange | .TypeSelector | .Combinator => write_tokens(mut w, node.text),
+        .Parentheses => {
+            write(mut w, .LeftParen, "(", true)
+            write_children(mut w, tree, id)
+            write(mut w, .RightParen, ")", true)
+        }
+        .Brackets | .AttributeSelector => {
+            write(mut w, .Delim, "[", true)
+            write_children(mut w, tree, id)
+            write(mut w, .Delim, "]", true)
+        }
+        .Function | .PseudoClassSelector | .PseudoElementSelector => {
+            if node.kind != .Function { write(mut w, .Colon, ":", true) }
+            if node.kind == .PseudoElementSelector { write(mut w, .Colon, ":", true) }
+            if node.text.ends_with("(") {
+                write(mut w, .Function, node.text, true)
+                write_children(mut w, tree, id)
+                write(mut w, .RightParen, ")", true)
+            } else {
+                write(mut w, .Ident, node.text, true)
+            }
+        }
+        .SelectorList => for i in 0..node.children.len() {
+            if i > 0 { write(mut w, .Comma, ",", true) }
+            write_node(mut w, tree, node.children[i])
+        },
+        .Selector | .Value | .Nth => write_children(mut w, tree, id),
+        // Only values and selectors are written.
+        .StyleSheet | .Rule | .Block | .Declaration | .Other => {}
+    }
+}
+
+/// `generate(node)` for a value, a selector or a part of one.
+pub fn generate(tree: Tree, id: u64) -> str {
+    let w = Writer { text: "", last: Edge { kind: .Eof, c: 0 } }
+    write_node(mut w, tree, id)
+    w.text
+}

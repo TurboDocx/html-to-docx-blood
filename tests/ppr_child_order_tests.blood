@@ -1,5 +1,5 @@
 /// Ported from reference/tests/ppr-child-order.test.js.
-namespace html_to_docx.ppr_child_order
+namespace html_to_docx.suites.ppr_child_order
 
 priv const SUITE: str = "ppr-child-order"
 

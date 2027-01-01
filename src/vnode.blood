@@ -1,0 +1,12 @@
+/// A port of src/utils/vnode.js.
+namespace html_to_docx.vnode
+
+/// `vNodeHasChildren(vNode)`: JavaScript returns the length (or a falsy value); callers only test
+/// whether it is truthy, which is what this returns.
+pub fn vnode_has_children(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> bool {
+    if !v_node.truthy() { return false }
+    let children = h.get(v_node, "children")
+    if !children.truthy() { return false }
+    if !(children is .List(_)) { return false }
+    h.len(children) > 0
+}

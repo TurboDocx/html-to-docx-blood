@@ -1,5 +1,5 @@
 /// Ported from reference/tests/list-multiple-paragraphs.test.js.
-namespace html_to_docx.list_multiple_paragraphs
+namespace html_to_docx.suites.list_multiple_paragraphs
 
 priv const SUITE: str = "list-multiple-paragraphs"
 

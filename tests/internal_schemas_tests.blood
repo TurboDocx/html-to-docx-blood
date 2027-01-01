@@ -1,0 +1,32 @@
+/// The recorded calls of src/schemas/*.js. See internal_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_schemas(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let h = html_to_docx.js.Heap.new()
+    match name {
+        "schemas/styles.default" => {
+            let font = arg(mut h, args, 0)
+            let font_size = arg(mut h, args, 1)
+            let complex_script_font_size = arg(mut h, args, 2)
+            let lang = arg(mut h, args, 3)
+            let heading = arg(mut h, args, 4)
+            let out = html_to_docx.schemas.generate_styles_xml(mut h, font, font_size, complex_script_font_size, lang, heading)
+            Called { out: text_value(out) }
+        }
+        "schemas/theme.default" => {
+            let font = arg(mut h, args, 0)
+            let out = html_to_docx.schemas.generate_theme_xml(h, font)
+            Called { out: text_value(out) }
+        }
+        "schemas/core.default" => {
+            let x = html_to_docx.xml.Xml.new()
+            let core = html_to_docx.schemas.Core {
+                title: arg(mut h, args, 0), subject: arg(mut h, args, 1), creator: arg(mut h, args, 2), keywords: arg(mut h, args, 3), description: arg(mut h, args, 4),
+                last_modified_by: arg(mut h, args, 5), revision: arg(mut h, args, 6), created_at: arg(mut h, args, 7), modified_at: arg(mut h, args, 8),
+            }
+            Called { out: text_value(html_to_docx.schemas.generate_core_xml(mut x, h, core, "2027-01-01T00:00:00.000Z")?) }
+        }
+        _ => fail .NotImplemented
+    }
+}

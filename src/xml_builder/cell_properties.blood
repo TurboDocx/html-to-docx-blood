@@ -1,0 +1,470 @@
+/// Lines 3403 to 4289 of src/helpers/xml-builder.js, ported. The properties and borders of table cells.
+namespace html_to_docx.xml_builder
+
+pub fn build_grid_span_fragment(mut d: html_to_docx.docx_document.Docx, span_value: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "gridSpan")?
+    d.w_att(e, "val", span_value)?
+    f
+}
+
+pub fn build_table_cell_spacing(mut d: html_to_docx.docx_document.Docx, cell_spacing: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let spacing: html_to_docx.js.Val = if cell_spacing is .Undefined { .Num { value: 0.0 } } else { cell_spacing.clone() }
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tblCellSpacing")?
+    d.w_att(e, "w", spacing)?
+    d.w_att_str(e, "type", "dxa")?
+    f
+}
+
+pub fn build_table_cell_borders(mut d: html_to_docx.docx_document.Docx, table_cell_border: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tcBorders")?
+    let colors = d.heap.get(table_cell_border, "colors")
+    let strokes = d.heap.get(table_cell_border, "strokes")
+    for key in d.heap.keys(table_cell_border) {
+        if key == "colors" || key == "strokes" { continue }
+        let value = d.heap.get(table_cell_border, key.clone())
+        if value.truthy() {
+            let color = d.heap.get(colors, key.clone())
+            let stroke = d.heap.get(strokes, key.clone())
+            let border_fragment = build_border(mut d, .Str { value: key.clone() }, value, .Num { value: 0.0 }, color, stroke)?
+            d.import(e, border_fragment)?
+        }
+    }
+    f
+}
+
+// Undefined when the width is not a length (auto, 2em).
+pub fn build_table_cell_width(mut d: html_to_docx.docx_document.Docx, table_cell_width: html_to_docx.js.Val, parent_width: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> fails { html_to_docx.Error } {
+    // A number is already TWIPs: a fixed-layout cell's own columns.
+    let width: html_to_docx.js.Val = match table_cell_width {
+        .Num { value } => .Str { value: html_to_docx.js.number_text(html_to_docx.js.round(value)) },
+        _ => fixup_column_width(d.heap, table_cell_width, parent_width),
+    }
+    let n = d.heap.number(width.clone())
+    if !(n == n && n != std.f64.INFINITY && n != -std.f64.INFINITY) { return .None }
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tcW")?
+    d.w_att(e, "w", width)?
+    d.w_att_str(e, "type", "dxa")?
+    .Some(f)
+}
+
+pub fn build_cell_margin(mut d: html_to_docx.docx_document.Docx, side: str, margin: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, side)?
+    d.w_att_str(e, "type", "dxa")?
+    d.w_att(e, "w", .Str { value: d.heap.text(margin) })?
+    f
+}
+
+// Only the sides the HTML actually declared are written, because <w:tcMar>
+// overrides the table's <w:tblCellMar> side by side: an omitted side keeps the
+// table default, while an explicit 0 is how a caller cancels it.
+pub fn build_table_cell_margin_fragment(mut d: html_to_docx.docx_document.Docx, cell_margin: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tcMar")?
+    // <w:tcMar> children are themselves an ordered sequence: top, left (start),
+    // bottom, right (end).
+    for side in ["top", "left", "bottom", "right"] {
+        let value = d.heap.get(cell_margin, side)
+        if value is .Num {
+            let side_fragment = build_cell_margin(mut d, side, value)?
+            d.import(e, side_fragment)?
+        }
+    }
+    f
+}
+
+// ECMA-376 CT_TcPr child element sequence (§17.4.70). Word reads the children
+// as an ordered sequence and drops whatever is out of place.
+priv const TCPR_ELEMENT_ORDER: [str; 13] = [
+    "cnfStyle",
+    "tcW",
+    "gridSpan",
+    "hMerge",
+    "vMerge",
+    "tcBorders",
+    "shd",
+    "noWrap",
+    "tcMar",
+    "textDirection",
+    "tcFitText",
+    "vAlign",
+    "hideMark",
+]
+
+pub fn build_table_cell_properties(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val, parent_width: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tcPr")?
+    let child_fragments: Vec<Child> = []
+    let is_plain = attributes is .Object(_) && d.heap.class_of(attributes) == .Plain
+    if is_plain {
+        let keys = d.heap.keys(attributes)
+        for key in keys {
+            let value = d.heap.get(attributes, key.clone())
+            if key == "cellMargin" {
+                let cell_margin_fragment = build_table_cell_margin_fragment(mut d, value)?
+                child_fragments.push(Child { name: "tcMar".clone(), fragment: cell_margin_fragment })
+                // Dropped so the cell's own padding does not travel down into a
+                // nested table's cells.
+                d.heap.delete(attributes, key.clone())
+            } else if key == "backgroundColor" {
+                let shading_fragment = build_shading(mut d, value)?
+                child_fragments.push(Child { name: "shd".clone(), fragment: shading_fragment })
+                d.heap.delete(attributes, key.clone())
+            } else if key == "verticalAlign" {
+                let vertical_alignment_fragment = build_vertical_alignment(mut d, value)?
+                child_fragments.push(Child { name: "vAlign".clone(), fragment: vertical_alignment_fragment })
+                d.heap.delete(attributes, key.clone())
+            } else if key == "colSpan" {
+                let grid_span_fragment = build_grid_span_fragment(mut d, value)?
+                child_fragments.push(Child { name: "gridSpan".clone(), fragment: grid_span_fragment })
+                d.heap.delete(attributes, key.clone())
+            } else if key == "tableCellBorder" {
+                let top = d.heap.get(value, "top")
+                let left = d.heap.get(value, "left")
+                let bottom = d.heap.get(value, "bottom")
+                let right = d.heap.get(value, "right")
+                if top.truthy() || bottom.truthy() || left.truthy() || right.truthy() {
+                    let table_cell_border_fragment = build_table_cell_borders(mut d, value)?
+                    child_fragments.push(Child { name: "tcBorders".clone(), fragment: table_cell_border_fragment })
+                }
+                d.heap.delete(attributes, key.clone())
+            } else if key == "rowSpan" {
+                let vertical_merge_fragment = build_vertical_merge(mut d, value)?
+                child_fragments.push(Child { name: "vMerge".clone(), fragment: vertical_merge_fragment })
+                d.heap.delete(attributes, key.clone())
+            } else if key == "width" {
+                let width_fragment = build_table_cell_width(mut d, value, parent_width)?
+                match width_fragment {
+                    .Some(node) => child_fragments.push(Child { name: "tcW".clone(), fragment: node }),
+                    .None => {}
+                }
+                d.heap.delete(attributes, key.clone())
+            }
+        }
+    }
+    // Word reads <w:tcPr> as an ordered sequence (<w:tcW> before <w:gridSpan>,
+    // <w:tcMar> between <w:shd> and <w:vAlign>), so it is always put in spec order.
+    build_ordered_properties(mut d, e, child_fragments, TCPR_ELEMENT_ORDER, true)?
+    f
+}
+
+// ---------------------------------------------------------------- fixupTableCellBorder
+
+priv fn cp_is_str(v: html_to_docx.js.Val, text: str) -> bool {
+    match v {
+        .Str { value } => value == text,
+        _ => false,
+    }
+}
+
+priv fn cp_is_zero_num(v: html_to_docx.js.Val) -> bool {
+    match v {
+        .Num { value } => value == 0.0,
+        _ => false,
+    }
+}
+
+/// JavaScript's loose `value == '0'`.
+priv fn cp_loose_eq_zero_text(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> bool {
+    match v {
+        .Str { value } => value == "0",
+        .Num { value } => value == 0.0,
+        .Bool { value } => !value,
+        .List(_) => h.text(v) == "0",
+        _ => false,
+    }
+}
+
+/// JavaScript's `a > b` for values that are numbers or text.
+priv fn cp_gt(h: html_to_docx.js.Heap, a: html_to_docx.js.Val, b: html_to_docx.js.Val) -> bool {
+    match (a, b) {
+        (.Str { value: left }, .Str { value: right }) => match left.cmp(right) { .Greater => true, _ => false },
+        _ => h.number(a) > h.number(b),
+    }
+}
+
+priv fn cp_last_index(keys: [str], name: str) -> i64 {
+    let at = keys.len().to_i64() - 1
+    while at >= 0 {
+        if keys[at.to_u64()] == name { return at }
+        at -= 1
+    }
+    -1
+}
+
+/// `{ ...base, ...over }`
+priv fn cp_spread_into(mut h: html_to_docx.js.Heap, base: html_to_docx.js.Val, over: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.spread(base)
+    h.assign(out, over)
+    out
+}
+
+priv fn cp_single(mut h: html_to_docx.js.Heap, key: str, value: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.object()
+    h.set(out, key, value.clone())
+    out
+}
+
+priv fn cp_value_or_zero(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if v.truthy() { v } else { .Num { value: 0.0 } }
+}
+
+priv fn cp_delete_processed_sides(mut h: html_to_docx.js.Heap, obj: html_to_docx.js.Val, row_first: bool, row_last: bool, column_first: bool, column_last: bool) {
+    if row_first { h.delete(obj, "top") }
+    if row_last { h.delete(obj, "bottom") }
+    if column_first { h.delete(obj, "left") }
+    if column_last { h.delete(obj, "right") }
+}
+
+priv fn cp_fixup_side(
+    mut h: html_to_docx.js.Heap,
+    attributes: html_to_docx.js.Val,
+    table_cell_styles: html_to_docx.js.Val,
+    table_cell_style_keys: [str],
+    table_border_options: html_to_docx.js.Val,
+    side: str,
+    present: bool,
+    exact_pixel_borders: bool,
+) {
+    if !present { return }
+    let side_key = "border-$side"
+    let width_key = "border-$side-width"
+    let color_key = "border-$side-color"
+    let style_key = "border-$side-style"
+
+    let index_of_border = cp_last_index(table_cell_style_keys, "border")
+    let index_of_side = cp_last_index(table_cell_style_keys, side_key.clone())
+    let index_of_width = cp_last_index(table_cell_style_keys, width_key.clone())
+    let index_of_color = cp_last_index(table_cell_style_keys, color_key.clone())
+    let index_of_style = cp_last_index(table_cell_style_keys, style_key.clone())
+
+    // A hidden style overrides every other property of this cell's border on this side.
+    if index_of_style != -1 && cp_is_str(h.get(table_cell_styles, style_key.clone()), "hidden") {
+        let tcb = h.get(attributes, "tableCellBorder")
+        h.set(tcb, side.clone(), .Num { value: 0.0 })
+        let strokes = h.get(tcb, "strokes")
+        h.set(strokes, side.clone(), .Str { value: "hidden".clone() })
+        return
+    }
+
+    let indexes: Vec<(i64, str)> = []
+    if index_of_border != -1 { indexes.push((index_of_border, "border".clone())) }
+    if index_of_side != -1 { indexes.push((index_of_side, side_key.clone())) }
+    if index_of_width != -1 { indexes.push((index_of_width, width_key.clone())) }
+    if index_of_color != -1 { indexes.push((index_of_color, color_key.clone())) }
+    if index_of_style != -1 { indexes.push((index_of_style, style_key.clone())) }
+    let i: u64 = 1
+    while i < indexes.len() {
+        let current = indexes[i].clone()
+        let j = i
+        while j > 0 && indexes[j - 1].0 > current.0 {
+            indexes[j] = indexes[j - 1].clone()
+            j -= 1
+        }
+        indexes[j] = current
+        i += 1
+    }
+
+    let tcb = h.get(attributes, "tableCellBorder")
+    let border_size = h.get(tcb, side.clone())
+    let border_color = h.get(h.get(tcb, "colors"), side.clone())
+    let border_strike = h.get(h.get(tcb, "strokes"), side.clone())
+
+    for entry in indexes {
+        let kind = entry.1
+        let style_value = h.get(table_cell_styles, kind.clone())
+        if kind == "border" || kind == side_key {
+            let parsed = css_border_parser(mut h, style_value, table_border_options.clone(), exact_pixel_borders)
+            border_size = h.at(parsed.clone(), 0)
+            border_strike = h.at(parsed.clone(), 1)
+            border_color = h.at(parsed, 2)
+        } else if kind == width_key {
+            border_size = border_size_parser(h, style_value, exact_pixel_borders)
+        } else if kind == color_key {
+            border_color = .Str { value: html_to_docx.color_conversion.fixup_color_code(h.text(style_value)) }
+        } else {
+            border_strike = border_style_parser(h, style_value)
+        }
+    }
+
+    let table_border = h.get(attributes, "tableBorder")
+    let existing = h.get(table_border, side.clone())
+    if !existing.truthy() || cp_gt(h, border_size.clone(), existing) {
+        let tcb = h.get(attributes, "tableCellBorder")
+        h.set(tcb, side.clone(), border_size)
+        h.set(h.get(tcb, "strokes"), side.clone(), border_strike)
+        h.set(h.get(tcb, "colors"), side.clone(), border_color)
+    }
+}
+
+priv fn cp_fixup_border_side(
+    mut h: html_to_docx.js.Heap,
+    attributes: html_to_docx.js.Val,
+    style_value: html_to_docx.js.Val,
+    table_border_options: html_to_docx.js.Val,
+    side: str,
+    processed: bool,
+    exact_pixel_borders: bool,
+    strict_zero: bool,
+) {
+    if processed { return }
+    let is_zero = if strict_zero { cp_is_str(style_value.clone(), "0") } else { cp_loose_eq_zero_text(h, style_value.clone()) }
+    if is_zero {
+        let tcb = h.get(attributes, "tableCellBorder")
+        let out = h.spread(tcb)
+        h.set(out, side.clone(), .Num { value: 0.0 })
+        h.set(attributes, "tableCellBorder", out)
+        return
+    }
+    let parsed = css_border_parser(mut h, style_value, table_border_options, exact_pixel_borders)
+    let border_size = h.at(parsed.clone(), 0)
+    let border_stroke = h.at(parsed.clone(), 1)
+    let border_color = h.at(parsed, 2)
+    let tcb = h.get(attributes, "tableCellBorder")
+    let out = h.spread(tcb)
+    h.set(out, side.clone(), border_size)
+    h.set(out, "colors", cp_spread_into(mut h, h.get(tcb, "colors"), cp_single(mut h, side.clone(), border_color)))
+    h.set(out, "strokes", cp_spread_into(mut h, h.get(tcb, "strokes"), cp_single(mut h, side.clone(), border_stroke)))
+    h.set(attributes, "tableCellBorder", out)
+}
+
+priv fn cp_fixup_side_color(mut h: html_to_docx.js.Heap, attributes: html_to_docx.js.Val, side: str, processed: bool, style_value: html_to_docx.js.Val) {
+    if processed { return }
+    let tcb = h.get(attributes, "tableCellBorder")
+    let value: html_to_docx.js.Val = .Str { value: html_to_docx.color_conversion.fixup_color_code(h.text(style_value)) }
+    h.set(tcb, "colors", cp_spread_into(mut h, h.get(tcb, "colors"), cp_single(mut h, side, value)))
+}
+
+priv fn cp_fixup_side_style(mut h: html_to_docx.js.Heap, attributes: html_to_docx.js.Val, side: str, processed: bool, style_value: html_to_docx.js.Val) {
+    if processed { return }
+    let tcb = h.get(attributes, "tableCellBorder")
+    let value = border_style_parser(h, style_value)
+    h.set(tcb, "strokes", cp_spread_into(mut h, h.get(tcb, "strokes"), cp_single(mut h, side, value)))
+}
+
+priv fn cp_fixup_side_width(mut h: html_to_docx.js.Heap, attributes: html_to_docx.js.Val, side: str, processed: bool, style_value: html_to_docx.js.Val, exact_pixel_borders: bool) {
+    if processed { return }
+    let tcb = h.get(attributes, "tableCellBorder")
+    let width = border_size_parser(h, style_value, exact_pixel_borders)
+    h.set(tcb, side, width)
+}
+
+pub fn fixup_table_cell_border(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, table_border_options: html_to_docx.js.Val, row_index_equivalent: str, column_index_equivalent: str, exact_pixel_borders: bool) fails { html_to_docx.Error } {
+    let options: html_to_docx.js.Val = if table_border_options is .Undefined { h.object() } else { table_border_options.clone() }
+    let color = h.get(options, "color")
+    let properties = h.get(v_node, "properties")
+    let style = h.get(properties, "style")
+    let table_cell_styles = if style.truthy() { style } else { h.object() }
+    if !h.get(attributes, "tableCellBorder").truthy() {
+        let tcb = h.object()
+        h.set(tcb, "strokes", h.object())
+        h.set(tcb, "colors", h.object())
+        h.set(attributes, "tableCellBorder", tcb)
+    }
+    let table_cell_style_keys = h.keys(table_cell_styles)
+
+    let row_first = row_index_equivalent.contains("first")
+    let row_last = row_index_equivalent.contains("last")
+    let column_first = column_index_equivalent.contains("first")
+    let column_last = column_index_equivalent.contains("last")
+
+    cp_fixup_side(mut h, attributes, table_cell_styles, table_cell_style_keys, options.clone(), "top", row_first, exact_pixel_borders)
+    cp_fixup_side(mut h, attributes, table_cell_styles, table_cell_style_keys, options.clone(), "bottom", row_last, exact_pixel_borders)
+    cp_fixup_side(mut h, attributes, table_cell_styles, table_cell_style_keys, options.clone(), "left", column_first, exact_pixel_borders)
+    cp_fixup_side(mut h, attributes, table_cell_styles, table_cell_style_keys, options.clone(), "right", column_last, exact_pixel_borders)
+
+    for table_cell_style in table_cell_style_keys {
+        let style_value = h.get(table_cell_styles, table_cell_style.clone())
+        if table_cell_style == "border" {
+            if cp_is_str(style_value.clone(), "none") || cp_is_zero_num(style_value.clone()) {
+                let strokes = set_up_directional_border_stroke(mut h, .Str { value: "none".clone() })
+                let colors = set_up_directional_border_color(mut h, color.clone())
+                cp_delete_processed_sides(mut h, strokes, row_first, row_last, column_first, column_last)
+                cp_delete_processed_sides(mut h, colors, row_first, row_last, column_first, column_last)
+                let tcb = h.get(attributes, "tableCellBorder")
+                let out = h.object()
+                h.set(out, "strokes", cp_spread_into(mut h, h.get(tcb, "strokes"), strokes))
+                h.set(out, "colors", cp_spread_into(mut h, h.get(tcb, "colors"), colors))
+                h.set(attributes, "tableCellBorder", out)
+            } else {
+                let parsed = css_border_parser(mut h, style_value, options.clone(), exact_pixel_borders)
+                let border_size = h.at(parsed.clone(), 0)
+                let border_stroke = h.at(parsed.clone(), 1)
+                let border_color = h.at(parsed, 2)
+                let strokes = set_up_directional_border_stroke(mut h, border_stroke)
+                let colors = set_up_directional_border_color(mut h, border_color)
+                cp_delete_processed_sides(mut h, strokes, row_first, row_last, column_first, column_last)
+                cp_delete_processed_sides(mut h, colors, row_first, row_last, column_first, column_last)
+                let tcb = h.get(attributes, "tableCellBorder")
+                let top = if !row_first { border_size.clone() } else { cp_value_or_zero(h, h.get(tcb, "top")) }
+                let bottom = if !row_last { border_size.clone() } else { cp_value_or_zero(h, h.get(tcb, "bottom")) }
+                let left = if !column_first { border_size.clone() } else { cp_value_or_zero(h, h.get(tcb, "left")) }
+                let right = if !column_last { border_size } else { cp_value_or_zero(h, h.get(tcb, "right")) }
+                let out = h.object()
+                h.set(out, "top", top)
+                h.set(out, "bottom", bottom)
+                h.set(out, "left", left)
+                h.set(out, "right", right)
+                h.set(out, "colors", cp_spread_into(mut h, h.get(tcb, "colors"), colors))
+                h.set(out, "strokes", cp_spread_into(mut h, h.get(tcb, "strokes"), strokes))
+                h.set(attributes, "tableCellBorder", out)
+            }
+        } else if table_cell_style == "border-top" {
+            cp_fixup_border_side(mut h, attributes, style_value, options.clone(), "top", row_first, exact_pixel_borders, true)
+        } else if table_cell_style == "border-bottom" {
+            cp_fixup_border_side(mut h, attributes, style_value, options.clone(), "bottom", row_last, exact_pixel_borders, false)
+        } else if table_cell_style == "border-left" {
+            cp_fixup_border_side(mut h, attributes, style_value, options.clone(), "left", column_first, exact_pixel_borders, false)
+        } else if table_cell_style == "border-right" {
+            cp_fixup_border_side(mut h, attributes, style_value, options.clone(), "right", column_last, exact_pixel_borders, false)
+        } else if table_cell_style == "border-color" {
+            let colors = set_up_directional_border_color(mut h, style_value)
+            cp_delete_processed_sides(mut h, colors, row_first, row_last, column_first, column_last)
+            let tcb = h.get(attributes, "tableCellBorder")
+            h.set(tcb, "colors", cp_spread_into(mut h, h.get(tcb, "colors"), colors))
+        } else if table_cell_style == "border-left-color" {
+            cp_fixup_side_color(mut h, attributes, "left", column_first, style_value)
+        } else if table_cell_style == "border-right-color" {
+            cp_fixup_side_color(mut h, attributes, "right", column_last, style_value)
+        } else if table_cell_style == "border-top-color" {
+            cp_fixup_side_color(mut h, attributes, "top", row_first, style_value)
+        } else if table_cell_style == "border-bottom-color" {
+            cp_fixup_side_color(mut h, attributes, "bottom", row_last, style_value)
+        } else if table_cell_style == "border-style" {
+            let strokes = set_up_directional_border_stroke(mut h, border_style_parser(h, style_value))
+            cp_delete_processed_sides(mut h, strokes, row_first, row_last, column_first, column_last)
+            let tcb = h.get(attributes, "tableCellBorder")
+            h.set(tcb, "strokes", cp_spread_into(mut h, h.get(tcb, "strokes"), strokes))
+        } else if table_cell_style == "border-left-style" {
+            cp_fixup_side_style(mut h, attributes, "left", column_first, style_value)
+        } else if table_cell_style == "border-right-style" {
+            cp_fixup_side_style(mut h, attributes, "right", column_last, style_value)
+        } else if table_cell_style == "border-top-style" {
+            cp_fixup_side_style(mut h, attributes, "top", row_first, style_value)
+        } else if table_cell_style == "border-bottom-style" {
+            cp_fixup_side_style(mut h, attributes, "bottom", row_last, style_value)
+        } else if table_cell_style == "border-width" {
+            // 1.23.3 indexed the key with itself (always undefined) and so removed
+            // the borders; only browserLayout reads the cell's own width.
+            let input: html_to_docx.js.Val = if exact_pixel_borders { style_value } else { .Undefined }
+            let width = border_size_parser(h, input, exact_pixel_borders)
+            let tcb = h.get(attributes, "tableCellBorder")
+            if !row_first { h.set(tcb, "top", width.clone()) }
+            if !row_last { h.set(tcb, "bottom", width.clone()) }
+            if !column_first { h.set(tcb, "left", width.clone()) }
+            if !column_last { h.set(tcb, "right", width) }
+        } else if table_cell_style == "border-left-width" {
+            cp_fixup_side_width(mut h, attributes, "left", column_first, style_value, exact_pixel_borders)
+        } else if table_cell_style == "border-right-width" {
+            cp_fixup_side_width(mut h, attributes, "right", column_last, style_value, exact_pixel_borders)
+        } else if table_cell_style == "border-top-width" {
+            cp_fixup_side_width(mut h, attributes, "top", row_first, style_value, exact_pixel_borders)
+        } else if table_cell_style == "border-bottom-width" {
+            cp_fixup_side_width(mut h, attributes, "bottom", row_last, style_value, exact_pixel_borders)
+        }
+    }
+}

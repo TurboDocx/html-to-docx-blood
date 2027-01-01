@@ -1,0 +1,20 @@
+/// The recorded calls of src/helpers/html-parser.js and html-entities. See internal_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_parser(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let h = html_to_docx.js.Heap.new()
+    let first = arg(mut h, args, 0)
+    match name {
+        "helpers/html-parser.default()" => {
+            let html = if args.len() > 1 {
+                let second = arg(mut h, args, 1)
+                second.as_str() ?? ""
+            } else { "" }
+            let out = html_to_docx.html_parser.convert_html(mut h, first, html)?
+            Called { out: val_out(h, out) }
+        }
+        "html-entities.decode" => Called { out: text_value(html_to_docx.html_entities.decode(first.as_str() ?? "")) },
+        _ => fail .NotImplemented
+    }
+}

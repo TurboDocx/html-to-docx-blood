@@ -1,0 +1,201 @@
+/// The recorded calls of src/helpers/css-resolver.js. See internal_tests.blood.
+namespace html_to_docx.support
+
+priv fn css_kind(type_name: str) -> html_to_docx.htmlparser2.DomNodeKind {
+    match type_name {
+        "root" => .Root,
+        "tag" => .Tag,
+        "script" => .Script,
+        "style" => .Style,
+        "text" => .Text,
+        "comment" => .Comment,
+        "directive" => .Directive,
+        "cdata" => .CDATA,
+        _ => .Tag,
+    }
+}
+
+priv fn css_kind_name(kind: html_to_docx.htmlparser2.DomNodeKind) -> str {
+    match kind {
+        .Root => "root", .Tag => "tag", .Script => "script", .Style => "style",
+        .Text => "text", .Comment => "comment", .Directive => "directive", .CDATA => "cdata",
+    }
+}
+
+priv fn css_node_from(
+    v: std.json.Value,
+    parent: Option<u64>,
+    mut nodes: Vec<html_to_docx.htmlparser2.DomNode>,
+) -> u64 fails { html_to_docx.Error } {
+    let type_name = match v.get_view("type") { .Some(t) => t.as_str() ?? "", .None => "" }
+    let kind = css_kind(type_name)
+    let name = match v.get_view("name") { .Some(n) => n.as_str() ?? "", .None => "" }
+    let data = match v.get_view("data") { .Some(d) => d.as_str() ?? "", .None => "" }
+    let attribs = std.OrderedMap.new<str, str>()
+    match v.get_view("attribs") {
+        .Some(a) => match a {
+            .Object { keys, values } => {
+                for i in 0..keys.len() {
+                    if i < values.len() {
+                        let val = match values[i].as_str() { .Some(s) => s, .None => "" }
+                        attribs.insert(keys[i].clone(), val.clone())
+                    }
+                }
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+    let id = nodes.len()
+    nodes.push(html_to_docx.htmlparser2.DomNode {
+        kind: kind, name: name.clone(), data: data.clone(), attribs: attribs,
+        parent: parent, children: [],
+    })
+    let kids: Vec<u64> = []
+    match v.get_view("children") {
+        .Some(c) => match c {
+            .List { items } => {
+                for i in 0..items.len() {
+                    let child_id = css_node_from(items[i].clone(), .Some(id), mut nodes)?
+                    kids.push(child_id)
+                }
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+    nodes[id].children = kids
+    id
+}
+
+priv fn css_dom_from(v: std.json.Value) -> (html_to_docx.htmlparser2.Dom, bool) fails { html_to_docx.Error } {
+    let nodes: Vec<html_to_docx.htmlparser2.DomNode> = []
+    let is_array = v.is_array()
+    if is_array {
+        nodes.push(html_to_docx.htmlparser2.DomNode {
+            kind: .Root, name: "", data: "", attribs: std.OrderedMap.new<str, str>(),
+            parent: .None, children: [],
+        })
+        let kids: Vec<u64> = []
+        match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    let id = css_node_from(items[i].clone(), .Some(0), mut nodes)?
+                    kids.push(id)
+                }
+            }
+            _ => {}
+        }
+        nodes[0].children = kids
+    } else {
+        let _ = css_node_from(v, .None, mut nodes)?
+    }
+    (html_to_docx.htmlparser2.Dom { nodes: nodes }, is_array)
+}
+
+priv fn css_attribs_json(attribs: std.OrderedMap<str, str>) -> std.json.Value {
+    let b = std.json.object()
+    for key in attribs.keys() {
+        let value = attribs.get_cloned(key.clone()) ?? ""
+        b.push(key.clone(), text_value(value))
+    }
+    b.finish()
+}
+
+priv fn css_children_json(dom: html_to_docx.htmlparser2.Dom, kids: Vec<u64>) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for id in kids { items.push(css_node_json(dom, id)) }
+    std.json.Value.List { items: items }
+}
+
+priv fn css_node_json(dom: html_to_docx.htmlparser2.Dom, id: u64) -> std.json.Value {
+    let node = dom.nodes[id].clone()
+    let b = std.json.object()
+    match node.kind {
+        .Text | .Comment => {
+            b.push("startIndex", .Null)
+            b.push("endIndex", .Null)
+            b.push("data", text_value(node.data.clone()))
+            b.push("type", text_value(css_kind_name(node.kind)))
+        }
+        .Root | .CDATA => {
+            b.push("startIndex", .Null)
+            b.push("endIndex", .Null)
+            b.push("children", css_children_json(dom, node.children.clone()))
+            b.push("type", text_value(css_kind_name(node.kind)))
+        }
+        .Directive => {
+            b.push("startIndex", .Null)
+            b.push("endIndex", .Null)
+            b.push("data", text_value(node.data.clone()))
+            b.push("name", text_value(node.name.clone()))
+            b.push("type", text_value(css_kind_name(node.kind)))
+        }
+        _ => {
+            b.push("startIndex", .Null)
+            b.push("endIndex", .Null)
+            b.push("children", css_children_json(dom, node.children.clone()))
+            b.push("name", text_value(node.name.clone()))
+            b.push("attribs", css_attribs_json(node.attribs.clone()))
+            b.push("type", text_value(css_kind_name(node.kind)))
+        }
+    }
+    b.finish()
+}
+
+priv fn css_dom_json(dom: html_to_docx.htmlparser2.Dom, is_array: bool) -> std.json.Value {
+    if is_array { return css_children_json(dom, dom.nodes[0].children.clone()) }
+    css_node_json(dom, 0)
+}
+
+priv fn css_replace_dom(original: std.json.Value, new_dom: std.json.Value) -> std.json.Value {
+    match original {
+        .Object { keys, values } => {
+            let b = std.json.object()
+            for i in 0..keys.len() {
+                if keys[i] == "dom" {
+                    b.push("dom", new_dom.clone())
+                } else {
+                    b.push(keys[i].clone(), values[i].clone())
+                }
+            }
+            b.finish()
+        }
+        _ => original.clone(),
+    }
+}
+
+priv fn css_after(dom: html_to_docx.htmlparser2.Dom, is_array: bool, first: std.json.Value, args: std.json.Value) -> std.json.Value {
+    let new_first = css_replace_dom(first.clone(), css_dom_json(dom, is_array))
+    let h = html_to_docx.js.Heap.new()
+    let v = val_in(mut h, new_first)
+    after(h, [v], args)
+}
+
+pub fn call_css(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let first: std.json.Value = match args.at_view(0) { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    match name {
+        "helpers/css-resolver.applyStylesheet" => {
+            let dom_json: std.json.Value = match first.get_view("dom") { .Some(d) => d.to_owned(), .None => std.json.Value.Null }
+            let css = match first.get_view("css") { .Some(c) => c.as_str() ?? "", .None => "" }
+            let pair = css_dom_from(dom_json)?
+            let dom = pair.0
+            html_to_docx.css_resolver.apply_stylesheet(mut dom, css.clone())
+            let h = html_to_docx.js.Heap.new()
+            let out = val_out(h, .Undefined)
+            Called { out: out, after: css_after(dom, pair.1, first, args) }
+        }
+        "helpers/css-resolver.extractAndStripStyleTags" => {
+            let dom_json: std.json.Value = match first.get_view("dom") { .Some(d) => d.to_owned(), .None => std.json.Value.Null }
+            let pair = css_dom_from(dom_json)?
+            let dom = pair.0
+            let css_text = html_to_docx.css_resolver.extract_and_strip_style_tags(mut dom)
+            Called {
+                out: text_value(css_text),
+                after: css_after(dom, pair.1, first, args),
+            }
+        }
+        _ => fail .NotImplemented
+    }
+}

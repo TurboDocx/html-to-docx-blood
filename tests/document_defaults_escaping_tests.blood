@@ -1,5 +1,5 @@
 /// Ported from reference/tests/document-defaults-escaping.test.js.
-namespace html_to_docx.document_defaults_escaping
+namespace html_to_docx.suites.document_defaults_escaping
 
 priv const SUITE: str = "document-defaults-escaping"
 

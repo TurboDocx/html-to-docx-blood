@@ -1,0 +1,863 @@
+/// A port of htmlparser2 10.0.0 (MIT, Copyright 2010, 2011 Chris Winberry), its
+/// `Tokenizer.js` and `Parser.js`, together with `DomHandler` of domhandler 5.0.3 (BSD-2-Clause,
+/// Copyright (c) Felix Böhm), used as `src/helpers/html-parser.js` uses them: `lowerCaseAttributeNames: false`,
+/// `decodeEntities: false`, and one `parseComplete` call with the whole text.
+namespace html_to_docx.htmlparser2
+
+/// The kind of a DOM node, as domhandler's `ElementType`.
+@derive(Copy, Eq)
+pub enum DomNodeKind { Text, Comment, Directive, Tag, Script, Style, CDATA, Root }
+
+/// One node of the arena. `parent` is `None` only for the root.
+pub struct DomNode {
+    pub kind: DomNodeKind,
+    pub name: str,
+    pub data: str,
+    pub attribs: std.OrderedMap<str, str>,
+    pub parent: Option<u64>,
+    pub children: Vec<u64>,
+}
+
+/// The document arena: node 0 is the root.
+pub struct Dom { pub nodes: Vec<DomNode> }
+
+/// `parseHTML(html)`: the document, or the nesting refusal.
+pub fn parse_document(html: str) -> Dom fails { html_to_docx.Error } {
+    let p = parser_new()
+    let t = tokenizer_new(html)
+    if !html.is_empty() {
+        tokenizer_parse(mut t, mut p)
+    }
+    if p.failed {
+        fail .Failed { message: "The HTML is nested more than 256 levels deep" }
+    }
+    tokenizer_finish(mut t, mut p)
+    p.dom
+}
+
+// ---------------------------------------------------------------- Tokenizer.js
+
+@derive(Copy, Eq)
+priv enum TokState {
+    Text, BeforeTagName, InTagName, InSelfClosingTag, BeforeClosingTagName, InClosingTagName,
+    AfterClosingTagName, BeforeAttributeName, InAttributeName, AfterAttributeName,
+    BeforeAttributeValue, InAttributeValueDq, InAttributeValueSq, InAttributeValueNq,
+    BeforeDeclaration, InDeclaration, InProcessingInstruction, BeforeComment, CDATASequence,
+    InSpecialComment, InCommentLike, BeforeSpecialS, BeforeSpecialT, SpecialStartSequence,
+    InSpecialTag,
+}
+
+priv struct Tokenizer {
+    state: TokState,
+    buffer: str,
+    section_start: i64,
+    index: i64,
+    is_special: bool,
+    sequence_index: u64,
+    current_sequence: str,
+}
+
+priv const SEQ_CDATA: str = "CDATA["
+priv const SEQ_CDATA_END: str = "]]>"
+priv const SEQ_COMMENT_END: str = "-->"
+priv const SEQ_SCRIPT_END: str = "</script"
+priv const SEQ_STYLE_END: str = "</style"
+priv const SEQ_TITLE_END: str = "</title"
+priv const SEQ_TEXTAREA_END: str = "</textarea"
+priv const SEQ_XMP_END: str = "</xmp"
+
+priv fn tokenizer_new(buffer: str) -> Tokenizer {
+    Tokenizer {
+        state: .Text,
+        buffer: buffer.clone(),
+        section_start: 0,
+        index: 0,
+        is_special: false,
+        sequence_index: 0,
+        current_sequence: "",
+    }
+}
+
+priv fn char_at(s: str, at: i64) -> i64 {
+    if at < 0 || at >= s.len().to_i64() { return -1 }
+    s.byte(at.to_u64()).to_i64()
+}
+
+priv fn seq_at(s: str, at: u64) -> i64 {
+    if at >= s.len() { return -1 }
+    s.byte(at).to_i64()
+}
+
+priv fn lower_code(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+priv fn is_whitespace(c: i64) -> bool {
+    c == 32 || c == 10 || c == 9 || c == 12 || c == 13
+}
+
+priv fn is_end_of_tag_section(c: i64) -> bool {
+    c == 47 || c == 62 || is_whitespace(c)
+}
+
+priv fn is_ascii_alpha(c: i64) -> bool {
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+}
+
+priv fn last_utf16_unit(s: str) -> str {
+    if s.is_empty() { return "" }
+    let at = s.floor_char_boundary(s.len() - 1)
+    let d = std.text.decode_char(s, at)
+    let u: u32 = d.c
+    if u <= 65535 { return s[at..s.len()].clone() }
+    let low: u32 = 0xDC00 + ((u - 0x10000) % 0x400)
+    let out = ""
+    out.push_scalar(low)
+    out
+}
+
+priv fn take(s: str, from: i64, to: i64) -> str {
+    if from < 0 {
+        // JavaScript's `slice(-1, end)` returns the last UTF-16 unit.
+        if from == -1 && to >= s.len().to_i64() { return last_utf16_unit(s) }
+        return ""
+    }
+    if to < from { return "" }
+    let f = from.to_u64()
+    let t = to.to_u64()
+    let len = s.len()
+    if f > len { return "" }
+    let e = if t > len { len } else { t }
+    if e < f { return "" }
+    s[f..e].clone()
+}
+
+priv fn fast_forward_to(mut t: Tokenizer, c: i64) -> bool {
+    let end = t.buffer.len().to_i64()
+    t.index += 1
+    while t.index < end {
+        if char_at(t.buffer, t.index) == c { return true }
+        t.index += 1
+    }
+    t.index = end - 1
+    false
+}
+
+priv fn start_special(mut t: Tokenizer, seq: str, offset: u64) {
+    t.is_special = true
+    t.current_sequence = seq.clone()
+    t.sequence_index = offset
+    t.state = .SpecialStartSequence
+}
+
+priv fn tok_state_text(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 60 || fast_forward_to(mut t, 60) {
+        if t.index > t.section_start {
+            p_ontext(mut p, take(t.buffer, t.section_start, t.index))
+        }
+        t.state = .BeforeTagName
+        t.section_start = t.index
+    }
+}
+
+priv fn tok_state_special_start_sequence(mut t: Tokenizer, mut p: Parser, c: i64) {
+    let is_end = t.sequence_index == t.current_sequence.len()
+    let is_match = if is_end {
+        is_end_of_tag_section(c)
+    } else {
+        lower_code(c) == seq_at(t.current_sequence, t.sequence_index)
+    }
+    if !is_match {
+        t.is_special = false
+    } else if !is_end {
+        t.sequence_index += 1
+        return
+    }
+    t.sequence_index = 0
+    t.state = .InTagName
+    tok_state_in_tag_name(mut t, mut p, c)
+}
+
+priv fn tok_state_in_special_tag(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if t.sequence_index == t.current_sequence.len() {
+        if c == 62 || is_whitespace(c) {
+            let end_of_text = t.index - t.current_sequence.len().to_i64()
+            if t.section_start < end_of_text {
+                let actual = t.index
+                t.index = end_of_text
+                p_ontext(mut p, take(t.buffer, t.section_start, end_of_text))
+                t.index = actual
+            }
+            t.is_special = false
+            t.section_start = end_of_text + 2
+            tok_state_in_closing_tag_name(mut t, mut p, c)
+            return
+        }
+        t.sequence_index = 0
+    }
+    if lower_code(c) == seq_at(t.current_sequence, t.sequence_index) {
+        t.sequence_index += 1
+    } else if t.sequence_index == 0 {
+        if t.current_sequence == SEQ_TITLE_END {
+            // decodeEntities is false: only the close sequence is of interest.
+        } else if fast_forward_to(mut t, 60) {
+            t.sequence_index = 1
+        }
+    } else {
+        t.sequence_index = if c == 60 { 1 } else { 0 }
+    }
+}
+
+priv fn tok_state_cdata_sequence(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == seq_at(SEQ_CDATA, t.sequence_index) {
+        t.sequence_index += 1
+        if t.sequence_index == SEQ_CDATA.len() {
+            t.state = .InCommentLike
+            t.current_sequence = SEQ_CDATA_END.clone()
+            t.sequence_index = 0
+            t.section_start = t.index + 1
+        }
+    } else {
+        t.sequence_index = 0
+        t.state = .InDeclaration
+        tok_state_in_declaration(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_in_comment_like(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == seq_at(t.current_sequence, t.sequence_index) {
+        t.sequence_index += 1
+        if t.sequence_index == t.current_sequence.len() {
+            if t.current_sequence == SEQ_CDATA_END {
+                p_oncdata(mut p, take(t.buffer, t.section_start, t.index - 2))
+            } else {
+                p_oncomment(mut p, take(t.buffer, t.section_start, t.index - 2))
+            }
+            t.sequence_index = 0
+            t.section_start = t.index + 1
+            t.state = .Text
+        }
+    } else if t.sequence_index == 0 {
+        if fast_forward_to(mut t, seq_at(t.current_sequence, 0)) {
+            t.sequence_index = 1
+        }
+    } else if c != seq_at(t.current_sequence, t.sequence_index - 1) {
+        t.sequence_index = 0
+    }
+}
+
+priv fn tok_state_before_tag_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 33 {
+        t.state = .BeforeDeclaration
+        t.section_start = t.index + 1
+    } else if c == 63 {
+        t.state = .InProcessingInstruction
+        t.section_start = t.index + 1
+    } else if is_ascii_alpha(c) {
+        let lower = lower_code(c)
+        t.section_start = t.index
+        if lower == seq_at(SEQ_SCRIPT_END, 2) {
+            t.state = .BeforeSpecialS
+        } else if lower == seq_at(SEQ_TITLE_END, 2) || lower == seq_at(SEQ_XMP_END, 2) {
+            t.state = .BeforeSpecialT
+        } else {
+            t.state = .InTagName
+        }
+    } else if c == 47 {
+        t.state = .BeforeClosingTagName
+    } else {
+        t.state = .Text
+        tok_state_text(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_in_tag_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if is_end_of_tag_section(c) {
+        p_onopentagname(mut p, take(t.buffer, t.section_start, t.index))
+        t.section_start = -1
+        t.state = .BeforeAttributeName
+        tok_state_before_attribute_name(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_before_closing_tag_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    let _ = p
+    if is_whitespace(c) {
+        // Ignore
+    } else if c == 62 {
+        t.state = .Text
+    } else {
+        t.state = if is_ascii_alpha(c) { .InClosingTagName } else { .InSpecialComment }
+        t.section_start = t.index
+    }
+}
+
+priv fn tok_state_in_closing_tag_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 62 || is_whitespace(c) {
+        p_onclosetag(mut p, take(t.buffer, t.section_start, t.index))
+        t.section_start = -1
+        t.state = .AfterClosingTagName
+        tok_state_after_closing_tag_name(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_after_closing_tag_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    let _ = p
+    if c == 62 || fast_forward_to(mut t, 62) {
+        t.state = .Text
+        t.section_start = t.index + 1
+    }
+}
+
+priv fn tok_state_before_attribute_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 62 {
+        p_onopentagend(mut p)
+        if t.is_special {
+            t.state = .InSpecialTag
+            t.sequence_index = 0
+        } else {
+            t.state = .Text
+        }
+        t.section_start = t.index + 1
+    } else if c == 47 {
+        t.state = .InSelfClosingTag
+    } else if !is_whitespace(c) {
+        t.state = .InAttributeName
+        t.section_start = t.index
+    }
+}
+
+priv fn tok_state_in_self_closing_tag(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 62 {
+        p_onselfclosingtag(mut p)
+        t.state = .Text
+        t.section_start = t.index + 1
+        t.is_special = false
+    } else if !is_whitespace(c) {
+        t.state = .BeforeAttributeName
+        tok_state_before_attribute_name(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_in_attribute_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 61 || is_end_of_tag_section(c) {
+        p_onattribname(mut p, take(t.buffer, t.section_start, t.index))
+        t.section_start = t.index
+        t.state = .AfterAttributeName
+        tok_state_after_attribute_name(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_after_attribute_name(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 61 {
+        t.state = .BeforeAttributeValue
+    } else if c == 47 || c == 62 {
+        p_onattribend(mut p)
+        t.section_start = -1
+        t.state = .BeforeAttributeName
+        tok_state_before_attribute_name(mut t, mut p, c)
+    } else if !is_whitespace(c) {
+        p_onattribend(mut p)
+        t.state = .InAttributeName
+        t.section_start = t.index
+    }
+}
+
+priv fn tok_state_before_attribute_value(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 34 {
+        t.state = .InAttributeValueDq
+        t.section_start = t.index + 1
+    } else if c == 39 {
+        t.state = .InAttributeValueSq
+        t.section_start = t.index + 1
+    } else if !is_whitespace(c) {
+        t.section_start = t.index
+        t.state = .InAttributeValueNq
+        tok_state_in_attribute_value_no_quotes(mut t, mut p, c)
+    }
+}
+
+priv fn handle_in_attribute_value(mut t: Tokenizer, mut p: Parser, c: i64, quote: i64) {
+    if c == quote || fast_forward_to(mut t, quote) {
+        p_onattribdata(mut p, take(t.buffer, t.section_start, t.index))
+        t.section_start = -1
+        p_onattribend(mut p)
+        t.state = .BeforeAttributeName
+    }
+}
+
+priv fn tok_state_in_attribute_value_dq(mut t: Tokenizer, mut p: Parser, c: i64) {
+    handle_in_attribute_value(mut t, mut p, c, 34)
+}
+
+priv fn tok_state_in_attribute_value_sq(mut t: Tokenizer, mut p: Parser, c: i64) {
+    handle_in_attribute_value(mut t, mut p, c, 39)
+}
+
+priv fn tok_state_in_attribute_value_no_quotes(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if is_whitespace(c) || c == 62 {
+        p_onattribdata(mut p, take(t.buffer, t.section_start, t.index))
+        t.section_start = -1
+        p_onattribend(mut p)
+        t.state = .BeforeAttributeName
+        tok_state_before_attribute_name(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_before_declaration(mut t: Tokenizer, mut p: Parser, c: i64) {
+    let _ = p
+    if c == 91 {
+        t.state = .CDATASequence
+        t.sequence_index = 0
+    } else {
+        t.state = if c == 45 { .BeforeComment } else { .InDeclaration }
+    }
+}
+
+priv fn tok_state_in_declaration(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 62 || fast_forward_to(mut t, 62) {
+        p_ondeclaration(mut p, take(t.buffer, t.section_start, t.index))
+        t.state = .Text
+        t.section_start = t.index + 1
+    }
+}
+
+priv fn tok_state_in_processing_instruction(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 62 || fast_forward_to(mut t, 62) {
+        p_onprocessinginstruction_value(mut p, take(t.buffer, t.section_start, t.index))
+        t.state = .Text
+        t.section_start = t.index + 1
+    }
+}
+
+priv fn tok_state_before_comment(mut t: Tokenizer, mut p: Parser, c: i64) {
+    let _ = p
+    if c == 45 {
+        t.state = .InCommentLike
+        t.current_sequence = SEQ_COMMENT_END.clone()
+        t.sequence_index = 2
+        t.section_start = t.index + 1
+    } else {
+        t.state = .InDeclaration
+    }
+}
+
+priv fn tok_state_in_special_comment(mut t: Tokenizer, mut p: Parser, c: i64) {
+    if c == 62 || fast_forward_to(mut t, 62) {
+        p_oncomment(mut p, take(t.buffer, t.section_start, t.index))
+        t.state = .Text
+        t.section_start = t.index + 1
+    }
+}
+
+priv fn tok_state_before_special_s(mut t: Tokenizer, mut p: Parser, c: i64) {
+    let lower = lower_code(c)
+    if lower == seq_at(SEQ_SCRIPT_END, 3) {
+        start_special(mut t, SEQ_SCRIPT_END, 4)
+    } else if lower == seq_at(SEQ_STYLE_END, 3) {
+        start_special(mut t, SEQ_STYLE_END, 4)
+    } else {
+        t.state = .InTagName
+        tok_state_in_tag_name(mut t, mut p, c)
+    }
+}
+
+priv fn tok_state_before_special_t(mut t: Tokenizer, mut p: Parser, c: i64) {
+    let lower = lower_code(c)
+    if lower == seq_at(SEQ_TITLE_END, 3) {
+        start_special(mut t, SEQ_TITLE_END, 4)
+    } else if lower == seq_at(SEQ_TEXTAREA_END, 3) {
+        start_special(mut t, SEQ_TEXTAREA_END, 4)
+    } else if lower == seq_at(SEQ_XMP_END, 3) {
+        start_special(mut t, SEQ_XMP_END, 4)
+    } else {
+        t.state = .InTagName
+        tok_state_in_tag_name(mut t, mut p, c)
+    }
+}
+
+priv fn tokenizer_cleanup(mut t: Tokenizer, mut p: Parser) {
+    if t.section_start != t.index {
+        if t.state == .Text || (t.state == .InSpecialTag && t.sequence_index == 0) {
+            p_ontext(mut p, take(t.buffer, t.section_start, t.index))
+            t.section_start = t.index
+        } else if t.state == .InAttributeValueDq || t.state == .InAttributeValueSq || t.state == .InAttributeValueNq {
+            p_onattribdata(mut p, take(t.buffer, t.section_start, t.index))
+            t.section_start = t.index
+        }
+    }
+}
+
+priv fn tokenizer_handle_trailing_data(mut t: Tokenizer, mut p: Parser) {
+    let end_index = t.buffer.len().to_i64()
+    if t.section_start >= end_index { return }
+    if t.state == .InCommentLike {
+        if t.current_sequence == SEQ_CDATA_END {
+            p_oncdata(mut p, take(t.buffer, t.section_start, end_index))
+        } else {
+            p_oncomment(mut p, take(t.buffer, t.section_start, end_index))
+        }
+    } else if t.state == .InTagName
+        || t.state == .BeforeAttributeName
+        || t.state == .BeforeAttributeValue
+        || t.state == .AfterAttributeName
+        || t.state == .InAttributeName
+        || t.state == .InAttributeValueSq
+        || t.state == .InAttributeValueDq
+        || t.state == .InAttributeValueNq
+        || t.state == .InClosingTagName {
+        // An unfinished tag is ignored.
+    } else {
+        p_ontext(mut p, take(t.buffer, t.section_start, end_index))
+    }
+}
+
+priv fn tokenizer_parse(mut t: Tokenizer, mut p: Parser) {
+    let end = t.buffer.len().to_i64()
+    while t.index < end && !p.failed {
+        let c = char_at(t.buffer, t.index)
+        match t.state {
+            .Text => tok_state_text(mut t, mut p, c),
+            .SpecialStartSequence => tok_state_special_start_sequence(mut t, mut p, c),
+            .InSpecialTag => tok_state_in_special_tag(mut t, mut p, c),
+            .CDATASequence => tok_state_cdata_sequence(mut t, mut p, c),
+            .InAttributeValueDq => tok_state_in_attribute_value_dq(mut t, mut p, c),
+            .InAttributeName => tok_state_in_attribute_name(mut t, mut p, c),
+            .InCommentLike => tok_state_in_comment_like(mut t, mut p, c),
+            .InSpecialComment => tok_state_in_special_comment(mut t, mut p, c),
+            .BeforeAttributeName => tok_state_before_attribute_name(mut t, mut p, c),
+            .InTagName => tok_state_in_tag_name(mut t, mut p, c),
+            .InClosingTagName => tok_state_in_closing_tag_name(mut t, mut p, c),
+            .BeforeTagName => tok_state_before_tag_name(mut t, mut p, c),
+            .AfterAttributeName => tok_state_after_attribute_name(mut t, mut p, c),
+            .InAttributeValueSq => tok_state_in_attribute_value_sq(mut t, mut p, c),
+            .BeforeAttributeValue => tok_state_before_attribute_value(mut t, mut p, c),
+            .BeforeClosingTagName => tok_state_before_closing_tag_name(mut t, mut p, c),
+            .AfterClosingTagName => tok_state_after_closing_tag_name(mut t, mut p, c),
+            .BeforeSpecialS => tok_state_before_special_s(mut t, mut p, c),
+            .BeforeSpecialT => tok_state_before_special_t(mut t, mut p, c),
+            .InAttributeValueNq => tok_state_in_attribute_value_no_quotes(mut t, mut p, c),
+            .InSelfClosingTag => tok_state_in_self_closing_tag(mut t, mut p, c),
+            .InDeclaration => tok_state_in_declaration(mut t, mut p, c),
+            .BeforeDeclaration => tok_state_before_declaration(mut t, mut p, c),
+            .BeforeComment => tok_state_before_comment(mut t, mut p, c),
+            .InProcessingInstruction => tok_state_in_processing_instruction(mut t, mut p, c),
+        }
+        t.index += 1
+    }
+    tokenizer_cleanup(mut t, mut p)
+}
+
+priv fn tokenizer_finish(mut t: Tokenizer, mut p: Parser) {
+    tokenizer_handle_trailing_data(mut t, mut p)
+    p_onend(mut p)
+}
+
+// ---------------------------------------------------------------- Parser.js and DomHandler
+
+priv struct Parser {
+    dom: Dom,
+    tag_stack: Vec<u64>,
+    last_node: Option<u64>,
+    tagname: str,
+    attribname: str,
+    attribvalue: str,
+    attribs: std.OrderedMap<str, str>,
+    has_attribs: bool,
+    name_stack: Vec<str>,
+    foreign_context: Vec<bool>,
+    failed: bool,
+}
+
+priv fn parser_new() -> Parser {
+    let nodes: Vec<DomNode> = []
+    nodes.push(DomNode {
+        kind: .Root,
+        name: "",
+        data: "",
+        attribs: std.OrderedMap.new<str, str>(),
+        parent: .None,
+        children: [],
+    })
+    let tag_stack: Vec<u64> = []
+    tag_stack.push(0)
+    let name_stack: Vec<str> = []
+    let foreign_context: Vec<bool> = []
+    foreign_context.push(false)
+    Parser {
+        dom: Dom { nodes },
+        tag_stack: tag_stack,
+        last_node: .None,
+        tagname: "",
+        attribname: "",
+        attribvalue: "",
+        attribs: std.OrderedMap.new<str, str>(),
+        has_attribs: false,
+        name_stack: name_stack,
+        foreign_context: foreign_context,
+        failed: false,
+    }
+}
+
+priv fn is_void_element(name: str) -> bool {
+    match name {
+        "area" | "base" | "basefont" | "br" | "col" | "command" | "embed" | "frame" | "hr" | "img"
+        | "input" | "isindex" | "keygen" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+priv fn is_foreign_element(name: str) -> bool {
+    name == "math" || name == "svg"
+}
+
+priv fn is_html_integration(name: str) -> bool {
+    match name {
+        "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml" | "foreignobject" | "desc" | "title" => true,
+        _ => false,
+    }
+}
+
+priv fn form_tag(name: str) -> bool {
+    match name {
+        "input" | "option" | "optgroup" | "select" | "button" | "datalist" | "textarea" => true,
+        _ => false,
+    }
+}
+
+priv fn implies_close(trigger: str, top: str) -> bool {
+    match trigger {
+        "tr" => top == "tr" || top == "th" || top == "td",
+        "th" => top == "th",
+        "td" => top == "thead" || top == "th" || top == "td",
+        "body" => top == "head" || top == "link" || top == "script",
+        "li" => top == "li",
+        "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "address" | "article" | "aside" | "blockquote"
+        | "details" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "header"
+        | "hr" | "main" | "nav" | "ol" | "pre" | "section" | "table" | "ul" => top == "p",
+        "select" | "input" | "output" | "button" | "datalist" | "textarea" => form_tag(top),
+        "option" => top == "option",
+        "optgroup" => top == "optgroup" || top == "option",
+        "dd" | "dt" => top == "dd" || top == "dt",
+        "rt" | "rp" => top == "rt" || top == "rp",
+        "tbody" | "tfoot" => top == "thead" || top == "tbody",
+        _ => false,
+    }
+}
+
+priv fn add_new_node(
+    mut p: Parser,
+    kind: DomNodeKind,
+    name: str,
+    data: str,
+    move attribs: std.OrderedMap<str, str>,
+) -> u64 {
+    let parent = if p.tag_stack.is_empty() { 0 } else { p.tag_stack[p.tag_stack.len() - 1] }
+    let id = p.dom.nodes.len()
+    p.dom.nodes.push(DomNode {
+        kind: kind,
+        name: name.clone(),
+        data: data.clone(),
+        attribs: attribs,
+        parent: .Some(parent),
+        children: [],
+    })
+    p.dom.nodes[parent].children.push(id)
+    p.last_node = .None
+    id
+}
+
+priv fn p_add_element(mut p: Parser, name: str, move attribs: std.OrderedMap<str, str>) {
+    if p.failed { return }
+    if p.tag_stack.len() > 256 {
+        p.failed = true
+        return
+    }
+    let kind: DomNodeKind = if name == "script" { .Script }
+        else if name == "style" { .Style }
+        else { .Tag }
+    let id = add_new_node(mut p, kind, name, "", move attribs)
+    p.tag_stack.push(id)
+}
+
+priv fn p_dom_close_top(mut p: Parser) {
+    p.last_node = .None
+    if p.tag_stack.len() > 1 {
+        let _ = p.tag_stack.try_pop()
+    }
+}
+
+priv fn is_foreign_context(p: Parser) -> bool {
+    let n = p.foreign_context.len()
+    if n == 0 { return false }
+    p.foreign_context[n - 1]
+}
+
+priv fn p_ontext(mut p: Parser, data: str) {
+    if p.last_node is .Some(id) {
+        if p.dom.nodes[id].kind == .Text {
+            p.dom.nodes[id].data.push(data)
+            return
+        }
+    }
+    let id = add_new_node(mut p, .Text, "", data, std.OrderedMap.new<str, str>())
+    p.last_node = .Some(id)
+}
+
+priv fn p_oncomment(mut p: Parser, data: str) {
+    let _ = add_new_node(mut p, .Comment, "", data, std.OrderedMap.new<str, str>())
+}
+
+/// Outside XML mode a CDATA section is a comment.
+priv fn p_oncdata(mut p: Parser, value: str) { p_oncomment(mut p, "[CDATA[$value]]") }
+
+priv fn instruction_name(value: str) -> str {
+    let end = value.len()
+    let at: u64 = 0
+    while at < end {
+        let d = std.text.decode_char(value, at)
+        if d.c == 47 || html_to_docx.js.is_space(d.c) {
+            end = at
+            break
+        }
+        at += d.len
+    }
+    let name = if end == value.len() { value.clone() } else { value[0..end].clone() }
+    html_to_docx.js.lower(name)
+}
+
+priv fn p_ondeclaration(mut p: Parser, value: str) {
+    let name = instruction_name(value)
+    let node_name = "!$name"
+    let node_data = "!$value"
+    let _ = add_new_node(mut p, .Directive, node_name, node_data, std.OrderedMap.new<str, str>())
+}
+
+priv fn p_onprocessinginstruction_value(mut p: Parser, value: str) {
+    let name = instruction_name(value)
+    let node_name = "?$name"
+    let node_data = "?$value"
+    let _ = add_new_node(mut p, .Directive, node_name, node_data, std.OrderedMap.new<str, str>())
+}
+
+priv fn p_emit_open_tag(mut p: Parser, name: str) {
+    p.tagname = name.clone()
+    while !p.name_stack.is_empty() && implies_close(name, p.name_stack[p.name_stack.len() - 1]) {
+        let _ = p.name_stack.try_pop()
+        p_dom_close_top(mut p)
+    }
+    if !is_void_element(name) {
+        p.name_stack.push(name.clone())
+        if is_foreign_element(name) {
+            p.foreign_context.push(true)
+        } else if is_html_integration(name) {
+            p.foreign_context.push(false)
+        }
+    }
+    p.attribs = std.OrderedMap.new<str, str>()
+    p.has_attribs = true
+}
+
+priv fn p_end_open_tag(mut p: Parser) {
+    if p.has_attribs {
+        let attribs = std.mem.take(mut p.attribs)
+        let name = p.tagname.clone()
+        p_add_element(mut p, name, move attribs)
+        p.has_attribs = false
+        if p.failed {
+            p.tagname = ""
+            return
+        }
+    }
+    if is_void_element(p.tagname) {
+        p_dom_close_top(mut p)
+    }
+    p.tagname = ""
+}
+
+priv fn p_close_current_tag(mut p: Parser) {
+    let name = p.tagname.clone()
+    p_end_open_tag(mut p)
+    if p.failed { return }
+    let count = p.name_stack.len()
+    let same = count > 0 && p.name_stack[count - 1] == name
+    if same {
+        p_dom_close_top(mut p)
+        let _ = p.name_stack.try_pop()
+    }
+}
+
+priv fn p_onopentagname(mut p: Parser, raw: str) {
+    let name = html_to_docx.js.lower(raw)
+    p_emit_open_tag(mut p, name)
+}
+
+priv fn p_onopentagend(mut p: Parser) {
+    p_end_open_tag(mut p)
+}
+
+priv fn p_onselfclosingtag(mut p: Parser) {
+    if is_foreign_context(p) {
+        p_close_current_tag(mut p)
+    } else {
+        p_end_open_tag(mut p)
+    }
+}
+
+priv fn p_onattribname(mut p: Parser, raw: str) {
+    p.attribname = raw.clone()
+}
+
+priv fn p_onattribdata(mut p: Parser, data: str) {
+    p.attribvalue.push(data)
+}
+
+priv fn p_onattribend(mut p: Parser) {
+    if p.has_attribs && !p.attribs.contains(p.attribname) && p.attribname != "__proto__" {
+        p.attribs.insert(p.attribname.clone(), p.attribvalue.clone())
+    }
+    p.attribvalue = ""
+}
+
+priv fn p_onclosetag(mut p: Parser, raw: str) {
+    let name = html_to_docx.js.lower(raw)
+    if (is_foreign_element(name) || is_html_integration(name)) {
+        let _ = p.foreign_context.try_pop()
+    }
+    if !is_void_element(name) {
+        let found: Option<u64> = .None
+        let count = p.name_stack.len()
+        let i: u64 = count
+        while i > 0 {
+            i -= 1
+            if p.name_stack[i] == name {
+                found = .Some(i)
+                break
+            }
+        }
+        if found is .Some(k) {
+            while p.name_stack.len() > k {
+                let _ = p.name_stack.try_pop()
+                p_dom_close_top(mut p)
+            }
+        } else if name == "p" {
+            p_emit_open_tag(mut p, "p")
+            p_close_current_tag(mut p)
+        }
+    } else if name == "br" {
+        let attribs = std.OrderedMap.new<str, str>()
+        p_add_element(mut p, "br", move attribs)
+        if !p.failed {
+            p_dom_close_top(mut p)
+        }
+    }
+}
+
+priv fn p_onend(mut p: Parser) {
+    let count = p.name_stack.len()
+    let i: u64 = 0
+    while i < count {
+        p_dom_close_top(mut p)
+        i += 1
+    }
+}

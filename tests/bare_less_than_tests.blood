@@ -1,5 +1,5 @@
 /// Ported from reference/tests/bare-less-than.test.js.
-namespace html_to_docx.bare_less_than
+namespace html_to_docx.suites.bare_less_than
 
 priv const SUITE: str = "bare-less-than"
 
