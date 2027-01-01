@@ -106,7 +106,7 @@ globalThis.__trace = (name, line, f) => {
 
 const quietly = async (call) => {
   const logs = []; const saved = {};
-  for (const level of ['log', 'info', 'warn', 'error']) { saved[level] = console[level]; console[level] = (...words) => logs.push([level, words.map(String)]); }
+  for (const level of ['log', 'info', 'warn', 'error']) { saved[level] = console[level]; console[level] = (...words) => logs.push([level, words.map((x) => (typeof x === 'string' ? x : x instanceof Error ? String(x) : JSON.stringify(x) ?? String(x)))]); }
   try { return [await call(), logs]; } finally { Object.assign(console, saved); }
 };
 

@@ -17,6 +17,13 @@ if (suites.length === 0) { console.error('name at least one suite'); process.exi
 const faults = [];
 const fault = (suite, text) => faults.push(`${suite}: ${text}`);
 
+// These read a regular expression that a JavaScript module exports. The port has a scanner in its place, so they can pass
+// on the recordings only. tests/values_tests.blood checks the scanners on the same values.
+const ONLY_JAVASCRIPT = new Set([
+  'lengths:395 unit conversions gives the fallback font for a missing font-family',
+  'option-and-text-values:88 long values %s is read as before',
+]);
+
 const names = new Map();
 for (const suite of suites) {
   if (!manifest[suite]) { fault(suite, 'not in tests/manifest.json'); continue; }
@@ -88,6 +95,7 @@ if (faults.length === 0) {
         const keys = o.notes.filter((n) => n[0] === 'case' || n[0] === 'call').map((n) => `${n[2]} ${n[3]}`);
         for (const k of keys) used.add(k);
         if (keys.length === 0) silent.push(name);
+        if (green && ONLY_JAVASCRIPT.has(name)) { console.log(`${name}: not run on the port, see ONLY_JAVASCRIPT`); continue; }
         if (green ? !l?.passed : keys.length > 0 && l?.passed) fault(suite, green ? `fails on the port: ${name}` : `passes on an empty port, so it checks nothing: ${name}`);
       }
       const skipped = (notPorted[suite] ?? []).map((e) => e.name);

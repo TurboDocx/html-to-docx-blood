@@ -220,3 +220,19 @@ test "a size in an array is an error, as in the original" {
     assert option_error(mut h, "margins", margins) == "dimensioningObject[key].match is not a function"
     assert option_error(mut h, "fontSize", .Str("12pt")) == ""
 }
+
+// option-and-text-values:88 and lengths:395 on the port's scanners.
+test "a length keeps its number, and a missing font-family gives the fallback" {
+    assert html_to_docx.unit_conversion.pixel_match("12.5px") == .Some("12.5")
+    assert html_to_docx.unit_conversion.point_match("a 12.5pt") == .Some("12.5")
+    assert html_to_docx.unit_conversion.inch_match(".5in") == .Some(".5")
+    assert html_to_docx.unit_conversion.cm_match("1.5cm") == .Some("1.5")
+    assert html_to_docx.unit_conversion.percentage_match("33.3%") == .Some("33.3")
+    let fonts = html_to_docx.font_family_conversion.font_family_to_table_object("", "Arial")
+    assert fonts.font_name == "Arial"
+    assert fonts.generic_font_name == "Arial"
+}
+
+test "upper case of letters with several capitals" {
+    assert html_to_docx.js.upper("stra\u{df}e \u{fb01} \u{149} \u{e9}") == "STRASSE FI \u{2bc}N \u{c9}"
+}
