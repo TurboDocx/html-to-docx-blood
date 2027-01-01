@@ -5,6 +5,87 @@ pub fn call_builder_paragraph(name: str, args: std.json.Value) -> Called needs {
     let _ = html_to_docx.Host.now_ms()
     let b = bench(args)
     match name {
+        "helpers/xml-builder.buildNumberingProperties" => {
+            let level_id = b.arg(0)
+            let numbering_id = b.arg(1)
+            let n = html_to_docx.xml_builder.build_numbering_properties(mut b.d, level_id, numbering_id)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildListContinuationIndent" => {
+            let level = b.field("level")
+            let doc = b.field("docxDocumentInstance")
+            let n = html_to_docx.xml_builder.build_list_continuation_indent(mut b.d, level, doc)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.checklistIndentLeft" => {
+            let level = b.field("level")
+            let doc = b.field("docxDocumentInstance")
+            let v = html_to_docx.xml_builder.checklist_indent_left(b.d.heap, level, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.checklistHanging" => {
+            let doc = b.arg(0)
+            let v = html_to_docx.xml_builder.checklist_hanging(b.d.heap, doc)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.buildChecklistMarkerRuns" => {
+            let checked = b.field("checked")
+            let font_size = b.field("fontSize")
+            let symbol_font = b.field("symbolFont")
+            let nodes = html_to_docx.xml_builder.build_checklist_marker_runs(mut b.d, checked, font_size, symbol_font)?
+            b.xml_list(nodes, args)?
+        }
+        "helpers/xml-builder.buildNumberingInstances" => {
+            let n = html_to_docx.xml_builder.build_numbering_instances(mut b.d)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildSpacing" => {
+            let line_spacing = b.arg(0)
+            let before_spacing = b.arg(1)
+            let after_spacing = b.arg(2)
+            let line_rule = b.arg(3)
+            let n = html_to_docx.xml_builder.build_spacing(mut b.d, line_spacing, before_spacing, after_spacing, line_rule)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildIndentation" => {
+            let left = b.field("left")
+            let right = b.field("right")
+            let first_line = b.field("firstLine")
+            let n = html_to_docx.xml_builder.build_indentation(mut b.d, left, right, first_line)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildPStyle" => {
+            let style = b.arg(0)
+            let n = html_to_docx.xml_builder.build_pstyle(mut b.d, style)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildHorizontalAlignment" => {
+            let alignment = b.arg(0)
+            let n = html_to_docx.xml_builder.build_horizontal_alignment(mut b.d, alignment)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildParagraphBorder" => {
+            let borders = b.arg(0)
+            let n = html_to_docx.xml_builder.build_paragraph_border(mut b.d, borders)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.pprElementSortIndex" => {
+            let key = b.d.heap.text(b.arg(0))
+            let v = html_to_docx.xml_builder.ppr_element_sort_index(key)
+            b.value(.Num { value: v.to_f64() }, args)
+        }
+        "helpers/xml-builder.buildParagraphProperties" => {
+            let attributes = b.arg(0)
+            let doc = b.arg(1)
+            let n = html_to_docx.xml_builder.build_paragraph_properties(mut b.d, attributes, doc)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildParagraph" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let n = html_to_docx.xml_builder.build_paragraph(mut b.d, v_node, attributes)?
+            b.xml(n, args)?
+        }
         _ => fail .NotImplemented
     }
 }

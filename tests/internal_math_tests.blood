@@ -3,7 +3,52 @@ namespace html_to_docx.support
 
 pub fn call_math(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
     let _ = html_to_docx.Host.now_ms()
+    let b = bench(args)
     match name {
+        "utils/math.hasMathConverter" => {
+            let math = b.arg(0)
+            let out = html_to_docx.math.has_math_converter(b.d.heap, math)
+            b.value(.Bool { value: out }, args)
+        }
+        "utils/math.isEquation" => {
+            let v_node = b.arg(0)
+            let doc = b.arg(1)
+            let out = html_to_docx.math.is_equation(b.d.heap, v_node, doc)
+            b.value(.Bool { value: out }, args)
+        }
+        "utils/math.serializeVNodeToMathML" => {
+            let v_node = b.arg(0)
+            let is_root = b.arg(1)
+            let out = html_to_docx.math.serialize_vnode_to_mathml(mut b.d.heap, v_node, is_root)
+            b.value(.Str { value: out }, args)
+        }
+        "utils/math.getMathTextContent" => {
+            let v_node = b.arg(0)
+            let out = html_to_docx.math.get_math_text_content(b.d.heap, v_node)
+            b.value(.Str { value: out }, args)
+        }
+        "utils/math.isDisplayMath" => {
+            let v_node = b.arg(0)
+            let out = html_to_docx.math.is_display_math(b.d.heap, v_node)
+            b.value(.Bool { value: out }, args)
+        }
+        "utils/math.escapeOmmlText" => {
+            let omml = b.d.heap.text(b.arg(0))
+            let out = html_to_docx.math.escape_omml_text(omml)
+            b.value(.Str { value: out }, args)
+        }
+        "utils/math.buildOmmlFragment" => {
+            let omml = b.d.heap.text(b.arg(0))
+            let display = b.arg(1).truthy()
+            let node = html_to_docx.math.build_omml_fragment(mut b.d, omml, display)?
+            let node_xml = b.d.xml.to_string(node)?
+            b.value(.Str { value: node_xml }, args)
+        }
+        "utils/math.buildMath" => {
+            let v_node = b.arg(0)
+            let node = html_to_docx.math.build_math(mut b.d, v_node, .None)?
+            b.xml(node, args)?
+        }
         _ => fail .NotImplemented
     }
 }

@@ -1,0 +1,2050 @@
+/// A port of css-select 5.2.2, css-what 6.2.2, nth-check 2.1.1 and the parts of domutils 3.2.2 the
+/// resolver uses, working on the `Dom` arena of htmlparser2.blood.
+///
+/// css-select, css-what, nth-check and domutils are BSD-2-Clause licensed, Copyright (c) Felix Böhm.
+namespace html_to_docx.css_select
+
+pub enum SelectError { TooCostly, Invalid }
+
+/// The budget the resolver counts adapter reads with, and whether to count at all.
+pub struct Costs { pub left: f64, pub counting: bool }
+
+/// The `pseudos` option the resolver passes: it blocks every name of `Object.prototype`, `:root`
+/// is the `<html>` element, and `:contains()` / `:icontains()` match nothing.
+pub struct Pseudos {
+    pub block_prototype: bool,
+    pub root_alias: Option<str>,
+    pub block_contains: bool,
+}
+
+// ---------------------------------------------------------------- css-what tokens
+
+@derive(Copy, Eq)
+pub enum SelKind {
+    Tag, Universal, Attribute, Pseudo, PseudoElement, Descendant, Child, Parent,
+    Sibling, Adjacent, Column, FlexDescendant,
+}
+
+@derive(Copy, Eq)
+pub enum AttrAction { Exists, Equals, Element, Start, End, Any, Not, Hyphen }
+
+@derive(Copy, Eq)
+pub enum IgnoreCase { None, True, False, Quirks }
+
+pub struct Token {
+    pub kind: SelKind,
+    pub name: str,
+    pub action: AttrAction,
+    pub value: str,
+    pub namesp: Option<str>,
+    pub ignore_case: IgnoreCase,
+    pub data_text: str,
+    pub data_selectors: Vec<Vec<Token>>,
+    pub data_kind: u8, // 0 = null, 1 = text, 2 = selector list
+}
+
+priv fn sel_token(kind: SelKind) -> Token {
+    Token {
+        kind, name: "", action: .Exists, value: "", namesp: .None,
+        ignore_case: .None, data_text: "", data_selectors: [], data_kind: 0,
+    }
+}
+
+priv fn q_char(s: str, at: u64) -> i64 {
+    if at < s.len() { s.byte(at).to_i64() } else { 0 }
+}
+
+priv fn q_is_quote(c: i64) -> bool { c == 39 || c == 34 }
+
+priv fn q_is_ws(c: i64) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+}
+
+priv fn q_is_escaped(s: str, pos: u64) -> bool {
+    let slash_count: u64 = 0
+    let p = pos
+    while p > 0 {
+        p -= 1
+        if q_char(s, p) == 92 { slash_count += 1 } else { break }
+    }
+    (slash_count % 2) == 1
+}
+
+priv fn q_is_traversal_kind(kind: SelKind) -> bool {
+    match kind {
+        .Adjacent | .Child | .Descendant | .Parent | .Sibling | .Column | .FlexDescendant => true,
+        _ => false,
+    }
+}
+
+priv fn q_is_hex(c: i64) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+priv fn q_is_js_space_char(c: u32) -> bool {
+    html_to_docx.js.is_space(c)
+}
+
+priv fn q_scan_name_units(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let b = s.byte(i).to_u64()
+        if b == 92 {
+            let next = q_char(s, i + 1)
+            if next == 0 { break }
+            if q_is_hex(next) {
+                let j = i + 1
+                let n: u64 = 0
+                while j < s.len() && n < 6 && q_is_hex(q_char(s, j)) { j += 1; n += 1 }
+                if j < s.len() {
+                    let d = std.text.decode_char(s, j)
+                    if q_is_js_space_char(d.c) { j += d.len }
+                }
+                i = j
+            } else if next == 10 || next == 13 || next == 0x2028 || next == 0x2029 {
+                break
+            } else {
+                let d = std.text.decode_char(s, i + 1)
+                i = i + 1 + d.len
+            }
+        } else if b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 {
+            i += 1
+        } else if b >= 0x80 {
+            let d = std.text.decode_char(s, i)
+            let c: u32 = d.c
+            if c >= 0xB0 { i += d.len } else { break }
+        } else {
+            break
+        }
+    }
+    i
+}
+
+priv fn q_get_name(s: str, pos: u64, offset: u64) -> (str, u64) fails { SelectError } {
+    let start = pos + offset
+    if start >= s.len() { fail .Invalid }
+    let first = q_char(s, start)
+    let end: u64 = 0
+    if first != 92 && first != 35 {
+        let after = start + 1
+        let e = q_scan_name_units(s, after)
+        if e > after {
+            end = e
+        } else {
+            let e2 = q_scan_name_units(s, start)
+            if e2 < after { fail .Invalid }
+            end = e2
+        }
+    } else {
+        let e = q_scan_name_units(s, start)
+        if e <= start { fail .Invalid }
+        end = e
+    }
+    let raw = s[start..end].clone()
+    (q_unescape(raw), end)
+}
+
+priv fn q_unescape(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i).to_u64()
+        if b != 92 {
+            let d = std.text.decode_char(s, i)
+            out.push(s[i..i + d.len].clone())
+            i += d.len
+            continue
+        }
+        if i + 1 >= s.len() { out.push("\\"); i += 1; continue }
+        let next = q_char(s, i + 1)
+        if q_is_hex(next) {
+            let j = i + 1
+            let n: u64 = 0
+            while j < s.len() && n < 6 && q_is_hex(q_char(s, j)) { j += 1; n += 1 }
+            // parse hex digits
+            let value: u32 = 0
+            let k = i + 1
+            while k < j {
+                let c = q_char(s, k)
+                let d: u32 = if c >= 48 && c <= 57 { (c - 48).to_u32() }
+                    else if c >= 65 && c <= 70 { (c - 55).to_u32() }
+                    else { (c - 87).to_u32() }
+                if value <= 0x10FFFF { value = value * 16 + d }
+                k += 1
+            }
+            if j < s.len() {
+                let d = std.text.decode_char(s, j)
+                if q_is_js_space_char(d.c) { j += d.len }
+            }
+            // funescape
+            let high: i64 = value.to_i64() - 0x10000
+            if high < 0 {
+                let c = (high + 0x10000).to_u32()
+                if c >= 0xD800 && c <= 0xDFFF { out.push("\u{fffd}") } else { out.push_scalar(c) }
+            } else {
+                let cp = (high + 0x10000).to_u32()
+                if cp > 0x10FFFF { out.push("\u{fffd}") } else { out.push_scalar(cp) }
+            }
+            i = j
+        } else {
+            let d = std.text.decode_char(s, i + 1)
+            if q_is_js_space_char(d.c) {
+                out.push(s[i + 1..i + 1 + d.len].clone())
+            } else if next == 10 || next == 13 || next == 0x2028 || next == 0x2029 {
+                out.push("\\")
+                i += 1
+            } else {
+                out.push(s[i + 1..i + 1 + d.len].clone())
+            }
+            i += 1 + d.len
+        }
+    }
+    out
+}
+
+priv fn q_strip_ws(s: str, pos: u64, offset: u64) -> u64 {
+    let p = pos + offset
+    while p < s.len() && q_is_ws(q_char(s, p)) { p += 1 }
+    p
+}
+
+priv fn q_read_value_with_parenthesis(s: str, pos: u64) -> (str, u64) fails { SelectError } {
+    let p = pos + 1
+    let start = p
+    let counter: i64 = 1
+    while counter > 0 && p < s.len() {
+        let c = q_char(s, p)
+        if c == 40 && !q_is_escaped(s, p) {
+            counter += 1
+        } else if c == 41 && !q_is_escaped(s, p) {
+            counter -= 1
+        }
+        p += 1
+    }
+    if counter != 0 { fail .Invalid }
+    let end = p - 1
+    (q_unescape(s[start..end].clone()), p)
+}
+
+priv fn q_get_name_start(s: str, pos: u64) -> bool {
+    // reName starts with [^\\#]? then at least one unit; approximate by trying q_scan logical
+    if pos >= s.len() { return false }
+    let first = q_char(s, pos)
+    if first != 92 && first != 35 {
+        let after = pos + 1
+        if q_scan_name_units(s, after) > after { return true }
+    }
+    q_scan_name_units(s, pos) > pos
+}
+
+priv fn q_add_traversal(mut tokens: Vec<Token>, kind: SelKind) fails { SelectError } {
+    let n = tokens.len()
+    if n > 0 && tokens[n - 1].kind == .Descendant {
+        tokens[n - 1].kind = kind
+        return
+    }
+    if n > 0 && q_is_traversal_kind(tokens[n - 1].kind) { fail .Invalid }
+    let t = sel_token(kind)
+    tokens.push(t)
+}
+
+priv fn q_ensure_not_traversal(tokens: Vec<Token>) fails { SelectError } {
+    let n = tokens.len()
+    if n > 0 && q_is_traversal_kind(tokens[n - 1].kind) { fail .Invalid }
+}
+
+priv fn q_finalize(move subselects: Vec<Vec<Token>>, move tokens: Vec<Token>) -> Vec<Vec<Token>> fails { SelectError } {
+    let list = tokens
+    let n = list.len()
+    if n > 0 && list[n - 1].kind == .Descendant { let fallback = sel_token(.Tag); let _ = list.pop() catch { _ => fallback } }
+    if list.len() == 0 { fail .Invalid }
+    let out = subselects
+    out.push(list)
+    out
+}
+
+priv fn q_parse_selector_into(
+    move subselects: Vec<Vec<Token>>,
+    s: str,
+    start_index: u64,
+    depth: u64,
+) -> (Vec<Vec<Token>>, u64) fails { SelectError } {
+    if depth > 256 { fail .Invalid }
+    let pos = start_index
+    let tokens: Vec<Token> = []
+    pos = q_strip_ws(s, pos, 0)
+    if pos >= s.len() { return (subselects, pos) }
+    let looping = true
+    while pos < s.len() && looping {
+        let first = q_char(s, pos)
+        if first == 32 || first == 9 || first == 10 || first == 12 || first == 13 {
+            if tokens.len() == 0 || tokens[0].kind != .Descendant {
+                q_ensure_not_traversal(tokens.clone())?
+                let t = sel_token(.Descendant)
+                tokens.push(t)
+            }
+            pos = q_strip_ws(s, pos, 1)
+        } else if first == 62 {
+            q_add_traversal(mut tokens, .Child)?
+            pos = q_strip_ws(s, pos, 1)
+        } else if first == 60 {
+            q_add_traversal(mut tokens, .Parent)?
+            pos = q_strip_ws(s, pos, 1)
+        } else if first == 126 {
+            q_add_traversal(mut tokens, .Sibling)?
+            pos = q_strip_ws(s, pos, 1)
+        } else if first == 43 {
+            q_add_traversal(mut tokens, .Adjacent)?
+            pos = q_strip_ws(s, pos, 1)
+        } else if first == 46 {
+            let (value, next_pos) = q_get_name(s, pos, 1)?
+            pos = next_pos
+            let t = sel_token(.Attribute)
+            t.name = "class".clone()
+            t.action = .Element
+            t.value = value
+            t.ignore_case = .Quirks
+            tokens.push(t)
+        } else if first == 35 {
+            let (value, next_pos) = q_get_name(s, pos, 1)?
+            pos = next_pos
+            let t = sel_token(.Attribute)
+            t.name = "id".clone()
+            t.action = .Equals
+            t.value = value
+            t.ignore_case = .Quirks
+            tokens.push(t)
+        } else if first == 91 {
+            pos = q_strip_ws(s, pos, 1)
+            let name = ""
+            let namesp: Option<str> = .None
+            if q_char(s, pos) == 124 {
+                let pair = q_get_name(s, pos, 1)?
+                name = pair.0
+                pos = pair.1
+            } else if pos + 1 < s.len() && q_char(s, pos) == 42 && q_char(s, pos + 1) == 124 {
+                namesp = .Some("*".clone())
+                let pair = q_get_name(s, pos, 2)?
+                name = pair.0
+                pos = pair.1
+            } else {
+                let pair = q_get_name(s, pos, 0)?
+                name = pair.0
+                pos = pair.1
+                if q_char(s, pos) == 124 && q_char(s, pos + 1) != 61 {
+                    namesp = .Some(name.clone())
+                    let p2 = q_get_name(s, pos, 1)?
+                    name = p2.0
+                    pos = p2.1
+                }
+            }
+            pos = q_strip_ws(s, pos, 0)
+            let action = AttrAction.Exists
+            let op = q_char(s, pos)
+            let op_kind: i64 = 0
+            if op == 126 { op_kind = 1 } // element ~=
+            else if op == 94 { op_kind = 2 } // start ^=
+            else if op == 36 { op_kind = 3 } // end $=
+            else if op == 42 { op_kind = 4 } // any *=
+            else if op == 33 { op_kind = 5 } // not !=
+            else if op == 124 { op_kind = 6 } // hyphen |=
+            if op_kind != 0 {
+                if q_char(s, pos + 1) != 61 { fail .Invalid }
+                action = match op_kind {
+                    1 => .Element, 2 => .Start, 3 => .End, 4 => .Any, 5 => .Not, _ => .Hyphen,
+                }
+                pos = q_strip_ws(s, pos, 2)
+            } else if op == 61 {
+                action = .Equals
+                pos = q_strip_ws(s, pos, 1)
+            }
+            let value = ""
+            let ignore_case = IgnoreCase.None
+            if action != .Exists {
+                if q_is_quote(q_char(s, pos)) {
+                    let quote = q_char(s, pos)
+                    let section_end = pos + 1
+                    while section_end < s.len() && (q_char(s, section_end) != quote || q_is_escaped(s, section_end)) {
+                        section_end += 1
+                    }
+                    if q_char(s, section_end) != quote { fail .Invalid }
+                    value = q_unescape(s[pos + 1..section_end].clone())
+                    pos = section_end + 1
+                } else {
+                    let value_start = pos
+                    while pos < s.len() && ((!q_is_ws(q_char(s, pos)) && q_char(s, pos) != 93) || q_is_escaped(s, pos)) {
+                        pos += 1
+                    }
+                    value = q_unescape(s[value_start..pos].clone())
+                }
+                pos = q_strip_ws(s, pos, 0)
+                let force = q_char(s, pos) | 0x20
+                if force == 115 {
+                    ignore_case = .False
+                    pos = q_strip_ws(s, pos, 1)
+                } else if force == 105 {
+                    ignore_case = .True
+                    pos = q_strip_ws(s, pos, 1)
+                }
+            }
+            if q_char(s, pos) != 93 { fail .Invalid }
+            pos += 1
+            let t = sel_token(.Attribute)
+            t.name = name
+            t.action = action
+            t.value = value
+            t.namesp = namesp
+            t.ignore_case = ignore_case
+            tokens.push(t)
+        } else if first == 58 {
+            if q_char(s, pos + 1) == 58 {
+                let pair = q_get_name(s, pos, 2)?
+                let name = std.text.lower(pair.0)
+                pos = pair.1
+                let t = sel_token(.PseudoElement)
+                if q_char(s, pos) == 40 {
+                    let vp = q_read_value_with_parenthesis(s, pos)?
+                    t.data_text = vp.0
+                    t.data_kind = 1
+                    pos = vp.1
+                }
+                t.name = name
+                tokens.push(t)
+                looping = true
+            } else {
+                let pair = q_get_name(s, pos, 1)?
+                let name = std.text.lower(pair.0)
+                pos = pair.1
+                let t = sel_token(.Pseudo)
+                t.name = name.clone()
+                if q_char(s, pos) == 40 {
+                    if name == "has" || name == "not" || name == "matches" || name == "is"
+                        || name == "where" || name == "host" || name == "host-context" {
+                        if q_is_quote(q_char(s, pos + 1)) { fail .Invalid }
+                        let fresh: Vec<Vec<Token>> = []
+                        let result = q_parse_selector_into(move fresh, s, pos + 1, depth + 1)?
+                        t.data_selectors = result.0
+                        t.data_kind = 2
+                        pos = result.1
+                        if q_char(s, pos) != 41 { fail .Invalid }
+                        pos += 1
+                    } else {
+                        let vp = q_read_value_with_parenthesis(s, pos)?
+                        let data = vp.0
+                        pos = vp.1
+                        if name == "contains" || name == "icontains" {
+                            let n = data.len()
+                            if n > 0 {
+                                let first_c = q_char(data, 0)
+                                if q_is_quote(first_c) && q_char(data, n - 1) == first_c {
+                                    data = q_unescape(data[1..n - 1].clone())
+                                } else {
+                                    data = q_unescape(data)
+                                }
+                            }
+                        } else {
+                            data = q_unescape(data)
+                        }
+                        t.data_text = data
+                        t.data_kind = 1
+                    }
+                }
+                tokens.push(t)
+            }
+        } else if first == 44 {
+            subselects = q_finalize(move subselects, tokens.clone())?
+            tokens = []
+            pos = q_strip_ws(s, pos, 1)
+        } else {
+            if pos + 1 < s.len() && q_char(s, pos) == 47 && q_char(s, pos + 1) == 42 {
+                // comment
+                let end: Option<u64> = .None
+                let i = pos + 2
+                while i + 1 < s.len() {
+                    if q_char(s, i) == 42 && q_char(s, i + 1) == 47 { end = .Some(i + 2); break }
+                    i += 1
+                }
+                if end is .None { fail .Invalid }
+                pos = end ?? pos
+                if tokens.len() == 0 { pos = q_strip_ws(s, pos, 0) }
+            } else {
+                let namesp: Option<str> = .None
+                let name = ""
+                let matched = true
+                if first == 42 {
+                    pos += 1
+                    name = "*".clone()
+                } else if first == 124 {
+                    name = ""
+                    if q_char(s, pos + 1) == 124 {
+                        q_add_traversal(mut tokens, .Column)?
+                        pos = q_strip_ws(s, pos, 2)
+                        matched = false
+                    }
+                } else if q_get_name_start(s, pos) {
+                    let pair = q_get_name(s, pos, 0)?
+                    name = pair.0
+                    pos = pair.1
+                } else {
+                    looping = false
+                    matched = false
+                }
+                if matched {
+                    if q_char(s, pos) == 124 && q_char(s, pos + 1) != 124 {
+                        namesp = .Some(name.clone())
+                        if q_char(s, pos + 1) == 42 {
+                            name = "*".clone()
+                            pos += 2
+                        } else {
+                            let pair = q_get_name(s, pos, 1)?
+                            name = pair.0
+                            pos = pair.1
+                        }
+                    }
+                    let t = sel_token(if name == "*" { .Universal } else { .Tag })
+                    t.name = name
+                    t.namesp = namesp
+                    tokens.push(t)
+                }
+            }
+        }
+    }
+    let final = q_finalize(move subselects, tokens)?
+    (final, pos)
+}
+
+/// `parse(selector)` of css-what.
+pub fn parse_selector(selector: str) -> Vec<Vec<Token>> fails { SelectError } {
+    let fresh: Vec<Vec<Token>> = []
+    let result = q_parse_selector_into(move fresh, selector.clone(), 0, 0)?
+    let end = result.1
+    if end < selector.len() { fail .Invalid }
+    result.0
+}
+
+// ---------------------------------------------------------------- nth-check
+
+pub struct Nth { pub a: i64, pub b: i64 }
+
+priv fn nth_skip_ws(s: str, idx: u64) -> u64 {
+    let i = idx
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 9 || c == 10 || c == 12 || c == 13 || c == 32 { i += 1 } else { break }
+    }
+    i
+}
+
+priv fn nth_read_sign(s: str, idx: u64) -> (i64, u64) {
+    if idx < s.len() {
+        let c = s.byte(idx)
+        if c == 45 { return (-1, idx + 1) }
+        if c == 43 { return (1, idx + 1) }
+    }
+    (1, idx)
+}
+
+priv fn nth_read_number(s: str, idx: u64) -> (Option<i64>, u64) {
+    let start = idx
+    let i = idx
+    let value: i64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { break }
+        if value < 1000000000000 { value = value * 10 + (c - 48).to_i64() }
+        i += 1
+    }
+    if i == start { (.None, i) } else { (.Some(value), i) }
+}
+
+priv fn nth_parse(formula: str) -> Option<Nth> {
+    let t = std.text.lower(html_to_docx.js.trim(formula))
+    if t == "even" { return .Some(Nth { a: 2, b: 0 }) }
+    if t == "odd" { return .Some(Nth { a: 2, b: 1 }) }
+    let idx: u64 = 0
+    let a: i64 = 0
+    let sign_pair = nth_read_sign(t, idx)
+    let sign = sign_pair.0
+    idx = sign_pair.1
+    let num_pair = nth_read_number(t, idx)
+    let number = num_pair.0
+    idx = num_pair.1
+    if idx < t.len() && t.byte(idx) == 110 {
+        idx += 1
+        a = sign * (number ?? 1)
+        idx = nth_skip_ws(t, idx)
+        if idx < t.len() {
+            let sp = nth_read_sign(t, idx)
+            sign = sp.0
+            idx = sp.1
+            idx = nth_skip_ws(t, idx)
+            let np = nth_read_number(t, idx)
+            number = np.0
+            idx = np.1
+        } else {
+            sign = 0
+            number = .Some(0)
+        }
+    }
+    if number is .None || idx < t.len() { return .None }
+    let n = number ?? 0
+    .Some(Nth { a: a, b: sign * n })
+}
+
+// ---------------------------------------------------------------- domutils on the arena
+
+pub fn is_tag(dom: html_to_docx.htmlparser2.Dom, id: u64) -> bool {
+    if id >= dom.nodes.len() { return false }
+    match dom.nodes[id].kind {
+        .Tag | .Script | .Style => true,
+        _ => false,
+    }
+}
+
+pub fn is_text(dom: html_to_docx.htmlparser2.Dom, id: u64) -> bool {
+    if id >= dom.nodes.len() { return false }
+    dom.nodes[id].kind == .Text
+}
+
+pub fn has_children(dom: html_to_docx.htmlparser2.Dom, id: u64) -> bool {
+    if id >= dom.nodes.len() { return false }
+    match dom.nodes[id].kind {
+        .Root | .Tag | .Script | .Style | .CDATA => true,
+        _ => false,
+    }
+}
+
+priv fn dom_children(dom: html_to_docx.htmlparser2.Dom, id: u64) -> Vec<u64> {
+    if id >= dom.nodes.len() { return [] }
+    dom.nodes[id].children.clone()
+}
+
+priv fn dom_parent(dom: html_to_docx.htmlparser2.Dom, id: u64) -> Option<u64> {
+    if id >= dom.nodes.len() { return .None }
+    dom.nodes[id].parent
+}
+
+priv fn dom_siblings(dom: html_to_docx.htmlparser2.Dom, id: u64) -> Vec<u64> {
+    if id >= dom.nodes.len() { return [] }
+    match dom.nodes[id].parent {
+        .Some(p) => dom_children(dom, p),
+        .None => [id],
+    }
+}
+
+
+priv fn adapter_spend(mut c: Costs, steps: f64) fails { SelectError } {
+    if !c.counting { return }
+    c.left -= steps
+    if c.left < 0.0 { fail .TooCostly }
+}
+
+priv fn adapter_spend_text(mut c: Costs, text: str) fails { SelectError } {
+    if !c.counting { return }
+    let len = html_to_docx.js.length(text).to_f64()
+    adapter_spend(mut c, 1.0 + len / 100.0)?
+}
+
+priv fn adapter_is_tag(dom: html_to_docx.htmlparser2.Dom, id: u64, mut c: Costs) -> bool fails { SelectError } {
+    let result = is_tag(dom, id)
+    adapter_spend(mut c, 1.0)?
+    result
+}
+
+priv fn adapter_get_parent(dom: html_to_docx.htmlparser2.Dom, id: u64, mut c: Costs) -> Option<u64> fails { SelectError } {
+    let result = dom_parent(dom, id)
+    adapter_spend(mut c, 1.0)?
+    result
+}
+
+priv fn adapter_get_children(dom: html_to_docx.htmlparser2.Dom, id: u64, mut c: Costs) -> Vec<u64> fails { SelectError } {
+    let result = dom_children(dom, id)
+    adapter_spend(mut c, 1.0)?
+    result
+}
+
+priv fn adapter_get_siblings(dom: html_to_docx.htmlparser2.Dom, id: u64, mut c: Costs) -> Vec<u64> fails { SelectError } {
+    let result = dom_siblings(dom, id)
+    adapter_spend(mut c, 1.0)?
+    result
+}
+
+priv fn adapter_get_attribute_value(
+    dom: html_to_docx.htmlparser2.Dom,
+    id: u64,
+    name: str,
+    mut c: Costs,
+) -> Option<str> fails { SelectError } {
+    let result: Option<str> = if id < dom.nodes.len() {
+        dom.nodes[id].attribs.get_cloned(name)
+    } else {
+        .None
+    }
+    match result {
+        .Some(s) => adapter_spend_text(mut c, s.clone())?,
+        .None => adapter_spend(mut c, 1.0)?,
+    }
+    result
+}
+
+priv fn adapter_has_attrib(
+    dom: html_to_docx.htmlparser2.Dom,
+    id: u64,
+    name: str,
+    mut c: Costs,
+) -> bool fails { SelectError } {
+    let result = id < dom.nodes.len() && dom.nodes[id].attribs.contains(name)
+    adapter_spend(mut c, 1.0)?
+    result
+}
+
+priv fn adapter_get_name(dom: html_to_docx.htmlparser2.Dom, id: u64, mut c: Costs) -> str fails { SelectError } {
+    let result = if id < dom.nodes.len() { dom.nodes[id].name.clone() } else { "" }
+    adapter_spend_text(mut c, result.clone())?
+    result
+}
+
+priv fn dom_get_text(dom: html_to_docx.htmlparser2.Dom, id: u64, depth: u64) -> str {
+    if id >= dom.nodes.len() || depth > 512 { return "" }
+    let kind = dom.nodes[id].kind
+    match kind {
+        .Tag | .Script | .Style => {
+            if dom.nodes[id].name == "br" { return "\n" }
+            let out = ""
+            let kids = dom.nodes[id].children.clone()
+            for child in kids { out.push(dom_get_text(dom, child, depth + 1)) }
+            return out
+        }
+        .CDATA => {
+            let out = ""
+            let kids = dom.nodes[id].children.clone()
+            for child in kids { out.push(dom_get_text(dom, child, depth + 1)) }
+            return out
+        }
+        .Text => return dom.nodes[id].data.clone(),
+        _ => return "",
+    }
+}
+
+priv fn adapter_get_text(dom: html_to_docx.htmlparser2.Dom, id: u64, mut c: Costs) -> str fails { SelectError } {
+    let result = dom_get_text(dom, id, 0)
+    adapter_spend_text(mut c, result.clone())?
+    result
+}
+
+priv fn adapter_prev_element_sibling(
+    dom: html_to_docx.htmlparser2.Dom,
+    id: u64,
+    mut c: Costs,
+) -> Option<u64> fails { SelectError } {
+    let siblings = dom_siblings(dom, id)
+    let found: Option<u64> = .None
+    let seen = false
+    let i = siblings.len()
+    while i > 0 {
+        i -= 1
+        let s = siblings[i]
+        if s == id { seen = true; continue }
+        if seen && is_tag(dom, s) { found = .Some(s); break }
+    }
+    let _ = seen
+    let _ = id
+    adapter_spend(mut c, 1.0)?
+    found
+}
+
+/// `textContent(node)` of domutils.
+pub fn text_content(dom: html_to_docx.htmlparser2.Dom, id: u64) -> str {
+    if id >= dom.nodes.len() { return "" }
+    let kind = dom.nodes[id].kind
+    if has_children(dom, id) && kind != .Comment {
+        let out = ""
+        let kids = dom.nodes[id].children.clone()
+        for child in kids { out.push(text_content(dom, child)) }
+        return out
+    }
+    if kind == .Text { return dom.nodes[id].data.clone() }
+    ""
+}
+
+/// `removeElement(elem)` of domutils.
+pub fn remove_element(mut dom: html_to_docx.htmlparser2.Dom, id: u64) {
+    if id >= dom.nodes.len() { return }
+    let parent = dom.nodes[id].parent
+    if parent is .Some(p) {
+        if p < dom.nodes.len() {
+            let kids = dom.nodes[p].children.clone()
+            let at: Option<u64> = .None
+            let i = kids.len()
+            while i > 0 {
+                i -= 1
+                if kids[i] == id { at = .Some(i); break }
+            }
+            if at is .Some(pos) {
+                let kept: Vec<u64> = []
+                let n = dom.nodes[p].children.len()
+                for j in 0..n {
+                    if j != pos { kept.push(dom.nodes[p].children[j]) }
+                }
+                dom.nodes[p].children = kept
+            }
+        }
+    }
+    dom.nodes[id].parent = .None
+}
+
+/// `filter(() => true, root)` of domutils: every node of the subtree, root included, document order.
+pub fn all_nodes(dom: html_to_docx.htmlparser2.Dom, root: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if root >= dom.nodes.len() { return out }
+    let stack: Vec<u64> = [root]
+    while stack.len() > 0 {
+        let id = stack.pop() catch { _ => break }
+        out.push(id)
+        if has_children(dom, id) {
+            let kids = dom.nodes[id].children.clone()
+            let n = kids.len()
+            let i = n
+            while i > 0 {
+                i -= 1
+                stack.push(kids[i])
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- compile selectors
+
+@derive(Copy, Eq)
+pub enum NthFilter { Child, LastChild, OfType, LastOfType }
+
+@derive(Copy, Eq)
+pub enum BuiltinPseudo { Empty, FirstChild, LastChild, FirstOfType, LastOfType, OnlyOfType, OnlyChild }
+
+pub enum CompiledPseudo {
+    MatchesNothing,
+    Sub { query: u64, negate: bool },
+    Has { query: u64 },
+    FilterNth { kind: NthFilter, a: i64, b0: i64, special: u8 },
+    FilterContains { text: str, ignore_case: bool },
+    FilterRoot,
+    FilterScope { context_id: Option<u64> },
+    Builtin { kind: BuiltinPseudo },
+}
+
+pub struct CompiledToken {
+    pub kind: SelKind,
+    pub name: str,
+    pub action: AttrAction,
+    pub value: str,
+    pub ignore_case: bool,
+    pub pseudo: Option<CompiledPseudo>,
+}
+
+pub struct SelectorUnit {
+    pub tokens: Vec<CompiledToken>,
+    pub cache_results: bool,
+}
+
+pub struct QuerySet {
+    pub selectors: Vec<u64>,
+    pub context_id: Option<u64>,
+    pub should_test_next_siblings: bool,
+}
+
+pub struct Program {
+    pub querysets: Vec<QuerySet>,
+    pub selectors: Vec<SelectorUnit>,
+    pub contexts: Vec<Vec<u64>>,
+}
+
+priv struct Compiler { pub program: Program, pub pseudos: Pseudos }
+
+@derive(Copy, Eq)
+priv enum ContextArg { None, Single { id: u64 }, Existing { id: u64 } }
+
+priv struct CompileOpts { pub pseudos: Pseudos, pub cache_results: bool }
+
+priv const PLACEHOLDER: u64 = 18446744073709551615
+
+priv fn case_insensitive_attr(name: str) -> bool {
+    match name {
+        "accept" | "accept-charset" | "align" | "alink" | "axis" | "bgcolor" | "charset"
+        | "checked" | "clear" | "codetype" | "color" | "compact" | "declare" | "defer" | "dir"
+        | "direction" | "disabled" | "enctype" | "face" | "frame" | "hreflang" | "http-equiv"
+        | "lang" | "language" | "link" | "media" | "method" | "multiple" | "nohref" | "noresize"
+        | "noshade" | "nowrap" | "readonly" | "rel" | "rev" | "rules" | "scope" | "scrolling"
+        | "selected" | "shape" | "target" | "text" | "type" | "valign" | "valuetype" | "vlink" => true,
+        _ => false,
+    }
+}
+
+priv fn alias_of(name: str) -> Option<str> {
+    match name {
+        "any-link" => .Some(":is(a, area, link)[href]".clone()),
+        "link" => .Some(":any-link:not(:visited)".clone()),
+        "disabled" => .Some(":is(\n        :is(button, input, select, textarea, optgroup, option)[disabled],\n        optgroup[disabled] > option,\n        fieldset[disabled]:not(fieldset[disabled] legend:first-of-type *)\n    )".clone()),
+        "enabled" => .Some(":not(:disabled)".clone()),
+        "checked" => .Some(":is(:is(input[type=radio], input[type=checkbox])[checked], option:selected)".clone()),
+        "required" => .Some(":is(input, select, textarea)[required]".clone()),
+        "optional" => .Some(":is(input, select, textarea):not([required])".clone()),
+        "selected" => .Some("option:is([selected], select:not([multiple]):not(:has(> option[selected])) > :first-of-type)".clone()),
+        "checkbox" => .Some("[type=checkbox]".clone()),
+        "file" => .Some("[type=file]".clone()),
+        "password" => .Some("[type=password]".clone()),
+        "radio" => .Some("[type=radio]".clone()),
+        "reset" => .Some("[type=reset]".clone()),
+        "image" => .Some("[type=image]".clone()),
+        "submit" => .Some("[type=submit]".clone()),
+        "parent" => .Some(":not(:empty)".clone()),
+        "header" => .Some(":is(h1, h2, h3, h4, h5, h6)".clone()),
+        "button" => .Some(":is(button, input[type=button])".clone()),
+        "input" => .Some(":is(input, textarea, select, button)".clone()),
+        "text" => .Some("input:is(:not([type!='']), [type=text])".clone()),
+        _ => .None,
+    }
+}
+
+priv fn is_prototype_name(name: str) -> bool {
+    match name {
+        "constructor" | "__defineGetter__" | "__defineSetter__" | "hasOwnProperty"
+        | "__lookupGetter__" | "__lookupSetter__" | "isPrototypeOf" | "propertyIsEnumerable"
+        | "toString" | "valueOf" | "__proto__" | "toLocaleString" => true,
+        _ => false,
+    }
+}
+
+priv fn token_procedure(tok: Token) -> i64 {
+    match tok.kind {
+        .Universal => 50,
+        .Tag => 30,
+        .Attribute => {
+            let proc: i64 = match tok.action {
+                .Exists => 10,
+                .Equals => if tok.name == "id" { 9 } else { 8 },
+                .Not => 7,
+                .Start | .End => 6,
+                .Any => 5,
+                .Hyphen | .Element => 4,
+            }
+            if tok.ignore_case == .True || tok.ignore_case == .Quirks { proc = proc >> 1 }
+            proc
+        }
+        .Pseudo => {
+            if tok.data_kind == 0 || (tok.data_kind == 1 && tok.data_text.is_empty()) {
+                3
+            } else if tok.name == "has" || tok.name == "contains" {
+                0
+            } else if tok.data_kind == 2 {
+                let best: i64 = 1000000000
+                for list in tok.data_selectors {
+                    let inner: i64 = 1000000000
+                    for t in list {
+                        let p = token_procedure(t)
+                        if p < inner { inner = p }
+                    }
+                    if inner < best { best = inner }
+                }
+                if best < 0 { 0 } else if best == 1000000000 { 1000000000 } else { best }
+            } else {
+                2
+            }
+        }
+        _ => -1,
+    }
+}
+
+priv fn sort_tokens(move tokens: Vec<Token>) -> Vec<Token> {
+    let procs: Vec<i64> = []
+    let count = tokens.len()
+    let k: u64 = 0
+    while k < count {
+        procs.push(token_procedure(tokens[k].clone()))
+        k += 1
+    }
+    let n = tokens.len()
+    let i: u64 = 1
+    while i < n {
+        let proc_new = procs[i]
+        if proc_new >= 0 {
+            let j: i64 = i.to_i64() - 1
+            while j >= 0 && proc_new < procs[j.to_u64()] {
+                let jj = j.to_u64()
+                let tmp = tokens[jj + 1].clone()
+                tokens[jj + 1] = tokens[jj].clone()
+                tokens[jj] = tmp
+                procs[jj + 1] = procs[jj]
+                procs[jj] = proc_new
+                j -= 1
+            }
+        }
+        i += 1
+    }
+    tokens
+}
+
+priv fn includes_scope_pseudo(tok: Token, depth: u64) -> bool {
+    if depth > 256 { return false }
+    if tok.kind == .Pseudo {
+        if tok.name == "scope" { return true }
+        if tok.data_kind == 2 {
+            for list in tok.data_selectors {
+                for t in list { if includes_scope_pseudo(t, depth + 1) { return true } }
+            }
+        }
+    }
+    false
+}
+
+priv fn is_traversal_token(kind: SelKind) -> bool { q_is_traversal_kind(kind) }
+
+priv fn compile_token(
+    mut c: Compiler,
+    lists: Vec<Vec<Token>>,
+    opts: CompileOpts,
+    context: ContextArg,
+    dom: html_to_docx.htmlparser2.Dom,
+    mut costs: Costs,
+    depth: u64,
+) -> u64 fails { SelectError } {
+    if depth > 256 { fail .Invalid }
+    let work: Vec<Vec<Token>> = []
+    let idx: u64 = 0
+    while idx < lists.len() {
+        let list = lists[idx].clone()
+        work.push(sort_tokens(move list))
+        idx += 1
+    }
+    let final_ctx: Option<u64> = .None
+    let is_array: bool = false
+    match context {
+        .None => { is_array = false }
+        .Single { id } => {
+            let values: Vec<u64> = [id]
+            let cid = c.program.contexts.len()
+            c.program.contexts.push(values)
+            final_ctx = .Some(cid)
+            is_array = false
+        }
+        .Existing { id } => {
+            final_ctx = .Some(id)
+            is_array = true
+        }
+    }
+    let has_context = if final_ctx is .Some(cid) {
+        let vals = c.program.contexts[cid].clone()
+        let all = true
+        for e in vals {
+            let e_is_tag = adapter_is_tag(dom, e, mut costs)?
+            let parent_is_tag = false
+            if e_is_tag {
+                let p = adapter_get_parent(dom, e, mut costs)?
+                if p is .Some(pid) {
+                    parent_is_tag = adapter_is_tag(dom, pid, mut costs)?
+                }
+            }
+            let ok = e == PLACEHOLDER || parent_is_tag
+            if !ok { all = false; break }
+        }
+        all
+    } else {
+        false
+    }
+    // absolutize each selector
+    let wi: u64 = 0
+    while wi < work.len() {
+        let list = work[wi].clone()
+        let prefix: Vec<Token> = []
+        let rewrite = true
+        if list.len() > 0 && is_traversal_token(list[0].kind) && list[0].kind != .Descendant {
+            let scope = sel_token(.Pseudo)
+            scope.name = "scope".clone()
+            prefix.push(scope)
+        } else if has_context {
+            let has_scope = false
+            for t in list.clone() { if includes_scope_pseudo(t, 0) { has_scope = true; break } }
+            if !has_scope {
+                let scope = sel_token(.Pseudo)
+                scope.name = "scope".clone()
+                prefix.push(scope)
+                prefix.push(sel_token(.Descendant))
+            } else {
+                rewrite = false
+            }
+        } else {
+            rewrite = false
+        }
+        if rewrite {
+            let replaced: Vec<Token> = []
+            for t in prefix { replaced.push(t.clone()) }
+            for t in list { replaced.push(t.clone()) }
+            work[wi] = replaced
+        }
+        wi += 1
+    }
+    let selector_ids: Vec<u64> = []
+    let should_next = false
+    let li: u64 = 0
+    while li < work.len() {
+        let list = work[li].clone()
+        if list.len() >= 2 && list[0].kind == .Pseudo && list[0].name == "scope" {
+            if is_array && list[1].kind == .Descendant {
+                list[1] = sel_token(.FlexDescendant)
+            } else if list[1].kind == .Adjacent || list[1].kind == .Sibling {
+                should_next = true
+            }
+        }
+        let unit_id = compile_rules(mut c, list, opts.clone(), final_ctx, dom, mut costs, depth)?
+        selector_ids.push(unit_id)
+        li += 1
+    }
+    let qid = c.program.querysets.len()
+    c.program.querysets.push(QuerySet { selectors: selector_ids, context_id: final_ctx, should_test_next_siblings: should_next })
+    qid
+}
+
+priv fn compile_rules(
+    mut c: Compiler,
+    tokens: Vec<Token>,
+    opts: CompileOpts,
+    final_ctx: Option<u64>,
+    dom: html_to_docx.htmlparser2.Dom,
+    mut costs: Costs,
+    depth: u64,
+) -> u64 fails { SelectError } {
+    let compiled: Vec<CompiledToken> = []
+    let i: u64 = 0
+    while i < tokens.len() {
+        let tok = tokens[i].clone()
+        let ct = compile_entry(mut c, tok, opts.clone(), final_ctx, dom, mut costs, depth)?
+        compiled.push(ct)
+        i += 1
+    }
+    let sid = c.program.selectors.len()
+    c.program.selectors.push(SelectorUnit { tokens: compiled, cache_results: opts.cache_results })
+    sid
+}
+
+priv fn compile_entry(
+    mut c: Compiler,
+    tok: Token,
+    opts: CompileOpts,
+    final_ctx: Option<u64>,
+    dom: html_to_docx.htmlparser2.Dom,
+    mut costs: Costs,
+    depth: u64,
+) -> CompiledToken fails { SelectError } {
+    match tok.kind {
+        .PseudoElement | .Column => fail .Invalid,
+        .Tag => {
+            if tok.namesp is .Some(_) { fail .Invalid }
+            CompiledToken {
+                kind: .Tag, name: std.text.lower(tok.name.clone()), action: .Exists,
+                value: "", ignore_case: false, pseudo: .None,
+            }
+        }
+        .Universal => {
+            if tok.namesp is .Some(ns) {
+                if ns != "*" { fail .Invalid }
+            }
+            CompiledToken {
+                kind: .Universal, name: "", action: .Exists, value: "",
+                ignore_case: false, pseudo: .None,
+            }
+        }
+        .Attribute => {
+            if tok.namesp is .Some(_) { fail .Invalid }
+            let lower_name = std.text.lower(tok.name.clone())
+            let ignore = match tok.ignore_case {
+                .True => true,
+                .False | .Quirks => false,
+                .None => case_insensitive_attr(lower_name.clone()),
+            }
+            CompiledToken {
+                kind: .Attribute, name: lower_name, action: tok.action, value: tok.value.clone(),
+                ignore_case: ignore, pseudo: .None,
+            }
+        }
+        .Pseudo => {
+            let pseudo = compile_pseudo(mut c, tok.clone(), opts, final_ctx, dom, mut costs, depth)?
+            CompiledToken {
+                kind: .Pseudo, name: tok.name.clone(), action: .Exists, value: "",
+                ignore_case: false, pseudo: .Some(pseudo),
+            }
+        }
+        _ => CompiledToken {
+            kind: tok.kind, name: "", action: .Exists, value: "", ignore_case: false, pseudo: .None,
+        },
+    }
+}
+
+priv fn compile_pseudo(
+    mut c: Compiler,
+    tok: Token,
+    opts: CompileOpts,
+    final_ctx: Option<u64>,
+    dom: html_to_docx.htmlparser2.Dom,
+    mut costs: Costs,
+    depth: u64,
+) -> CompiledPseudo fails { SelectError } {
+    if depth > 256 { fail .Invalid }
+    let name = tok.name.clone()
+    let copy_opts = CompileOpts { pseudos: opts.pseudos.clone(), cache_results: false }
+    if tok.data_kind == 2 {
+        if name == "is" || name == "matches" || name == "where" {
+            let ctx_arg = if final_ctx is .Some(cid) { ContextArg.Existing { id: cid } } else { ContextArg.None }
+            let q = compile_token(mut c, tok.data_selectors.clone(), copy_opts, ctx_arg, dom, mut costs, depth + 1)?
+            return .Sub { query: q, negate: false }
+        }
+        if name == "not" {
+            let ctx_arg = if final_ctx is .Some(cid) { ContextArg.Existing { id: cid } } else { ContextArg.None }
+            let q = compile_token(mut c, tok.data_selectors.clone(), copy_opts, ctx_arg, dom, mut costs, depth + 1)?
+            return .Sub { query: q, negate: true }
+        }
+        if name == "has" {
+            let traversal = false
+            for list in tok.data_selectors.clone() {
+                for t in list { if is_traversal_token(t.kind) { traversal = true; break } }
+                if traversal { break }
+            }
+            let ctx_arg: ContextArg = ContextArg.None
+            if traversal {
+                let values: Vec<u64> = [PLACEHOLDER]
+                let cid = c.program.contexts.len()
+                c.program.contexts.push(values)
+                ctx_arg = ContextArg.Existing { id: cid }
+            } else {
+                ctx_arg = ContextArg.None
+            }
+            let q = compile_token(mut c, tok.data_selectors.clone(), copy_opts, ctx_arg, dom, mut costs, depth + 1)?
+            return .Has { query: q }
+        }
+        fail .Invalid
+    }
+    // user pseudos and aliases
+    let user_blocked = opts.pseudos.block_prototype && (is_prototype_name(name.clone())
+        || ((name == "contains" || name == "icontains") && opts.pseudos.block_contains))
+    let root_string: Option<str> = if opts.pseudos.block_prototype
+        && name == "root"
+    {
+        match opts.pseudos.root_alias.clone() {
+            .Some(a) => .Some(a),
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    let string_pseudo: Option<str> = if root_string is .Some(a) {
+        .Some(a)
+    } else if user_blocked {
+        alias_of(name.clone())
+    } else {
+        alias_of(name.clone())
+    }
+    if string_pseudo is .Some(alias) {
+        if tok.data_kind != 0 { fail .Invalid }
+        let alias_lists = parse_selector(alias)?
+        let ctx_arg = if final_ctx is .Some(cid) { ContextArg.Existing { id: cid } } else { ContextArg.None }
+        let q = compile_token(mut c, alias_lists, copy_opts, ctx_arg, dom, mut costs, depth + 1)?
+        return .Sub { query: q, negate: false }
+    }
+    if user_blocked {
+        return .MatchesNothing
+    }
+    if name == "contains" || name == "icontains" {
+        let text = if tok.data_kind == 1 {
+            tok.data_text.clone()
+        } else if name == "icontains" {
+            fail .Invalid
+        } else {
+            "null".clone()
+        }
+        let final_text = if name == "icontains" { std.text.lower(text) } else { text }
+        return .FilterContains { text: final_text, ignore_case: name == "icontains" }
+    }
+    if name == "nth-child" || name == "nth-last-child" || name == "nth-of-type" || name == "nth-last-of-type" {
+        if tok.data_kind != 1 { fail .Invalid }
+        let parsed = nth_parse(tok.data_text.clone())
+        let n = match parsed {
+            .Some(v) => v,
+            .None => fail .Invalid,
+        }
+        let kind = if name == "nth-child" { NthFilter.Child }
+            else if name == "nth-last-child" { NthFilter.LastChild }
+            else if name == "nth-of-type" { NthFilter.OfType }
+            else { NthFilter.LastOfType }
+        let b0 = n.b - 1
+        let special: u8 = if b0 < 0 && n.a <= 0 { 1 }
+            else if n.a == 1 && b0 < 0 { 2 }
+            else { 0 }
+        return .FilterNth { kind: kind, a: n.a, b0: b0, special: special }
+    }
+    if name == "root" { return .FilterRoot }
+    if name == "scope" { return .FilterScope { context_id: final_ctx } }
+    if name == "hover" || name == "visited" || name == "active" { return .MatchesNothing }
+    let builtin: Option<BuiltinPseudo> = match name {
+        "empty" => .Some(BuiltinPseudo.Empty),
+        "first-child" => .Some(BuiltinPseudo.FirstChild),
+        "last-child" => .Some(BuiltinPseudo.LastChild),
+        "first-of-type" => .Some(BuiltinPseudo.FirstOfType),
+        "last-of-type" => .Some(BuiltinPseudo.LastOfType),
+        "only-of-type" => .Some(BuiltinPseudo.OnlyOfType),
+        "only-child" => .Some(BuiltinPseudo.OnlyChild),
+        _ => .None,
+    }
+    if builtin is .Some(kind) {
+        if tok.data_kind != 0 { fail .Invalid }
+        return .Builtin { kind: kind }
+    }
+    fail .Invalid
+}
+
+// ---------------------------------------------------------------- match selectors
+
+priv struct RunState {
+    pub caches: Vec<Vec<std.Set<u64>>>,
+    pub contexts: Vec<Vec<u64>>,
+}
+
+priv fn init_run(prog: Program) -> RunState {
+    let caches: Vec<Vec<std.Set<u64>>> = []
+    let i: u64 = 0
+    while i < prog.selectors.len() {
+        let row: Vec<std.Set<u64>> = []
+        let n = prog.selectors[i].tokens.len()
+        let j: u64 = 0
+        while j < n {
+            row.push(std.Set.new<u64>())
+            j += 1
+        }
+        caches.push(row)
+        i += 1
+    }
+    let contexts = prog.contexts.clone()
+    RunState { caches: caches, contexts: contexts }
+}
+
+priv fn js_len(s: str) -> u64 { html_to_docx.js.length(s) }
+
+priv fn utf16_byte_at(s: str, units: u64) -> u64 {
+    let seen: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let units_left = units
+        if seen >= units_left { return i }
+        let d = std.text.decode_char(s, i)
+        let u: u32 = d.c
+        let w: u64 = if u > 65535 { 2 } else { 1 }
+        if seen + w > units { return i }
+        seen += w
+        i += d.len
+    }
+    s.len()
+}
+
+priv fn utf16_slice(s: str, start_units: u64, end_units: u64) -> str {
+    let from = utf16_byte_at(s, start_units)
+    let to = utf16_byte_at(s, end_units)
+    if to <= from { return "" }
+    s[from..to].clone()
+}
+
+priv fn has_js_space(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if html_to_docx.js.is_space(d.c) { return true }
+        i += d.len
+    }
+    false
+}
+
+priv fn attr_contains_word(attr: str, value: str, ignore_case: bool) -> bool {
+    let a = if ignore_case { std.text.lower(attr.clone()) } else { attr.clone() }
+    let v = if ignore_case { std.text.lower(value.clone()) } else { value.clone() }
+    if v.is_empty() { return true }
+    let from: u64 = 0
+    loop {
+        let found = a.find_from(v.clone(), from) catch { _ => return false }
+        let before_ok = if found == 0 {
+            true
+        } else {
+            let d = std.text.decode_char(a, a.floor_char_boundary(found - 1))
+            html_to_docx.js.is_space(d.c)
+        }
+        let after = found + v.len()
+        let after_ok = if after >= a.len() {
+            true
+        } else {
+            let d = std.text.decode_char(a, after)
+            html_to_docx.js.is_space(d.c)
+        }
+        if before_ok && after_ok { return true }
+        let d = std.text.decode_char(a, found)
+        from = found + d.len
+        if from >= a.len() { return false }
+    }
+    false
+}
+
+priv fn nth_matches(a: i64, b0: i64, index: i64) -> bool {
+    if a == -1 { return index <= b0 }
+    if a == 0 { return index == b0 }
+    if a == 1 {
+        if b0 < 0 { return true }
+        return index >= b0
+    }
+    let abs_a = if a < 0 { 0 - a } else { a }
+    let b_mod = ((b0 % abs_a) + abs_a) % abs_a
+    if a > 1 {
+        index >= b0 && index % abs_a == b_mod
+    } else {
+        index <= b0 && index % abs_a == b_mod
+    }
+}
+
+priv fn match_attribute(
+    tok: CompiledToken,
+    dom: html_to_docx.htmlparser2.Dom,
+    elem: u64,
+    mut costs: Costs,
+) -> bool fails { SelectError } {
+    let name = tok.name.clone()
+    let value = tok.value.clone()
+    let ignore = tok.ignore_case
+    match tok.action {
+        .Exists => adapter_has_attrib(dom, elem, name, mut costs)?,
+        .Equals => {
+            if ignore {
+                let lowered = std.text.lower(value.clone())
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => js_len(s.clone()) == js_len(lowered.clone()) && std.text.lower(s) == lowered,
+                    .None => false,
+                }
+            } else {
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                attr == .Some(value.clone())
+            }
+        }
+        .Element => {
+            if has_js_space(value.clone()) { return false }
+            let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+            match attr {
+                .Some(s) => js_len(s.clone()) >= js_len(value.clone())
+                    && attr_contains_word(s, value, ignore),
+                .None => false,
+            }
+        }
+        .Start => {
+            let len = js_len(value.clone())
+            if len == 0 { return false }
+            if ignore {
+                let lowered = std.text.lower(value.clone())
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => js_len(s.clone()) >= len
+                        && std.text.lower(utf16_slice(s, 0, len)) == lowered,
+                    .None => false,
+                }
+            } else {
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => s.starts_with(value),
+                    .None => false,
+                }
+            }
+        }
+        .End => {
+            let len = js_len(value.clone())
+            if len == 0 { return false }
+            if ignore {
+                let lowered = std.text.lower(value.clone())
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => {
+                        let alen = js_len(s.clone())
+                        let start_units = if alen > len { alen - len } else { 0 }
+                        std.text.lower(utf16_slice(s, start_units, 1000000000)) == lowered
+                    }
+                    .None => false,
+                }
+            } else {
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => s.ends_with(value),
+                    .None => false,
+                }
+            }
+        }
+        .Any => {
+            if value.is_empty() { return false }
+            let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+            match attr {
+                .Some(s) => {
+                    if ignore {
+                        js_len(s.clone()) >= js_len(value.clone())
+                            && std.text.lower(s).contains(std.text.lower(value))
+                    } else {
+                        s.contains(value)
+                    }
+                }
+                .None => false,
+            }
+        }
+        .Not => {
+            if value.is_empty() {
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => !s.is_empty(),
+                    .None => false,
+                }
+            } else if ignore {
+                let lowered = std.text.lower(value.clone())
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => !(js_len(s.clone()) == js_len(lowered.clone())
+                        && std.text.lower(s) == lowered),
+                    .None => true,
+                }
+            } else {
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                attr != .Some(value.clone())
+            }
+        }
+        .Hyphen => {
+            let len = js_len(value.clone())
+            if ignore {
+                let lowered = std.text.lower(value.clone())
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => {
+                        let alen = js_len(s.clone())
+                        let hyphen_ok = alen == len || utf16_slice(s, len, len + 1) == "-"
+                        hyphen_ok && std.text.lower(utf16_slice(s, 0, len)) == lowered
+                    }
+                    .None => false,
+                }
+            } else {
+                let attr = adapter_get_attribute_value(dom, elem, name, mut costs)?
+                match attr {
+                    .Some(s) => {
+                        let alen = js_len(s.clone())
+                        let hyphen_ok = alen == len || utf16_slice(s, len, len + 1) == "-"
+                        hyphen_ok && utf16_slice(s, 0, len) == value
+                    }
+                    .None => false,
+                }
+            }
+        }
+    }
+}
+
+priv fn eval_nth_filter(
+    kind: NthFilter,
+    a: i64,
+    b0: i64,
+    special: u8,
+    dom: html_to_docx.htmlparser2.Dom,
+    elem: u64,
+    mut costs: Costs,
+) -> bool fails { SelectError } {
+    if special == 1 { return false }
+    if special == 2 {
+        let parent = adapter_get_parent(dom, elem, mut costs)?
+        return match parent {
+            .Some(pid) => adapter_is_tag(dom, pid, mut costs)?,
+            .None => false,
+        }
+    }
+    let siblings = adapter_get_siblings(dom, elem, mut costs)?
+    let pos: i64 = 0
+    match kind {
+        .Child => {
+            for s in siblings.clone() {
+                if s == elem { break }
+                if adapter_is_tag(dom, s, mut costs)? { pos += 1 }
+            }
+        }
+        .LastChild => {
+            let i = siblings.len()
+            while i > 0 {
+                i -= 1
+                let s = siblings[i]
+                if s == elem { break }
+                if adapter_is_tag(dom, s, mut costs)? { pos += 1 }
+            }
+        }
+        .OfType => {
+            for s in siblings.clone() {
+                if s == elem { break }
+                if adapter_is_tag(dom, s, mut costs)? {
+                    let sn = adapter_get_name(dom, s, mut costs)?
+                    let en = adapter_get_name(dom, elem, mut costs)?
+                    if sn == en { pos += 1 }
+                }
+            }
+        }
+        .LastOfType => {
+            let i = siblings.len()
+            while i > 0 {
+                i -= 1
+                let s = siblings[i]
+                if s == elem { break }
+                if adapter_is_tag(dom, s, mut costs)? {
+                    let sn = adapter_get_name(dom, s, mut costs)?
+                    let en = adapter_get_name(dom, elem, mut costs)?
+                    if sn == en { pos += 1 }
+                }
+            }
+        }
+    }
+    nth_matches(a, b0, pos)
+}
+
+priv fn eval_builtin_pseudo(
+    kind: BuiltinPseudo,
+    dom: html_to_docx.htmlparser2.Dom,
+    elem: u64,
+    mut costs: Costs,
+) -> bool fails { SelectError } {
+    match kind {
+        .Empty => {
+            let kids = adapter_get_children(dom, elem, mut costs)?
+            for child in kids {
+                if adapter_is_tag(dom, child, mut costs)? { return false }
+                let text = adapter_get_text(dom, child, mut costs)?
+                if !text.is_empty() { return false }
+            }
+            true
+        }
+        .FirstChild => {
+            let prev = adapter_prev_element_sibling(dom, elem, mut costs)?
+            prev is .None
+        }
+        .LastChild => {
+            let siblings = adapter_get_siblings(dom, elem, mut costs)?
+            let i = siblings.len()
+            while i > 0 {
+                i -= 1
+                let s = siblings[i]
+                if s == elem { return true }
+                if adapter_is_tag(dom, s, mut costs)? { break }
+            }
+            false
+        }
+        .FirstOfType => {
+            let siblings = adapter_get_siblings(dom, elem, mut costs)?
+            let elem_name = adapter_get_name(dom, elem, mut costs)?
+            for s in siblings.clone() {
+                if s == elem { return true }
+                if adapter_is_tag(dom, s, mut costs)? {
+                    let sn = adapter_get_name(dom, s, mut costs)?
+                    if sn == elem_name { break }
+                }
+            }
+            false
+        }
+        .LastOfType => {
+            let siblings = adapter_get_siblings(dom, elem, mut costs)?
+            let elem_name = adapter_get_name(dom, elem, mut costs)?
+            let i = siblings.len()
+            while i > 0 {
+                i -= 1
+                let s = siblings[i]
+                if s == elem { return true }
+                if adapter_is_tag(dom, s, mut costs)? {
+                    let sn = adapter_get_name(dom, s, mut costs)?
+                    if sn == elem_name { break }
+                }
+            }
+            false
+        }
+        .OnlyOfType => {
+            let elem_name = adapter_get_name(dom, elem, mut costs)?
+            let siblings = adapter_get_siblings(dom, elem, mut costs)?
+            for s in siblings.clone() {
+                if s == elem { continue }
+                if !adapter_is_tag(dom, s, mut costs)? { continue }
+                let sn = adapter_get_name(dom, s, mut costs)?
+                if sn == elem_name { return false }
+            }
+            true
+        }
+        .OnlyChild => {
+            let siblings = adapter_get_siblings(dom, elem, mut costs)?
+            for s in siblings.clone() {
+                if s == elem { continue }
+                if adapter_is_tag(dom, s, mut costs)? { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn eval_has(
+    prog: Program,
+    mut run: RunState,
+    mut costs: Costs,
+    dom: html_to_docx.htmlparser2.Dom,
+    qid: u64,
+    elem: u64,
+    depth: u64,
+) -> bool fails { SelectError } {
+    let qset = prog.querysets[qid].clone()
+    if qset.context_id is .Some(cid) {
+        if cid < run.contexts.len() {
+            if run.contexts[cid].len() > 0 { run.contexts[cid][0] = elem }
+        }
+        let childs = adapter_get_children(dom, elem, mut costs)?
+        let next_elements = childs.clone()
+        if qset.should_test_next_siblings {
+            let siblings = adapter_get_siblings(dom, elem, mut costs)?
+            if siblings.len() > 1 {
+                let idx: Option<u64> = .None
+                let i: u64 = 0
+                while i < siblings.len() {
+                    if siblings[i] == elem { idx = .Some(i); break }
+                    i += 1
+                }
+                if idx is .Some(at) {
+                    if at + 1 < siblings.len() {
+                        let j = at + 1
+                        while j < siblings.len() {
+                            let s = siblings[j]
+                            if adapter_is_tag(dom, s, mut costs)? { next_elements.push(s) }
+                            j += 1
+                        }
+                    }
+                }
+            }
+        }
+        let result = exists_one(prog, mut run, mut costs, dom, qid, next_elements, depth + 1)?
+        adapter_spend(mut costs, 1.0)?
+        return result
+    }
+    let childs = adapter_get_children(dom, elem, mut costs)?
+    let result = exists_one(prog, mut run, mut costs, dom, qid, childs, depth + 1)?
+    adapter_spend(mut costs, 1.0)?
+    result
+}
+
+priv fn exists_one(
+    prog: Program,
+    mut run: RunState,
+    mut costs: Costs,
+    dom: html_to_docx.htmlparser2.Dom,
+    qid: u64,
+    nodes: Vec<u64>,
+    depth: u64,
+) -> bool fails { SelectError } {
+    if depth > 2048 { return false }
+    for node in nodes {
+        let local_tag = is_tag(dom, node)
+        if local_tag {
+            let tag_check = adapter_is_tag(dom, node, mut costs)?
+            if tag_check && match_query(prog, mut run, mut costs, dom, qid, node, depth + 1)? {
+                return true
+            }
+        }
+        if has_children(dom, node) && node < dom.nodes.len() {
+            let kids = dom.nodes[node].children.clone()
+            if kids.len() > 0 {
+                if exists_one(prog, mut run, mut costs, dom, qid, kids, depth + 1)? {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn match_query(
+    prog: Program,
+    mut run: RunState,
+    mut costs: Costs,
+    dom: html_to_docx.htmlparser2.Dom,
+    qid: u64,
+    elem: u64,
+    depth: u64,
+) -> bool fails { SelectError } {
+    if depth > 2048 { return false }
+    let qset = prog.querysets[qid].clone()
+    for sid in qset.selectors {
+        if match_tokens(prog, mut run, mut costs, dom, sid, prog.selectors[sid].tokens.len().to_i64() - 1, elem, depth + 1)? {
+            return true
+        }
+    }
+    false
+}
+
+priv fn match_tokens(
+    prog: Program,
+    mut run: RunState,
+    mut costs: Costs,
+    dom: html_to_docx.htmlparser2.Dom,
+    sel_id: u64,
+    pos: i64,
+    elem: u64,
+    depth: u64,
+) -> bool fails { SelectError } {
+    if depth > 2048 { return false }
+    let cur = pos
+    while true {
+        if cur < 0 { return true }
+        let pos_u = cur.to_u64()
+        let tok = prog.selectors[sel_id].tokens[pos_u].clone()
+        let cache_results = prog.selectors[sel_id].cache_results
+        match tok.kind {
+            .Descendant => {
+                let current = elem
+                loop {
+                    let parent_opt = adapter_get_parent(dom, current, mut costs)?
+                    let parent = match parent_opt {
+                        .Some(p) => p,
+                        .None => return false,
+                    }
+                    let parent_tag = adapter_is_tag(dom, parent, mut costs)?
+                    if !parent_tag { return false }
+                    current = parent
+                    if cache_results {
+                        let cached = run.caches[sel_id][pos_u].contains(current)
+                        if !cached {
+                            let is_tag_again = adapter_is_tag(dom, current, mut costs)?
+                            if is_tag_again && match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, current, depth + 1)? {
+                                return true
+                            }
+                            let _ = run.caches[sel_id][pos_u].insert(current)
+                        }
+                    } else {
+                        if match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, current, depth + 1)? {
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+            .Child => {
+                let parent = adapter_get_parent(dom, elem, mut costs)?
+                return match parent {
+                    .Some(p) => {
+                        if adapter_is_tag(dom, p, mut costs)? {
+                            match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, p, depth + 1)?
+                        } else { false }
+                    }
+                    .None => false,
+                }
+            }
+            .Parent => {
+                let children = adapter_get_children(dom, elem, mut costs)?
+                for child in children {
+                    if adapter_is_tag(dom, child, mut costs)? {
+                        if match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, child, depth + 1)? {
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+            .Sibling => {
+                let siblings = adapter_get_siblings(dom, elem, mut costs)?
+                for sib in siblings {
+                    if sib == elem { break }
+                    if adapter_is_tag(dom, sib, mut costs)? {
+                        if match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, sib, depth + 1)? {
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+            .Adjacent => {
+                let prev = adapter_prev_element_sibling(dom, elem, mut costs)?
+                return match prev {
+                    .Some(p) => match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, p, depth + 1)?,
+                    .None => false,
+                }
+            }
+            .FlexDescendant => {
+                let current = elem
+                loop {
+                    if match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, current, depth + 1)? {
+                        return true
+                    }
+                    let parent_opt = adapter_get_parent(dom, current, mut costs)?
+                    let parent = match parent_opt { .Some(p) => p, .None => return false }
+                    if !adapter_is_tag(dom, parent, mut costs)? { return false }
+                    current = parent
+                }
+                return false
+            }
+            .Pseudo => {
+                let pseudo = match tok.pseudo.clone() {
+                    .Some(p) => p,
+                    .None => return false,
+                }
+                match pseudo {
+                    .MatchesNothing => return false,
+                    .Has { query } => {
+                        if !match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, elem, depth + 1)? {
+                            return false
+                        }
+                        return eval_has(prog, mut run, mut costs, dom, query, elem, depth + 1)?
+                    }
+                    .FilterContains { text, ignore_case } => {
+                        if !match_tokens(prog, mut run, mut costs, dom, sel_id, cur - 1, elem, depth + 1)? {
+                            return false
+                        }
+                        let got = adapter_get_text(dom, elem, mut costs)?
+                        if ignore_case {
+                            return std.text.lower(got).contains(std.text.lower(text))
+                        }
+                        return got.contains(text)
+                    }
+                    .Sub { query, negate } => {
+                        let matched = match_query(prog, mut run, mut costs, dom, query, elem, depth + 1)?
+                        let ok = if negate { !matched } else { matched }
+                        if !ok { return false }
+                        cur -= 1
+                    }
+                    .FilterNth { kind, a, b0, special } => {
+                        let ok = eval_nth_filter(kind, a, b0, special, dom, elem, mut costs)?
+                        if !ok { return false }
+                        cur -= 1
+                    }
+                    .FilterRoot => {
+                        let parent = adapter_get_parent(dom, elem, mut costs)?
+                        let ok = match parent {
+                            .Some(p) => !adapter_is_tag(dom, p, mut costs)?,
+                            .None => true,
+                        }
+                        if !ok { return false }
+                        cur -= 1
+                    }
+                    .FilterScope { context_id } => {
+                        let ok = if context_id is .Some(cid) && cid < run.contexts.len() && run.contexts[cid].len() > 0 {
+                            let values = run.contexts[cid].clone()
+                            if values.len() == 1 {
+                                values[0] == elem
+                            } else {
+                                values.contains(elem)
+                            }
+                        } else {
+                            let parent = adapter_get_parent(dom, elem, mut costs)?
+                            match parent {
+                                .Some(p) => !adapter_is_tag(dom, p, mut costs)?,
+                                .None => true,
+                            }
+                        }
+                        if !ok { return false }
+                        cur -= 1
+                    }
+                    .Builtin { kind } => {
+                        let ok = eval_builtin_pseudo(kind, dom, elem, mut costs)?
+                        if !ok { return false }
+                        cur -= 1
+                    }
+                }
+            }
+            _ => {
+                let ok = match_simple(tok, dom, elem, mut costs)?
+                if !ok { return false }
+                cur -= 1
+            }
+        }
+    }
+    false
+}
+
+priv fn match_simple(
+    tok: CompiledToken,
+    dom: html_to_docx.htmlparser2.Dom,
+    elem: u64,
+    mut costs: Costs,
+) -> bool fails { SelectError } {
+    match tok.kind {
+        .Universal => true,
+        .Tag => {
+            let name = adapter_get_name(dom, elem, mut costs)?
+            name == tok.name
+        }
+        .Attribute => match_attribute(tok, dom, elem, mut costs)?,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------- selectAll
+
+pub fn select_all(
+    selector: str,
+    dom: html_to_docx.htmlparser2.Dom,
+    root: u64,
+    mut costs: Costs,
+    pseudos: Pseudos,
+) -> Vec<u64> fails { SelectError } {
+    let lists = parse_selector(selector.clone())?
+    let opts = CompileOpts { pseudos: pseudos.clone(), cache_results: true }
+    let c = Compiler {
+        program: Program { querysets: [], selectors: [], contexts: [] },
+        pseudos: pseudos.clone(),
+    }
+    let qid = compile_token(mut c, lists, opts, ContextArg.Single { id: root }, dom, mut costs, 0)?
+    let prog = c.program
+    let run = init_run(prog)
+    let mut_candidates: Vec<u64> = []
+    if prog.querysets[qid].should_test_next_siblings {
+        let elems: Vec<u64> = [root]
+        let siblings = adapter_get_siblings(dom, root, mut costs)?
+        let idx: Option<u64> = .None
+        let i: u64 = 0
+        while i < siblings.len() {
+            if siblings[i] == root { idx = .Some(i); break }
+            i += 1
+        }
+        for e in elems { mut_candidates.push(e) }
+        if idx is .Some(at) {
+            if at + 1 < siblings.len() {
+                let j = at + 1
+                while j < siblings.len() {
+                    let s = siblings[j]
+                    if adapter_is_tag(dom, s, mut costs)? { mut_candidates.push(s) }
+                    j += 1
+                }
+            }
+        }
+        // removeSubsets on array of 1 root plus appended siblings: adapter.removeSubsets call result array
+        adapter_spend(mut costs, 1.0)?
+    } else {
+        let kids = adapter_get_children(dom, root, mut costs)?
+        for k in kids { mut_candidates.push(k) }
+    }
+    let result: Vec<u64> = []
+    if mut_candidates.len() == 0 { return result }
+    // domutils.findAll(query, elems): local isTag, DFS pre-order; query runs on tags.
+    let stack: Vec<u64> = []
+    let idx = mut_candidates.len()
+    while idx > 0 {
+        idx -= 1
+        stack.push(mut_candidates[idx])
+    }
+    let traversed = true
+    while stack.len() > 0 && traversed {
+        let elem = stack.pop() catch { _ => break }
+        if is_tag(dom, elem) {
+            if match_query(prog, mut run, mut costs, dom, qid, elem, 0)? {
+                result.push(elem)
+            }
+        }
+        if has_children(dom, elem) && elem < dom.nodes.len() {
+            let kids = dom.nodes[elem].children.clone()
+            let k = kids.len()
+            while k > 0 {
+                k -= 1
+                stack.push(kids[k])
+            }
+        }
+    }
+    adapter_spend(mut costs, 1.0)?
+    result
+}

@@ -3,6 +3,27 @@ namespace html_to_docx.support
 
 pub fn call_values(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
     let _ = html_to_docx.Host.now_ms()
+    if name == "utils/svg.escapeAttribute" {
+        let b = bench(args)
+        let value = b.arg(0)
+        let out = html_to_docx.svg.escape_attribute(b.d.heap, value)
+        return b.value(.Str { value: out }, args)
+    }
+    if name == "utils/svg.serializeVNodeToSVG" {
+        let b = bench(args)
+        let v_node = b.arg(0)
+        let is_root = b.arg(1)
+        let out = html_to_docx.svg.serialize_vnode_to_svg(b.d.heap, v_node, is_root)
+        return b.value(.Str { value: out }, args)
+    }
+    if name == "utils/svg.buildSVGElement" {
+        let b = bench(args)
+        let v_node = b.arg(1)
+        let maximum_width = b.arg(2)
+        let options = b.arg(3)
+        let out = html_to_docx.svg.build_svg_element(mut b.d, v_node, maximum_width, options)
+        return match out { .Some(node) => b.xml(node, args)?, .None => b.value(.Null, args) }
+    }
     let h = html_to_docx.js.Heap.new()
     let a = arg(mut h, args, 0)
     match name {

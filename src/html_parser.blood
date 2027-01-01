@@ -377,14 +377,14 @@ pub fn convert_html(
     } else {
         h.object()
     }
-    if h.get(opts, "css") is .Str(_) {
-        fail .NotImplemented
-    }
     if h.get(opts, "getVNodeKey").truthy() {
         fail .NotImplemented
     }
     let browser_layout = h.get(opts, "browserLayout").truthy()
     let dom = html_to_docx.htmlparser2.parse_document(html_string)?
+    if h.get(opts, "css") is .Str(css_text) {
+        html_to_docx.css_resolver.apply_stylesheet(mut dom, css_text.clone())
+    }
     let tags = dom.nodes[0].children.clone()
     if tags.is_empty() {
         return html_to_docx.vdom.vtext(mut h, html_to_docx.js.str_val(""))

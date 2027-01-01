@@ -1,8 +1,587 @@
 /// Lines 2402 to 2797 and 3169 to 3402 of src/helpers/xml-builder.js, ported. Paragraphs and their properties.
 namespace html_to_docx.xml_builder
 
-pub fn build_horizontal_alignment(mut d: html_to_docx.docx_document.Docx, horizontal_alignment: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+// ---------------------------------------------------------------- small helpers
 
-pub fn build_numbering_instances(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+priv fn paragraph_tag(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> str {
+    match h.get(v, "tagName") { .Str(name) => name.clone(), _ => "" }
+}
 
-pub fn build_paragraph(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+priv fn paragraph_browser_layout(h: html_to_docx.js.Heap, doc: html_to_docx.js.Val) -> bool {
+    doc.truthy() && h.get(doc, "browserLayout").truthy()
+}
+
+priv fn paragraph_import_runs(mut d: html_to_docx.docx_document.Docx, at: html_to_docx.xml.Node, runs: Runs) fails { html_to_docx.Error } {
+    for node in runs.nodes { d.import(at, node)? }
+}
+
+// ---------------------------------------------------------------- paragraph pieces
+
+pub fn build_numbering_properties(
+    mut d: html_to_docx.docx_document.Docx,
+    level_id: html_to_docx.js.Val,
+    numbering_id: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let level_text = d.heap.text(level_id)
+    let numbering_text = d.heap.text(numbering_id)
+    let f = d.w_fragment()?
+    let num_pr = d.w_ele(f, "numPr")?
+    let ilvl = d.w_ele(num_pr, "ilvl")?
+    d.w_att_str(ilvl, "val", level_text)?
+    let num_id = d.w_ele(num_pr, "numId")?
+    d.w_att_str(num_id, "val", numbering_text)?
+    f
+}
+
+// A continuation paragraph lines up with the item's text instead of its marker.
+pub fn build_list_continuation_indent(
+    mut d: html_to_docx.docx_document.Docx,
+    level: html_to_docx.js.Val,
+    docx_document_instance: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let level_number = d.heap.number(level)
+    let is_set = docx_document_instance.truthy() && d.heap.get(docx_document_instance.clone(), "listLevelIndentIsSet").truthy()
+    let left = if is_set {
+        (level_number + 1.0) * d.heap.number(d.heap.get(docx_document_instance, "listLevelIndent"))
+    } else {
+        (level_number + 1.0) * 720.0 + 360.0
+    }
+    let left_text = html_to_docx.js.number_text(left)
+    let f = d.w_fragment()?
+    let ind = d.w_ele(f, "ind")?
+    d.w_att_str(ind, "left", left_text)?
+    d.w_att_str(ind, "hanging", "0")?
+    f
+}
+
+pub fn checklist_indent_left(
+    h: html_to_docx.js.Heap,
+    level: html_to_docx.js.Val,
+    docx_document_instance: html_to_docx.js.Val,
+) -> html_to_docx.js.Val {
+    let level_value: html_to_docx.js.Val = if level.truthy() { level.clone() } else { .Num { value: 0.0 } }
+    let level_number = h.number(level_value)
+    let doc_indent: html_to_docx.js.Val = if docx_document_instance.truthy() {
+        h.get(docx_document_instance, "listLevelIndent")
+    } else {
+        docx_document_instance.clone()
+    }
+    let indent: html_to_docx.js.Val = if doc_indent.nullish() { .Num { value: 720.0 } } else { doc_indent }
+    .Num { value: (level_number + 1.0) * h.number(indent) }
+}
+
+pub fn checklist_hanging(
+    h: html_to_docx.js.Heap,
+    docx_document_instance: html_to_docx.js.Val,
+) -> html_to_docx.js.Val {
+    let hanging: html_to_docx.js.Val = if docx_document_instance.truthy() {
+        h.get(docx_document_instance, "listHangingIndent")
+    } else {
+        docx_document_instance.clone()
+    }
+    if hanging.nullish() { .Num { value: 360.0 } } else { hanging }
+}
+
+pub fn build_checklist_marker_runs(
+    mut d: html_to_docx.docx_document.Docx,
+    checked: html_to_docx.js.Val,
+    font_size: html_to_docx.js.Val,
+    symbol_font: html_to_docx.js.Val,
+) -> Vec<html_to_docx.xml.Node> fails { html_to_docx.Error } {
+    let glyph = d.w_fragment()?
+    let run = d.w_ele(glyph, "r")?
+    let rpr = d.w_ele(run, "rPr")?
+    let fonts = d.w_ele(rpr, "rFonts")?
+    d.w_att(fonts, "ascii", symbol_font.clone())?
+    d.w_att(fonts, "hAnsi", symbol_font.clone())?
+    d.w_att(fonts, "eastAsia", symbol_font.clone())?
+    d.w_att(fonts, "cs", symbol_font)?
+    if font_size is .Num { value } {
+        if value > 0.0 {
+            let sz = d.w_ele(rpr, "sz")?
+            d.w_att(sz, "val", font_size)?
+        }
+    }
+    let t = d.w_ele(run, "t")?
+    let _ = d.xml.att_ns(t, "@xml", "space", .Str { value: "preserve".clone() })?
+    let symbols = html_to_docx.constants.checklist_symbols(mut d.heap)
+    let mark = if checked.truthy() {
+        d.heap.get(symbols.clone(), "checked")
+    } else {
+        d.heap.get(symbols, "unchecked")
+    }
+    let _ = d.xml.txt(t, mark)?
+
+    let tab = d.w_fragment()?
+    let tab_run = d.w_ele(tab, "r")?
+    let _ = d.w_ele(tab_run, "tab")?
+    [glyph, tab]
+}
+
+pub fn build_numbering_instances(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let num = d.w_ele(f, "num")?
+    let _ = d.w_ele(num, "abstractNumId")?
+    f
+}
+
+pub fn build_spacing(
+    mut d: html_to_docx.docx_document.Docx,
+    line_spacing: html_to_docx.js.Val,
+    before_spacing: html_to_docx.js.Val,
+    after_spacing: html_to_docx.js.Val,
+    line_rule: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let spacing = d.w_ele(f, "spacing")?
+    let has_line = match line_spacing {
+        .Num { value } => value >= 0.0,
+        _ => false,
+    }
+    if has_line { d.w_att(spacing, "line", line_spacing.clone())? }
+    let has_before = match before_spacing {
+        .Num { value } => value >= 0.0,
+        _ => false,
+    }
+    if has_before { d.w_att(spacing, "before", before_spacing.clone())? }
+    let has_after = match after_spacing {
+        .Num { value } => value >= 0.0,
+        _ => false,
+    }
+    if has_after { d.w_att(spacing, "after", after_spacing.clone())? }
+    let rule: html_to_docx.js.Val = if line_rule is .Undefined { .Str { value: "auto".clone() } } else { line_rule.clone() }
+    let at_least = has_line && match rule { .Str { value } => value == "atLeast", _ => false }
+    // "atLeast" only makes sense with an explicit line value.
+    d.w_att_str(spacing, "lineRule", if at_least { "atLeast" } else { "auto" })?
+    spacing
+}
+
+pub fn build_indentation(
+    mut d: html_to_docx.docx_document.Docx,
+    left: html_to_docx.js.Val,
+    right: html_to_docx.js.Val,
+    first_line: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let indentation = d.w_ele(f, "ind")?
+    if left.truthy() { d.w_att(indentation, "left", left)? }
+    if right.truthy() { d.w_att(indentation, "right", right)? }
+    let first = d.heap.number(first_line.clone())
+    if first > 0.0 {
+        d.w_att(indentation, "firstLine", first_line)?
+    } else if first < 0.0 {
+        d.w_att(indentation, "hanging", .Num { value: 0.0 - first })?
+    }
+    indentation
+}
+
+pub fn build_pstyle(
+    mut d: html_to_docx.docx_document.Docx,
+    style: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let chosen: html_to_docx.js.Val = if style is .Undefined { .Str { value: "Normal".clone() } } else { style.clone() }
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "pStyle")?
+    d.w_att(e, "val", chosen)?
+    f
+}
+
+pub fn build_horizontal_alignment(
+    mut d: html_to_docx.docx_document.Docx,
+    horizontal_alignment: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let alignment: html_to_docx.js.Val = match horizontal_alignment {
+        .Str { value } => if value == "justify" { .Str { value: "both".clone() } } else { horizontal_alignment.clone() },
+        _ => horizontal_alignment.clone(),
+    }
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "jc")?
+    d.w_att(e, "val", alignment)?
+    f
+}
+
+pub fn build_paragraph_border(
+    mut d: html_to_docx.docx_document.Docx,
+    borders: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let source: html_to_docx.js.Val = if borders is .Undefined {
+        html_to_docx.constants.paragraph_borders_object(mut d.heap)
+    } else {
+        borders.clone()
+    }
+    let borders_object = d.heap.clone_deep(source)
+    let f = d.w_fragment()?
+    let border_fragment = d.w_ele(f, "pBdr")?
+    for raw_name in ["top", "left", "bottom", "right", "between"] {
+        let name = raw_name.clone()
+        let border = d.heap.get(borders_object.clone(), name.clone())
+        if border.truthy() {
+            let size = d.heap.get(border.clone(), "size")
+            let spacing = d.heap.get(border.clone(), "spacing")
+            let color = d.heap.get(border.clone(), "color")
+            let stroke = d.heap.get(border, "stroke")
+            let built = build_border(mut d, .Str { value: name }, size, spacing, color, stroke)?
+            d.import(border_fragment, built)?
+        }
+    }
+    border_fragment
+}
+
+// ECMA-376 CT_PPrBase + CT_PPr child element sequence (Part 1, §17.3.1.26); unknown names sort last.
+pub fn ppr_element_sort_index(name: str) -> u64 {
+    let order = [
+        "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl",
+        "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens",
+        "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN",
+        "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing",
+        "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
+        "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange",
+    ]
+    for i in 0..order.len() {
+        if order[i] == name { return i }
+    }
+    order.len()
+}
+
+pub fn build_paragraph_properties(
+    mut d: html_to_docx.docx_document.Docx,
+    attributes: html_to_docx.js.Val,
+    docx_document_instance: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let paragraph_properties = d.w_ele(f, "pPr")?
+    // Children are collected first and imported in spec order at the end.
+    let children: Vec<Child> = []
+
+    if docx_document_instance.truthy() && d.heap.get(docx_document_instance.clone(), "direction") == html_to_docx.js.str_val("rtl") {
+        let bidi_f = d.w_fragment()?
+        let _ = d.w_ele(bidi_f, "bidi")?
+        children.push(Child { name: "bidi".clone(), fragment: bidi_f })
+        let rtl_f = d.w_fragment()?
+        let rtl = d.w_ele(rtl_f, "rtl")?
+        d.w_att_str(rtl, "val", "1")?
+        children.push(Child { name: "rtl".clone(), fragment: rtl_f })
+    }
+
+    if attributes is .Object(_) && d.heap.class_of(attributes.clone()) == .Plain {
+        let paragraph_borders: html_to_docx.js.Val = .Null
+        let is_checklist_paragraph = d.heap.get(attributes.clone(), "checklist").truthy()
+        let keys = d.heap.keys(attributes.clone())
+        for key in keys {
+            match key {
+                "checklist" => {
+                    let checklist = d.heap.get(attributes.clone(), "checklist")
+                    let level = d.heap.get(checklist.clone(), "level")
+                    let checklist_left = checklist_indent_left(d.heap, level, docx_document_instance.clone())
+                    let left_text = d.heap.text(checklist_left)
+                    if d.heap.get(attributes.clone(), "isContinuation").truthy() {
+                        let ind_f = d.w_fragment()?
+                        let ind = d.w_ele(ind_f, "ind")?
+                        d.w_att_str(ind, "left", left_text)?
+                        d.w_att_str(ind, "hanging", "0")?
+                        children.push(Child { name: "ind".clone(), fragment: ind_f })
+                    } else {
+                        let tabs_f = d.w_fragment()?
+                        let tabs = d.w_ele(tabs_f, "tabs")?
+                        let tab = d.w_ele(tabs, "tab")?
+                        d.w_att_str(tab, "val", "left")?
+                        d.w_att_str(tab, "pos", left_text.clone())?
+                        children.push(Child { name: "tabs".clone(), fragment: tabs_f })
+                        let ind_f = d.w_fragment()?
+                        let ind = d.w_ele(ind_f, "ind")?
+                        d.w_att_str(ind, "left", left_text)?
+                        let hanging = d.heap.text(checklist_hanging(d.heap, docx_document_instance.clone()))
+                        d.w_att_str(ind, "hanging", hanging)?
+                        children.push(Child { name: "ind".clone(), fragment: ind_f })
+                    }
+                    d.heap.delete(attributes.clone(), "checklist")
+                },
+                "numbering" => {
+                    if d.heap.get(attributes.clone(), "isContinuation").truthy() {
+                        let indent_level = d.heap.get(attributes.clone(), "indentLevel")
+                        let level: html_to_docx.js.Val = if indent_level.truthy() { indent_level } else { .Num { value: 0.0 } }
+                        let ind_f = build_list_continuation_indent(mut d, level, docx_document_instance.clone())?
+                        children.push(Child { name: "ind".clone(), fragment: ind_f })
+                    } else {
+                        let numbering = d.heap.get(attributes.clone(), "numbering")
+                        let level_id = d.heap.get(numbering.clone(), "levelId")
+                        let numbering_id = d.heap.get(numbering, "numberingId")
+                        let num_pr = build_numbering_properties(mut d, level_id, numbering_id)?
+                        children.push(Child { name: "numPr".clone(), fragment: num_pr })
+                    }
+                    d.heap.delete(attributes.clone(), "numbering")
+                },
+                "textAlign" => {
+                    let value = d.heap.get(attributes.clone(), "textAlign")
+                    let jc = build_horizontal_alignment(mut d, value)?
+                    children.push(Child { name: "jc".clone(), fragment: jc })
+                    d.heap.delete(attributes.clone(), "textAlign")
+                },
+                "backgroundColor" => {
+                    if d.heap.get(attributes.clone(), "display") == html_to_docx.js.str_val("block") {
+                        let color = d.heap.get(attributes.clone(), "backgroundColor")
+                        let shd = build_shading(mut d, color)?
+                        children.push(Child { name: "shd".clone(), fragment: shd })
+                        let merged = d.heap.clone_deep(html_to_docx.constants.paragraph_borders_object(mut d.heap))
+                        d.heap.assign(merged.clone(), paragraph_borders.clone())
+                        paragraph_borders = merged
+                        d.heap.delete(attributes.clone(), "backgroundColor")
+                    }
+                },
+                "paragraphBorders" => {
+                    let merged = d.heap.spread(paragraph_borders.clone())
+                    d.heap.assign(merged.clone(), d.heap.get(attributes.clone(), "paragraphBorders"))
+                    paragraph_borders = merged
+                    d.heap.delete(attributes.clone(), "paragraphBorders")
+                },
+                "paragraphMark" => {
+                    let mark = d.heap.get(attributes.clone(), "paragraphMark")
+                    let rpr = build_run_properties(mut d, mark)?
+                    sort_rpr_children(mut d, rpr)?
+                    children.push(Child { name: "rPr".clone(), fragment: rpr })
+                    d.heap.delete(attributes.clone(), "paragraphMark")
+                },
+                "paragraphStyle" => {
+                    let style = d.heap.get(attributes.clone(), "paragraphStyle")
+                    let style_f = build_pstyle(mut d, style)?
+                    children.push(Child { name: "pStyle".clone(), fragment: style_f })
+                    d.heap.delete(attributes.clone(), "paragraphStyle")
+                },
+                "indentation" => {
+                    if !is_checklist_paragraph {
+                        let indentation = d.heap.get(attributes.clone(), "indentation")
+                        let left = d.heap.get(indentation.clone(), "left")
+                        let right = d.heap.get(indentation.clone(), "right")
+                        let first_line = d.heap.get(indentation, "firstLine")
+                        let ind_f = build_indentation(mut d, left, right, first_line)?
+                        children.push(Child { name: "ind".clone(), fragment: ind_f })
+                    }
+                    d.heap.delete(attributes.clone(), "indentation")
+                },
+                "textDecoration" => {
+                    let decoration = d.heap.get(attributes.clone(), "textDecoration")
+                    let dec_f = build_text_decoration(mut d, decoration)?
+                    children.push(Child { name: "textDecoration".clone(), fragment: dec_f })
+                },
+                "pageBreakBefore" => {
+                    let pbb_f = d.w_fragment()?
+                    let _ = d.w_ele(pbb_f, "pageBreakBefore")?
+                    children.push(Child { name: "pageBreakBefore".clone(), fragment: pbb_f })
+                    d.heap.delete(attributes.clone(), "pageBreakBefore")
+                },
+                _ => {},
+            }
+        }
+
+        if paragraph_borders.truthy() {
+            let any_side = false
+            for side in PARAGRAPH_BORDER_SIDES {
+                if d.heap.get(paragraph_borders.clone(), side).truthy() { any_side = true }
+            }
+            if any_side {
+                let pbd = build_paragraph_border(mut d, paragraph_borders.clone())?
+                children.push(Child { name: "pBdr".clone(), fragment: pbd })
+            }
+        }
+
+        let line_height = d.heap.get(attributes.clone(), "lineHeight")
+        let before = d.heap.get(attributes.clone(), "beforeSpacing")
+        let after = d.heap.get(attributes.clone(), "afterSpacing")
+        let line_rule = d.heap.get(attributes.clone(), "lineRule")
+        let spacing = build_spacing(mut d, line_height, before, after, line_rule)?
+        d.heap.delete(attributes.clone(), "lineHeight")
+        d.heap.delete(attributes.clone(), "lineRule")
+        d.heap.delete(attributes.clone(), "beforeSpacing")
+        d.heap.delete(attributes.clone(), "afterSpacing")
+        children.push(Child { name: "spacing".clone(), fragment: spacing })
+    }
+
+    let order: Vec<u64> = []
+    for i in 0..children.len() { order.push(i) }
+    let i: u64 = 1
+    while i < order.len() {
+        let current = order[i]
+        let current_slot = ppr_element_sort_index(children[current].name.clone())
+        let j = i
+        while j > 0 {
+            let previous = order[j - 1]
+            let previous_slot = ppr_element_sort_index(children[previous].name.clone())
+            if previous_slot > current_slot {
+                order[j] = previous
+                j -= 1
+            } else {
+                break
+            }
+        }
+        order[j] = current
+        i += 1
+    }
+    for index in order { d.import(paragraph_properties, children[index].fragment)? }
+    paragraph_properties
+}
+
+// ---------------------------------------------------------------- the paragraph
+
+pub fn build_paragraph(
+    mut d: html_to_docx.docx_document.Docx,
+    v_node: html_to_docx.js.Val,
+    attributes: html_to_docx.js.Val,
+) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    if paragraph_tag(d.heap, v_node.clone()) == "hr" && html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) && paragraph_browser_layout(d.heap, d.this.clone()) {
+        let rule = horizontal_rule_paragraph(mut d.heap, v_node.clone(), attributes.clone(), d.this.clone())
+        let rule_v_node = d.heap.get(rule.clone(), "vNode")
+        let rule_attributes = d.heap.get(rule, "attributes")
+        return build_paragraph(mut d, rule_v_node, rule_attributes)?
+    }
+    let p_fragment = d.w_fragment()?
+    let paragraph = d.w_ele(p_fragment, "p")?
+    let options = d.heap.object()
+    d.heap.set(options.clone(), "isParagraph", .Bool { value: true })
+    let modified = modified_style_attributes_builder(mut d.heap, d.this.clone(), v_node.clone(), attributes.clone(), options)
+
+    // Checklist item: strike checked items marked data-strike and start with the checkbox.
+    let checklist: html_to_docx.js.Val = if attributes.truthy() {
+        d.heap.get(attributes.clone(), "checklist")
+    } else {
+        .Undefined
+    }
+    let checklist_item: html_to_docx.js.Val = if checklist.truthy() { checklist } else { .Null }
+    if checklist_item.truthy() && d.heap.get(checklist_item.clone(), "strike").truthy() {
+        d.heap.set(modified.clone(), "strike", .Bool { value: true })
+    }
+    let checklist_marker_runs: Vec<html_to_docx.xml.Node> = []
+    if checklist_item.truthy() && !d.heap.get(attributes.clone(), "isContinuation").truthy() {
+        let checked = d.heap.get(checklist_item.clone(), "checked")
+        let font_size = d.heap.get(modified.clone(), "fontSize")
+        let symbol_font = if d.this.truthy() {
+            d.heap.get(d.heap.get(d.this.clone(), "symbolFont"), "checkbox")
+        } else {
+            let defaults = html_to_docx.constants.default_symbol_font(mut d.heap)
+            d.heap.get(defaults, "checkbox")
+        }
+        checklist_marker_runs = build_checklist_marker_runs(mut d, checked, font_size, symbol_font)?
+    }
+    if !checklist_marker_runs.is_empty() && d.this.truthy() {
+        let _ = d.register_symbol_font("checkbox")
+    }
+
+    // A paragraph that names its own font or size puts them on its mark too.
+    let own_style: html_to_docx.js.Val = .Null
+    if html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) {
+        let properties = d.heap.get(v_node.clone(), "properties")
+        if properties.truthy() {
+            let style = d.heap.get(properties, "style")
+            if style.truthy() { own_style = style }
+        }
+    }
+    if !own_style.truthy() { own_style = d.heap.object() }
+    let own_has_font = d.heap.get(own_style.clone(), "font-family").truthy() || d.heap.get(own_style, "font-size").truthy()
+    if paragraph_browser_layout(d.heap, d.this.clone()) && own_has_font {
+        let paragraph_mark = d.heap.object()
+        for key in ["font", "fontSize", "strong", "i", "u", "strike", "color", "textDecoration"] {
+            let value = d.heap.get(modified.clone(), key)
+            if !(value is .Undefined) { d.heap.set(paragraph_mark.clone(), key, value) }
+        }
+        d.heap.set(modified.clone(), "paragraphMark", paragraph_mark)
+    }
+
+    // Images in paragraphs need spacing attributes to render correctly.
+    if html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) {
+        let children_value = d.heap.get(v_node.clone(), "children")
+        if children_value.truthy() {
+            let has_image = false
+            for child in d.heap.items(children_value) {
+                if d.heap.get(child, "tagName") == html_to_docx.js.str_val("img") { has_image = true; break }
+            }
+            if has_image {
+                if !d.heap.get(modified.clone(), "lineHeight").truthy() { d.heap.set(modified.clone(), "lineHeight", .Num { value: 240.0 }) }
+                if !d.heap.get(modified.clone(), "beforeSpacing").truthy() { d.heap.set(modified.clone(), "beforeSpacing", .Num { value: 0.0 }) }
+                if !d.heap.get(modified.clone(), "afterSpacing").truthy() { d.heap.set(modified.clone(), "afterSpacing", .Num { value: 0.0 }) }
+            }
+        }
+    }
+
+    let paragraph_properties = build_paragraph_properties(mut d, modified.clone(), d.this.clone())?
+    d.import(paragraph, paragraph_properties)?
+    for marker_run in checklist_marker_runs { d.import(paragraph, marker_run)? }
+
+    let is_vnode = html_to_docx.vdom.is_vnode(d.heap, v_node.clone())
+    let has_children = html_to_docx.vnode.vnode_has_children(d.heap, v_node.clone())
+    if is_vnode && has_children && !html_to_docx.math.is_equation(d.heap, v_node.clone(), d.this.clone()) {
+        let tag = paragraph_tag(d.heap, v_node.clone())
+        let is_inline = match tag.clone() {
+            "span" | "strong" | "b" | "em" | "i" | "u" | "ins" | "strike" | "del" | "s" | "sub" | "sup" | "mark" | "a" | "code" | "pre" => true,
+            _ => false,
+        }
+        if is_inline {
+            let runs = build_run_or_hyper_link(mut d, v_node.clone(), modified.clone())?
+            paragraph_import_runs(mut d, paragraph, runs)?
+        } else if tag == "blockquote" {
+            let runs = build_run(mut d, v_node.clone(), attributes.clone())?
+            paragraph_import_runs(mut d, paragraph, runs)?
+        } else {
+            let children_value = d.heap.get(v_node.clone(), "children")
+            let child_nodes = d.heap.items(children_value)
+            for child in child_nodes {
+                let child_tag = paragraph_tag(d.heap, child.clone())
+                if child_tag == "img" {
+                    let child_properties = d.heap.get(child.clone(), "properties")
+                    let image_source = d.heap.get(child_properties, "src")
+                    let result = process_image_source(mut d, child.clone(), image_source, "BUILDPARAGRAPH")?
+                    if !result.truthy() { continue }
+                    let image_properties = d.heap.get(result.clone(), "imageProperties")
+                    if !d.heap.get(modified.clone(), "maximumWidth").truthy() {
+                        d.heap.set(modified.clone(), "maximumWidth", d.heap.get(d.this.clone(), "availableDocumentSpace"))
+                    }
+                    if !d.heap.get(modified.clone(), "maximumHeight").truthy() {
+                        d.heap.set(modified.clone(), "maximumHeight", d.heap.get(d.this.clone(), "availableDocumentHeight"))
+                    }
+                    d.heap.set(modified.clone(), "originalWidth", d.heap.get(image_properties.clone(), "width"))
+                    d.heap.set(modified.clone(), "originalHeight", d.heap.get(image_properties, "height"))
+                    compute_image_dimensions(mut d.heap, child.clone(), modified.clone(), paragraph_browser_layout(d.heap, d.this.clone()))
+                }
+                let run_attributes: html_to_docx.js.Val = if child_tag == "img" && html_to_docx.vdom.is_vnode(d.heap, child.clone()) {
+                    let spread = d.heap.spread(modified.clone())
+                    d.heap.set(spread.clone(), "type", .Str { value: "picture".clone() })
+                    let alt = d.heap.get(d.heap.get(child.clone(), "properties"), "alt")
+                    d.heap.set(spread.clone(), "description", alt)
+                    spread
+                } else {
+                    modified.clone()
+                }
+                let runs = build_run_or_hyper_link(mut d, child.clone(), run_attributes)?
+                paragraph_import_runs(mut d, paragraph, runs)?
+            }
+        }
+    } else {
+        if is_vnode && paragraph_tag(d.heap, v_node.clone()) == "img" {
+            let properties = d.heap.get(v_node.clone(), "properties")
+            let image_source = d.heap.get(properties, "src")
+            let result = process_image_source(mut d, v_node.clone(), image_source, "BUILDPARAGRAPH-VNODE")?
+            if !result.truthy() { return paragraph }
+            let image_properties = d.heap.get(result.clone(), "imageProperties")
+            if !d.heap.get(modified.clone(), "maximumWidth").truthy() {
+                d.heap.set(modified.clone(), "maximumWidth", d.heap.get(d.this.clone(), "availableDocumentSpace"))
+            }
+            if !d.heap.get(modified.clone(), "maximumHeight").truthy() {
+                d.heap.set(modified.clone(), "maximumHeight", d.heap.get(d.this.clone(), "availableDocumentHeight"))
+            }
+            d.heap.set(modified.clone(), "originalWidth", d.heap.get(image_properties.clone(), "width"))
+            d.heap.set(modified.clone(), "originalHeight", d.heap.get(image_properties, "height"))
+            compute_image_dimensions(mut d.heap, v_node.clone(), modified.clone(), paragraph_browser_layout(d.heap, d.this.clone()))
+        }
+        let runs = build_run_or_runs(mut d, v_node.clone(), modified.clone())?
+        paragraph_import_runs(mut d, paragraph, runs)?
+    }
+
+    if d.heap.get(modified.clone(), "pageBreakAfter").truthy() {
+        let break_f = d.w_fragment()?
+        let run = d.w_ele(break_f, "r")?
+        let br = d.w_ele(run, "br")?
+        d.w_att_str(br, "type", "page")?
+        d.import(paragraph, break_f)?
+        d.heap.delete(modified.clone(), "pageBreakAfter")
+    }
+    paragraph
+}

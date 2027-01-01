@@ -1,0 +1,1009 @@
+/// A port of src/helpers/css-resolver.js: folds CSS style sheets into each matched element's
+/// inline `style`, before the HTML becomes the virtual DOM. css-tree and css-select are ported in
+/// css_tree.blood and css_select.blood.
+namespace html_to_docx.css_resolver
+
+priv const STEPS_PER_NODE: f64 = 20000.0
+priv const MOST_STEPS: f64 = 50000000.0
+priv const CHARACTERS_PER_NODE: f64 = 500.0
+priv const LONGEST_SELECTOR: u64 = 2000
+priv const FEWEST_CHARACTERS: f64 = 100000.0
+priv const MOST_CHARACTERS: f64 = 5000000.0
+priv const ERROR_COST: f64 = 100000000.0
+priv const PAPER: str = "ffffff"
+priv const INK: str = "000000"
+priv const CONTRAST_FOR_LOST_COLOR: f64 = 3.0
+
+// ---------------------------------------------------------------- small scanners
+
+priv fn lowercase(s: str) -> str { std.text.lower(s) }
+
+priv fn is_word_char(c: u32) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+priv fn is_colorless(s: str) -> bool {
+    let l = lowercase(s.clone())
+    l == "transparent" || l == "auto"
+}
+
+priv fn opt_truthy(v: Option<str>) -> bool {
+    match v {
+        .Some(s) => !s.is_empty(),
+        .None => false,
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+priv fn ascii_eq_ci(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    let mut_i = 0
+    while mut_i < word.len() {
+        if ascii_lower_byte(s.byte(at + mut_i)) != ascii_lower_byte(word.byte(mut_i)) { return false }
+        mut_i += 1
+    }
+    true
+}
+
+/// `/^(none|transparent|auto)\b/i.test(text)`
+priv fn starts_with_color_keyword(text: str) -> bool {
+    let l = lowercase(text.clone())
+    if l.starts_with("none") {
+        if l.len() == 4 { return true }
+        return !is_word_char(std.text.decode_char(l, 4).c)
+    }
+    if l.starts_with("transparent") {
+        if l.len() == 11 { return true }
+        return !is_word_char(std.text.decode_char(l, 11).c)
+    }
+    if l.starts_with("auto") {
+        if l.len() == 4 { return true }
+        return !is_word_char(std.text.decode_char(l, 4).c)
+    }
+    false
+}
+
+priv fn keyword_is(text: str, word: str) -> bool {
+    lowercase(text.clone()) == word
+}
+
+/// `/^(inherit|initial|unset|revert|revert-layer)$/i`
+priv fn is_css_wide_keyword(text: str) -> bool {
+    let l = lowercase(text.clone())
+    l == "inherit" || l == "initial" || l == "unset" || l == "revert" || l == "revert-layer"
+}
+
+/// `/^(none|inherit|initial|unset|revert|revert-layer)$/i`
+priv fn is_no_background(text: str) -> bool {
+    keyword_is(text.clone(), "none".clone()) || is_css_wide_keyword(text)
+}
+
+/// unreadableValue: `;|\b(var|calc|min|max|clamp|env)\(|^(inherit|initial|unset|revert|revert-layer)$`
+priv fn is_unreadable_value(text: str) -> bool {
+    if is_css_wide_keyword(text.clone()) { return true }
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 59 { return true } // ;
+        let c = text.byte(i).to_u64()
+        let prev_word = if i == 0 { false } else {
+            let at = text.floor_char_boundary(i - 1)
+            is_word_char(std.text.decode_char(text, at).c)
+        }
+        if !prev_word {
+            for kw in ["var", "calc", "min", "max", "clamp", "env"] {
+                let len = kw.len()
+                if i + len < text.len() && ascii_eq_ci(text, i, kw) && text.byte(i + len) == 40 {
+                    return true
+                }
+            }
+        }
+        let d = std.text.decode_char(text, i)
+        i += d.len
+    }
+    false
+}
+
+// ---------------------------------------------------------------- colors
+
+priv fn hex_value_byte(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { .Some((b - 48).to_u32()) }
+    else if b >= 97 && b <= 102 { .Some((b - 87).to_u32()) }
+    else if b >= 65 && b <= 70 { .Some((b - 55).to_u32()) }
+    else { .None }
+}
+
+priv fn hex_digit_char(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let at = v & 15
+    digits[at..at + 1].clone()
+}
+
+priv fn hex_pair(v: u64) -> str {
+    let hi = hex_digit_char(v >> 4)
+    let lo = hex_digit_char(v & 15)
+    "${hi}${lo}"
+}
+
+priv fn all_hex(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        if hex_value_byte(s.byte(i)) is .None { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn parse_hex_str(s: str) -> f64 {
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let d = match hex_value_byte(s.byte(i)) { .Some(v) => v.to_u64(), .None => 0 }
+        value = value * 16 + d
+        i += 1
+    }
+    value.to_f64()
+}
+
+priv fn strip_channel_suffix(channel: str) -> str {
+    if channel.ends_with("%") {
+        return channel[0..channel.len() - 1].clone()
+    }
+    if channel.len() >= 3 {
+        let tail = channel[channel.len() - 3..channel.len()].clone()
+        if lowercase(tail) == "deg" {
+            return channel[0..channel.len() - 3].clone()
+        }
+    }
+    channel.clone()
+}
+
+priv fn read_color_channels(channels: Vec<str>, is_hsl: bool) -> Option<str> {
+    if channels.len() < 3 { return .None }
+    let first_ch = channels[0].clone()
+    let second_ch = channels[1].clone()
+    let third_ch = channels[2].clone()
+    let alpha_ch = if channels.len() > 3 { channels[3].clone() } else { "1".clone() }
+    let first = html_to_docx.js.text_number(strip_channel_suffix(first_ch.clone()))
+    if first_ch.ends_with("%") {
+        if !is_hsl { first = first * 255.0 / 100.0 }
+    }
+    let second = html_to_docx.js.text_number(strip_channel_suffix(second_ch.clone()))
+    if second_ch.ends_with("%") {
+        if !is_hsl { second = second * 255.0 / 100.0 }
+    }
+    let third = html_to_docx.js.text_number(strip_channel_suffix(third_ch.clone()))
+    if third_ch.ends_with("%") {
+        if !is_hsl { third = third * 255.0 / 100.0 }
+    }
+    let alpha = html_to_docx.js.text_number(strip_channel_suffix(alpha_ch.clone()))
+    if alpha_ch.ends_with("%") { alpha = alpha / 100.0 }
+    if !std.f64.is_finite(first) || !std.f64.is_finite(second)
+        || !std.f64.is_finite(third) || !std.f64.is_finite(alpha) {
+        return .None
+    }
+    if alpha <= 0.0 { return .Some("transparent".clone()) }
+    let rgb: Vec<f64> = if is_hsl {
+        let hex = html_to_docx.color_conversion.hsl_to_hex(first, second, third)
+        let out: Vec<f64> = []
+        let i: u64 = 0
+        while i + 1 < hex.len() {
+            out.push(parse_hex_str(hex[i..i + 2].clone()))
+            i += 2
+        }
+        out
+    } else {
+        let out: Vec<f64> = []
+        out.push(first)
+        out.push(second)
+        out.push(third)
+        out
+    }
+    let opacity = if alpha < 1.0 { alpha } else { 1.0 }
+    let out = "#"
+    for channel in rgb {
+        let c = channel
+        if c < 0.0 { c = 0.0 }
+        if c > 255.0 { c = 255.0 }
+        let on_paper = c * opacity + 255.0 * (1.0 - opacity)
+        let floored = std.f64.floor(on_paper)
+        let iv = if floored < 0.0 { 0u64 } else if floored > 255.0 { 255u64 } else { floored.to_u64() }
+        out.push(hex_pair(iv))
+    }
+    .Some(out)
+}
+
+priv fn split_color_channels(inner: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    let running = true
+    while i <= inner.len() && running {
+        let at_end = i == inner.len()
+        let delim = at_end
+        if !at_end {
+            let d = std.text.decode_char(inner, i)
+            let c: u32 = d.c
+            if c == 44 || c == 47 || html_to_docx.js.is_space(c) { delim = true }
+            if !delim { i += d.len; continue }
+        }
+        if i > start { out.push(inner[start..i].clone()) }
+        if at_end { running = false } else {
+            let d = std.text.decode_char(inner, i)
+            i += d.len
+            start = i
+        }
+    }
+    out
+}
+
+priv fn parse_color_function(text: str) -> Option<str> {
+    if text.is_empty() || text.byte(text.len() - 1) != 41 { return .None }
+    let pos: u64 = 0
+    let is_hsl = false
+    if ascii_eq_ci(text, 0, "rgb") {
+        pos = 3
+        is_hsl = false
+    } else if ascii_eq_ci(text, 0, "hsl") {
+        pos = 3
+        is_hsl = true
+    } else {
+        return .None
+    }
+    if pos < text.len() && (text.byte(pos) == 97 || text.byte(pos) == 65) { pos += 1 }
+    if pos >= text.len() || text.byte(pos) != 40 { return .None }
+    let inner = text[pos + 1..text.len() - 1].clone()
+    // JavaScript's `.` does not match line terminators.
+    for c in inner.chars() {
+        let u: u32 = c
+        if u == 10 || u == 13 || u == 0x2028 || u == 0x2029 { return .None }
+    }
+    let channels = split_color_channels(inner)
+    read_color_channels(channels, is_hsl)
+}
+
+priv fn read_color_part(tree: html_to_docx.css_tree.Tree, id: u64) -> Option<str> {
+    let text = html_to_docx.css_tree.generate(tree, id)
+    let kind = tree.nodes[id].kind
+    if kind == .Identifier {
+        let lower = lowercase(text.clone())
+        if is_colorless(lower.clone()) { return .Some(lower) }
+        if html_to_docx.color_conversion.is_color_code(text.clone()) { return .Some(text) }
+        return .None
+    }
+    if kind == .Hash {
+        if text.len() == 4 || text.len() == 7 {
+            if text.starts_with("#") && all_hex(text[1..text.len()].clone()) {
+                return .Some(text)
+            }
+        }
+        if text.starts_with("#") && (text.len() == 5 || text.len() == 9) && all_hex(text[1..text.len()].clone()) {
+            let digits = text[1..text.len()].clone()
+            let channels: Vec<str> = []
+            if digits.len() == 4 {
+                let i: u64 = 0
+                while i < 4 {
+                    let d = match hex_value_byte(digits.byte(i)) { .Some(v) => v.to_u64(), .None => 0 }
+                    channels.push(html_to_docx.js.number_text((d * 17).to_f64()))
+                    i += 1
+                }
+            } else {
+                let i: u64 = 0
+                while i < 8 {
+                    let pair = digits[i..i + 2].clone()
+                    channels.push(html_to_docx.js.number_text(parse_hex_str(pair)))
+                    i += 2
+                }
+            }
+            if channels.len() == 4 {
+                let alpha = html_to_docx.js.text_number(channels[3].clone()) / 255.0
+                channels[3] = html_to_docx.js.number_text(alpha)
+            }
+            return read_color_channels(channels, false)
+        }
+        return .None
+    }
+    parse_color_function(text)
+}
+
+priv fn read_color(
+    tree: html_to_docx.css_tree.Tree,
+    property: str,
+    value_id: u64,
+) -> Option<str> {
+    if property == "background" {
+        if lowercase(html_to_docx.css_tree.generate(tree, value_id)) == "none" {
+            return .Some("transparent".clone())
+        }
+    }
+    let parts: Vec<u64> = if tree.nodes[value_id].kind == .Value {
+        tree.nodes[value_id].children.clone()
+    } else {
+        []
+    }
+    if property != "background" && parts.len() != 1 { return .None }
+    let colors: Vec<str> = []
+    for part in parts {
+        match read_color_part(tree, part) {
+            .Some(c) => if !c.is_empty() { colors.push(c) },
+            .None => {}
+        }
+    }
+    for c in colors.clone() {
+        if !is_colorless(c.clone()) { return .Some(c.clone()) }
+    }
+    if colors.len() > 0 { return .Some(colors[0].clone()) }
+    .None
+}
+
+// ---------------------------------------------------------------- declarations and rules
+
+pub struct DeclInfo {
+    pub property: str,
+    pub value: Option<str>,
+    pub important: bool,
+    pub loses_color: bool,
+    pub loses_background: bool,
+}
+
+priv fn is_color_property(property: str) -> bool {
+    property == "color" || property == "background-color" || property == "background"
+}
+
+priv fn is_background_property(property: str) -> bool {
+    property == "background" || property == "background-color" || property == "background-image"
+}
+
+priv fn declarations_of(tree: html_to_docx.css_tree.Tree, block_id: u64) -> Vec<DeclInfo> {
+    let out: Vec<DeclInfo> = []
+    let children = tree.nodes[block_id].children.clone()
+    for child in children {
+        if tree.nodes[child].kind != .Declaration { continue }
+        let property = lowercase(tree.nodes[child].property.clone())
+        let value_id = match tree.nodes[child].value_node {
+            .Some(v) => v,
+            .None => continue,
+        }
+        let text = html_to_docx.js.trim(html_to_docx.css_tree.generate(tree, value_id))
+        let unreadable = property.starts_with("--") || is_unreadable_value(text.clone())
+        let plain: Option<str> = if unreadable { .None } else { .Some(text.clone()) }
+        let value = if is_color_property(property.clone()) {
+            read_color(tree, property.clone(), value_id)
+        } else {
+            plain
+        }
+        match value {
+            .Some(s) => if s.is_empty() { value = .None },
+            .None => {}
+        }
+        let loses_color = property == "color" && !opt_truthy(value.clone())
+        let loses_background = is_background_property(property.clone())
+            && !is_no_background(text.clone())
+            && (!opt_truthy(value.clone()) || property == "background-image")
+        out.push(DeclInfo {
+            property: property, value: value,
+            important: tree.nodes[child].important,
+            loses_color: loses_color, loses_background: loses_background,
+        })
+    }
+    out
+}
+
+/// `parseStylesheet(cssText)` returns the tree, or undefined when its error budget is exhausted.
+priv fn parse_stylesheet_tree(css: str) -> Option<html_to_docx.css_tree.Tree> {
+    let parsed = html_to_docx.css_tree.parse(css.clone())
+    if parsed.failed { return .None }
+    let lines: f64 = 1.0 + count_line_breaks(css.clone()).to_f64()
+    let steps = html_to_docx.js.length(css.clone()).to_f64() + 20.0 * lines
+    if parsed.errors > 0 {
+        let left = ERROR_COST - parsed.errors.to_f64() * steps
+        if left < 0.0 { return .None }
+    }
+    .Some(parsed.tree)
+}
+
+priv fn count_line_breaks(css: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < css.len() {
+        let b = css.byte(i)
+        if b == 10 || b == 13 || b == 12 { n += 1 }
+        i += 1
+    }
+    n
+}
+
+@derive(Copy)
+pub struct Spec { pub a: i64, pub b: i64, pub c: i64 }
+
+pub struct RuleInfo {
+    pub selector: str,
+    pub spec: Spec,
+    pub declarations: Vec<DeclInfo>,
+    pub loses_color: bool,
+    pub loses_background: bool,
+}
+
+priv fn can_match(tree: html_to_docx.css_tree.Tree, selector_id: u64, names: std.Set<str>) -> bool {
+    let children = tree.nodes[selector_id].children.clone()
+    for id in children {
+        let kind = tree.nodes[id].kind
+        let name = tree.nodes[id].name.clone()
+        let candidate: str = if kind == .TypeSelector {
+            if name == "*" { continue }
+            if name.contains("\\") { continue }
+            lowercase(name)
+        } else if kind == .ClassSelector {
+            if name.contains("\\") { continue }
+            ".$name"
+        } else if kind == .IdSelector {
+            if name.contains("\\") { continue }
+            "#$name"
+        } else {
+            continue
+        }
+        if !names.contains(candidate) { return false }
+    }
+    true
+}
+
+priv fn specificity_of(tree: html_to_docx.css_tree.Tree, selector_id: u64) -> Spec {
+    let a: i64 = 0
+    let b: i64 = 0
+    let c: i64 = 0
+    let children = tree.nodes[selector_id].children.clone()
+    for id in children {
+        let kind = tree.nodes[id].kind
+        let name = tree.nodes[id].name.clone()
+        if kind == .TypeSelector && name == "*" { continue }
+        if kind == .PseudoClassSelector && name == "where" { continue }
+        if kind == .IdSelector { a += 1 }
+        else if kind == .ClassSelector || kind == .AttributeSelector || kind == .PseudoClassSelector { b += 1 }
+        else if kind == .TypeSelector || kind == .PseudoElementSelector { c += 1 }
+    }
+    Spec { a: a, b: b, c: c }
+}
+
+priv fn read_rules(css_text: str, names: std.Set<str>) -> Vec<RuleInfo> {
+    let tree = match parse_stylesheet_tree(css_text) {
+        .Some(t) => t,
+        .None => return [],
+    }
+    let out: Vec<RuleInfo> = []
+    let top = tree.nodes[0].children.clone()
+    for node in top {
+        if tree.nodes[node].kind != .Rule { continue }
+        let prelude = match tree.nodes[node].prelude { .Some(p) => p, .None => continue }
+        if tree.nodes[prelude].kind != .SelectorList { continue }
+        let block = match tree.nodes[node].block { .Some(b) => b, .None => continue }
+        let all = declarations_of(tree, block)
+        let loses_color = false
+        let loses_background = false
+        let declarations: Vec<DeclInfo> = []
+        for d in all.clone() {
+            if d.loses_color { loses_color = true }
+            if d.loses_background { loses_background = true }
+            if opt_truthy(d.value.clone()) { declarations.push(d.clone()) }
+        }
+        if declarations.len() == 0 && !loses_color && !loses_background { continue }
+        let selectors = tree.nodes[prelude].children.clone()
+        for sel in selectors {
+            if !can_match(tree, sel, names) { continue }
+            let selector = html_to_docx.css_tree.generate(tree, sel)
+            if html_to_docx.js.length(selector.clone()) > LONGEST_SELECTOR { continue }
+            let spec = specificity_of(tree, sel)
+            out.push(RuleInfo {
+                selector: selector, spec: spec, declarations: declarations.clone(),
+                loses_color: loses_color, loses_background: loses_background,
+            })
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- style layers
+
+pub struct Layers {
+    pub normal: std.OrderedMap<str, str>,
+    pub important: std.OrderedMap<str, str>,
+    pub lost_color: bool,
+    pub lost_background: bool,
+}
+
+priv fn new_layers() -> Layers {
+    Layers {
+        normal: std.OrderedMap.new<str, str>(),
+        important: std.OrderedMap.new<str, str>(),
+        lost_color: false, lost_background: false,
+    }
+}
+
+priv fn is_shorthand(property: str) -> bool {
+    property == "margin" || property == "padding" || property == "background"
+        || property == "text-decoration" || property == "border"
+        || property == "border-top" || property == "border-right"
+        || property == "border-bottom" || property == "border-left"
+}
+
+priv fn is_not_border_longhand(name: str) -> bool {
+    name == "border-collapse" || name == "border-spacing" || name.ends_with("-radius")
+}
+
+priv fn remove_covered(
+    move style: std.OrderedMap<str, str>,
+    property: str,
+    value: Option<str>,
+) -> std.OrderedMap<str, str> {
+    let s = style
+    let _ = s.remove(property.clone())
+    if property == "background-color" {
+        if value is .Some(v) {
+            if v == "transparent" { let _ = s.remove("background".clone()) }
+        }
+    }
+    if is_shorthand(property.clone()) {
+        let names: Vec<str> = []
+        for k in s.keys() { names.push(k.clone()) }
+        let prefix = "$property-"
+        for name in names {
+            if name.starts_with(prefix.clone()) && !is_not_border_longhand(name.clone()) {
+                let _ = s.remove(name)
+            }
+        }
+    }
+    s
+}
+
+pub struct InlineDecl { pub text: str, pub property: str, pub value: str }
+
+pub fn inline_declarations(inline_style: str) -> Vec<InlineDecl> {
+    let out: Vec<InlineDecl> = []
+    let texts = inline_style.split(";")
+    for text in texts {
+        let colon = text.find(":") catch { _ => text.len() + 1 }
+        let property: str = ""
+        let value: str = ""
+        if colon <= text.len() {
+            property = html_to_docx.js.trim(text[0..colon].clone())
+            value = html_to_docx.js.trim(text[colon + 1..text.len()].clone())
+        } else {
+            property = html_to_docx.js.trim(text.clone())
+            value = "".clone()
+        }
+        out.push(InlineDecl { text: text.clone(), property: property, value: value })
+    }
+    out
+}
+
+pub fn is_important(value: str) -> bool {
+    if value.len() < 10 { return false }
+    if !lowercase(value.clone()).ends_with("important") { return false }
+    let at = value.len() - 9
+    while at > 0 {
+        let prev_start = value.floor_char_boundary(at - 1)
+        let d = std.text.decode_char(value, prev_start)
+        if prev_start + d.len == at && html_to_docx.js.is_space(d.c) {
+            at = prev_start
+        } else {
+            break
+        }
+    }
+    at > 0 && value.byte(at - 1) == 33
+}
+
+priv fn contains_word_ci(text: str, word: str) -> bool {
+    if word.len() == 0 || word.len() > text.len() { return false }
+    let i: u64 = 0
+    while i + word.len() <= text.len() {
+        if ascii_eq_ci(text, i, word) {
+            let before_ok = if i == 0 { true } else {
+                let d = std.text.decode_char(text, text.floor_char_boundary(i - 1))
+                !is_word_char(d.c)
+            }
+            let after_pos = i + word.len()
+            let after_ok = if after_pos >= text.len() { true } else {
+                !is_word_char(std.text.decode_char(text, after_pos).c)
+            }
+            if before_ok && after_ok { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn is_screen_css(dom: html_to_docx.htmlparser2.Dom, id: u64) -> bool {
+    let type_attr = ""
+    let media_attr = ""
+    if id < dom.nodes.len() {
+        match dom.nodes[id].attribs.get_cloned("type") { .Some(s) => type_attr = s, .None => {} }
+        match dom.nodes[id].attribs.get_cloned("media") { .Some(s) => media_attr = s, .None => {} }
+    }
+    let t = html_to_docx.js.trim(type_attr)
+    let type_ok = t.is_empty() || lowercase(t) == "text/css"
+    if !type_ok { return false }
+    let m = html_to_docx.js.trim(media_attr)
+    if m.is_empty() { return true }
+    contains_word_ci(m, "all") || contains_word_ci(m, "screen")
+}
+
+/// `extractAndStripStyleTags({ dom })`.
+pub fn extract_and_strip_style_tags(mut dom: html_to_docx.htmlparser2.Dom) -> str {
+    let costs = html_to_docx.css_select.Costs { left: 0.0, counting: false }
+    let pseudos = html_to_docx.css_select.Pseudos {
+        block_prototype: false, root_alias: .None, block_contains: false,
+    }
+    let style_nodes = html_to_docx.css_select.select_all("style".clone(), dom, 0, mut costs, pseudos) catch {
+        _ => [],
+    }
+    let texts: Vec<str> = []
+    for node in style_nodes.clone() {
+        if is_screen_css(dom, node) {
+            texts.push(html_to_docx.css_select.text_content(dom, node))
+        }
+    }
+    let css_text = std.text.join(texts, "\n")
+    for node in style_nodes {
+        html_to_docx.css_select.remove_element(mut dom, node)
+    }
+    css_text
+}
+
+priv fn spend_left(mut left: f64, steps: f64) -> bool fails { html_to_docx.css_select.SelectError } {
+    left -= steps
+    if left < 0.0 { fail .TooCostly }
+    true
+}
+
+priv fn matching_elements(
+    dom: html_to_docx.htmlparser2.Dom,
+    selector: str,
+    root: u64,
+    mut costs: html_to_docx.css_select.Costs,
+) -> Vec<u64> fails { html_to_docx.css_select.SelectError } {
+    let pseudos = html_to_docx.css_select.Pseudos {
+        block_prototype: true, root_alias: .Some("html".clone()), block_contains: true,
+    }
+    html_to_docx.css_select.select_all(selector, dom, root, mut costs, pseudos) catch {
+        html_to_docx.css_select.SelectError.TooCostly => fail .TooCostly,
+        _ => [],
+    }
+}
+
+priv fn styles_of(
+    dom: html_to_docx.htmlparser2.Dom,
+    rules: Vec<RuleInfo>,
+    root: u64,
+    node_count: u64,
+) -> std.OrderedMap<u64, Layers> fails { html_to_docx.css_select.SelectError } {
+    let steps_initial = std.num.min(STEPS_PER_NODE * node_count.to_f64(), MOST_STEPS)
+    let written_initial = std.num.min(std.num.max(CHARACTERS_PER_NODE * node_count.to_f64(), FEWEST_CHARACTERS), MOST_CHARACTERS)
+    let steps = html_to_docx.css_select.Costs { left: steps_initial, counting: true }
+    let written_left = written_initial
+    let styles = std.OrderedMap.new<u64, Layers>()
+    let order: Vec<u64> = []
+    let ri: u64 = 0
+    while ri < rules.len() {
+        order.push(ri)
+        ri += 1
+    }
+    order.sort_by { (x: u64, y: u64) -> Ordering => {
+        let l = rules[x].spec
+        let r = rules[y].spec
+        if l.a != r.a { l.a.cmp(r.a) }
+        else if l.b != r.b { l.b.cmp(r.b) }
+        else if l.c != r.c { l.c.cmp(r.c) }
+        else { x.cmp(y) }
+    } }
+    for idx in order {
+        let rule = rules[idx].clone()
+        let _ = spend_left(mut steps.left, node_count.to_f64())?
+        let matched = matching_elements(dom, rule.selector.clone(), root, mut steps)?
+        for element in matched {
+            let layers = styles.get_cloned(element) ?? new_layers()
+            for decl in rule.declarations.clone() {
+                let property = decl.property.clone()
+                let value = decl.value ?? ""
+                let style = if decl.important { layers.important.clone() } else { layers.normal.clone() }
+                let _ = spend_left(mut steps.left, style.len().to_f64())?
+                let replaced: f64 = 0.0
+                if style.contains(property.clone()) {
+                    replaced = html_to_docx.js.length(property.clone()).to_f64()
+                        + html_to_docx.js.length(style.get_cloned(property.clone()) ?? "").to_f64()
+                }
+                let write_steps = html_to_docx.js.length(property.clone()).to_f64()
+                    + html_to_docx.js.length(value.clone()).to_f64() - replaced
+                let _ = spend_left(mut written_left, write_steps)?
+                style = remove_covered(style, property.clone(), .Some(value.clone()))
+                style.insert(property.clone(), value.clone())
+                if decl.important { layers.important = style } else { layers.normal = style }
+            }
+            layers.lost_color = layers.lost_color || rule.loses_color
+            layers.lost_background = layers.lost_background || rule.loses_background
+            styles.insert(element, layers)
+        }
+    }
+    styles
+}
+
+// ---------------------------------------------------------------- contrast and final styles
+
+priv fn candidate_color(c: str) -> bool {
+    !c.is_empty() && !starts_with_color_keyword(c.clone())
+}
+
+priv fn color_from(
+    layers: Option<Layers>,
+    inline: Vec<InlineDecl>,
+    names: Vec<str>,
+) -> Option<str> {
+    match layers {
+        .Some(l) => {
+            let i = names.len()
+            while i > 0 {
+                i -= 1
+                let key = names[i].clone()
+                if l.important.contains(key.clone()) {
+                    let c = l.important.get_cloned(key) ?? ""
+                    if candidate_color(c.clone()) {
+                        return .Some(html_to_docx.color_conversion.fixup_color_code(c))
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    let ii = inline.len()
+    while ii > 0 {
+        ii -= 1
+        let entry = inline[ii].clone()
+        if names.contains(entry.property.clone()) && candidate_color(entry.value.clone()) {
+            return .Some(html_to_docx.color_conversion.fixup_color_code(entry.value.clone()))
+        }
+    }
+    match layers {
+        .Some(l) => {
+            let i = names.len()
+            while i > 0 {
+                i -= 1
+                let key = names[i].clone()
+                if l.normal.contains(key.clone()) {
+                    let c = l.normal.get_cloned(key) ?? ""
+                    if candidate_color(c.clone()) {
+                        return .Some(html_to_docx.color_conversion.fixup_color_code(c))
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    .None
+}
+
+priv fn chooses_color(layers: Option<Layers>, is_written: bool) -> bool {
+    match layers {
+        .None => false,
+        .Some(l) => is_written || l.lost_color
+            || l.normal.contains("color".clone()) || l.important.contains("color".clone()),
+    }
+}
+
+priv fn is_covers_content(name: str) -> bool {
+    match name {
+        "p" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "td" | "th" | "span" => true,
+        _ => false,
+    }
+}
+
+priv fn is_covers_own_text(name: str) -> bool {
+    match name {
+        "a" | "ul" | "ol" | "li" | "strong" | "b" | "em" | "i" | "u" | "ins" | "strike"
+        | "del" | "s" | "sub" | "sup" | "mark" | "code" => true,
+        _ => false,
+    }
+}
+
+struct ColorState {
+    written: str,
+    intended: Option<str>,
+    intended_color: Option<str>,
+    color: str,
+}
+
+priv fn keep_text_readable(
+    move styles_in: std.OrderedMap<u64, Layers>,
+    dom: html_to_docx.htmlparser2.Dom,
+    elements: Vec<u64>,
+) -> std.OrderedMap<u64, Layers> {
+    let styles = styles_in
+    let states = std.OrderedMap.new<u64, ColorState>()
+    for element in elements {
+        let layers_opt = styles.get_cloned(element)
+        let parent_state: Option<ColorState> = match dom.nodes[element].parent {
+            .Some(p) => {
+                if p < dom.nodes.len() { states.get_cloned(p) } else { .None }
+            }
+            .None => .None,
+        }
+        let around = parent_state ?? ColorState {
+            written: PAPER.clone(), intended: .Some(PAPER.clone()),
+            intended_color: .Some(INK.clone()), color: INK.clone(),
+        }
+        let style_attr = dom.nodes[element].attribs.get_cloned("style") ?? ""
+        let inline = inline_declarations(style_attr)
+        let names_bg: Vec<str> = ["background".clone(), "background-color".clone()]
+        let background = color_from(layers_opt.clone(), inline.clone(), names_bg)
+        let name = dom.nodes[element].name.clone()
+        let covers_content = is_covers_content(name.clone())
+        let is_written = covers_content || is_covers_own_text(name)
+        let written = if is_written && opt_truthy(background.clone()) {
+            background.clone() ?? around.written.clone()
+        } else {
+            around.written.clone()
+        }
+        let layers_lost_bg = match layers_opt.clone() {
+            .Some(l) => l.lost_background,
+            .None => false,
+        }
+        let intended: Option<str> = if opt_truthy(background.clone()) {
+            background.clone()
+        } else if layers_lost_bg {
+            .None
+        } else {
+            around.intended.clone()
+        }
+        let names_color: Vec<str> = ["color".clone()]
+        let own_color = color_from(layers_opt.clone(), inline.clone(), names_color)
+        let lost_color = match layers_opt.clone() {
+            .Some(l) => l.lost_color,
+            .None => false,
+        }
+        let intended_color: Option<str> = if lost_color {
+            .None
+        } else if opt_truthy(own_color.clone()) {
+            own_color.clone()
+        } else {
+            around.intended_color.clone()
+        }
+        let color = match own_color {
+            .Some(c) => c,
+            .None => around.color.clone(),
+        }
+        let needed = if lost_color { CONTRAST_FOR_LOST_COLOR } else { html_to_docx.color_conversion.MINIMUM_CONTRAST }
+        let hidden = false
+        if intended is .Some(i) && intended_color is .Some(ic) {
+            hidden = html_to_docx.color_conversion.contrast_of([ic.clone(), i.clone()]) < html_to_docx.color_conversion.MINIMUM_CONTRAST
+        }
+        let has_inline_color = false
+        for entry in inline.clone() {
+            if entry.property == "color" { has_inline_color = true }
+        }
+        if chooses_color(layers_opt.clone(), is_written) && !has_inline_color && !hidden
+            && html_to_docx.color_conversion.contrast_of([color.clone(), written.clone()]) < needed {
+            let layers = styles.get_cloned(element) ?? new_layers()
+            let _ = layers.normal.remove("color".clone())
+            let _ = layers.important.remove("color".clone())
+            color = around.color.clone()
+            if html_to_docx.color_conversion.contrast_of([color.clone(), written.clone()]) < needed {
+                let paper_c = html_to_docx.color_conversion.contrast_of([PAPER.clone(), written.clone()])
+                let ink_c = html_to_docx.color_conversion.contrast_of([INK.clone(), written.clone()])
+                color = if paper_c > ink_c { PAPER.clone() } else { INK.clone() }
+                layers.normal.insert("color".clone(), "#$color".clone())
+            }
+            styles.insert(element, layers)
+        }
+        let next_written = if covers_content { written } else { around.written.clone() }
+        let next_color = if is_written { color } else { around.color.clone() }
+        states.insert(element, ColorState {
+            written: next_written, intended: intended,
+            intended_color: intended_color, color: next_color,
+        })
+    }
+    styles
+}
+
+priv fn css_text_of(style: std.OrderedMap<str, str>) -> str {
+    let out = ""
+    for key in style.keys() {
+        let value = style.get_cloned(key.clone()) ?? ""
+        out.push("$key: $value; ")
+    }
+    out
+}
+
+priv fn split_ws_plus(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if html_to_docx.js.is_space(d.c) {
+            out.push(s[start..i].clone())
+            i += d.len
+            while i < s.len() {
+                let d2 = std.text.decode_char(s, i)
+                if !html_to_docx.js.is_space(d2.c) { break }
+                i += d2.len
+            }
+            start = i
+        } else {
+            i += d.len
+        }
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+/// `applyStylesheet({ dom, css })`: applies the style sheet, then the DOM's `<style>` tags, in place.
+pub fn apply_stylesheet(mut dom: html_to_docx.htmlparser2.Dom, css: str) {
+    let extracted = extract_and_strip_style_tags(mut dom)
+    let css_text = "${css}\n${extracted}"
+    let root: u64 = 0
+    let nodes = html_to_docx.css_select.all_nodes(dom, root)
+    let elements: Vec<u64> = []
+    for node in nodes.clone() {
+        if html_to_docx.css_select.is_tag(dom, node) { elements.push(node) }
+    }
+    let names = std.Set.new<str>()
+    for element in elements.clone() {
+        let _ = names.insert(dom.nodes[element].name.clone())
+    }
+    for element in elements.clone() {
+        let ident = dom.nodes[element].attribs.get_cloned("id") ?? "undefined"
+        let _ = names.insert("#$ident".clone())
+    }
+    for element in elements.clone() {
+        let class_attr = dom.nodes[element].attribs.get_cloned("class") ?? ""
+        for token in split_ws_plus(class_attr) {
+            let _ = names.insert(".$token".clone())
+        }
+    }
+    let rules = read_rules(css_text, names)
+    let styles = styles_of(dom, rules, root, nodes.len()) catch { _ => return }
+    let styles = keep_text_readable(styles, dom, elements.clone())
+    let keys: Vec<u64> = []
+    for k in styles.keys() { keys.push(k.clone()) }
+    for element in keys {
+        let layers = styles.get_cloned(element) ?? new_layers()
+        let normal = layers.normal.clone()
+        let important = layers.important.clone()
+        let existing = dom.nodes[element].attribs.get_cloned("style") ?? ""
+        let inline = inline_declarations(existing)
+        let inline_names = std.OrderedMap.new<str, str>()
+        for entry in inline.clone() {
+            inline_names.insert(entry.property.clone(), "".clone())
+        }
+        for entry in inline.clone() {
+            if is_shorthand(entry.property.clone()) {
+                normal = remove_covered(normal, entry.property.clone(), .None)
+            }
+            if is_important(entry.value.clone()) {
+                important = remove_covered(important, entry.property.clone(), .None)
+                if entry.property == "background-color" {
+                    let _ = important.remove("background".clone())
+                }
+            }
+        }
+        let imp_keys: Vec<str> = []
+        for k in important.keys() { imp_keys.push(k.clone()) }
+        for property in imp_keys {
+            let value = important.get_cloned(property.clone()) ?? ""
+            normal = remove_covered(normal, property.clone(), .Some(value.clone()))
+            inline_names = remove_covered(inline_names, property.clone(), .Some(value.clone()))
+        }
+        let parts: Vec<str> = []
+        for entry in inline.clone() {
+            if inline_names.contains(entry.property.clone()) || is_important(entry.value.clone()) {
+                parts.push(entry.text.clone())
+            }
+        }
+        let inline_style = std.text.join(parts, ";")
+        let style_text = css_text_of(normal.clone())
+        style_text.push(inline_style)
+        if important.len() > 0 {
+            style_text.push("; ")
+            style_text.push(css_text_of(important.clone()))
+        }
+        dom.nodes[element].attribs.insert("style".clone(), style_text)
+    }
+}

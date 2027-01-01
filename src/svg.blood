@@ -1,5 +1,301 @@
 /// A port of src/utils/svg.js.
 namespace html_to_docx.svg
 
+/// `escapeAttribute(value)`
+pub fn escape_attribute(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> str {
+    let out = std.text.Builder.with_capacity(0)
+    for c in h.text(value).chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push_char(c),
+        }
+    }
+    out.finish()
+}
+
+priv fn escape_text(text: str) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push_char(c),
+        }
+    }
+    out.finish()
+}
+
+priv fn is_non_self_closing(tag: str) -> bool {
+    for name in ["g", "title", "desc", "defs", "text"] {
+        if name == tag { return true }
+    }
+    false
+}
+
+/// `serializeVNodeToSVG(vNode, isRoot = false)`
+pub fn serialize_vnode_to_svg(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, is_root: html_to_docx.js.Val) -> str {
+    if !v_node.truthy() { return "".clone() }
+    let tag_value = h.get(v_node, "tagName")
+    if !tag_value.truthy() { return "".clone() }
+    let tag = h.text(tag_value)
+    let root = if is_root is .Undefined { false } else { is_root.truthy() }
+    let properties = h.get(v_node, "properties")
+    let attributes = h.get(properties, "attributes")
+    let style = h.get(properties, "style")
+    let out = std.text.Builder.with_capacity(0)
+    out.push_str("<${tag}")
+    if root && tag == "svg" && !h.get(attributes, "xmlns").truthy() {
+        out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"")
+    }
+    for key in h.keys(attributes) {
+        let value = h.get(attributes, key)
+        if value.truthy() {
+            out.push_str(" ${key}=\"${escape_attribute(h, value)}\"")
+        }
+    }
+    let style_keys = h.keys(style)
+    if style_keys.len() > 0 {
+        let style_string = ""
+        let first = true
+        for key in style_keys {
+            if !first { style_string.push(";") }
+            style_string.push("${key}:${h.text(h.get(style, key))}")
+            first = false
+        }
+        out.push_str(" style=\"${escape_attribute(h, .Str { value: style_string })}\"")
+    }
+    let children = h.items(h.get(v_node, "children"))
+    if children.len() == 0 {
+        if is_non_self_closing(tag.clone()) {
+            out.push_str("></${tag}>")
+        } else {
+            out.push_str(" />")
+        }
+    } else {
+        out.push_str(">")
+        for child in children {
+            if child is .Str { value: raw } {
+                out.push_str(escape_text(raw.clone()))
+            } else if h.get(child, "text").truthy() {
+                out.push_str(escape_text(h.text(h.get(child, "text"))))
+            } else if h.get(child, "tagName").truthy() {
+                out.push_str(serialize_vnode_to_svg(h, child, .Bool { value: false }))
+            }
+        }
+        out.push_str("</${tag}>")
+    }
+    out.finish()
+}
+
+priv fn parse_int_from_length(raw: str) -> f64 {
+    let filtered = std.text.Builder.with_capacity(raw.len())
+    for c in raw.chars() {
+        let u: u32 = c
+        if (u >= 48 && u <= 57) || u == 46 { filtered.push_char(c) }
+    }
+    let digits = filtered.finish()
+    if digits.is_empty() || digits.byte(0) < 48 || digits.byte(0) > 57 { return std.f64.NAN }
+    let value: f64 = 0.0
+    let i: u64 = 0
+    while i < digits.len() && digits.byte(i) >= 48 && digits.byte(i) <= 57 {
+        value = value * 10.0 + (digits.byte(i) - 48).to_f64()
+        i += 1
+    }
+    value
+}
+
+priv fn split_view_box(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    let start: u64 = 0
+    let in_token = false
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if html_to_docx.js.is_space(d.c) {
+            if in_token {
+                out.push(text[start..at].clone())
+                in_token = false
+            }
+            at += d.len
+        } else {
+            if !in_token {
+                start = at
+                in_token = true
+            }
+            at += d.len
+        }
+    }
+    if in_token { out.push(text[start..text.len()].clone()) }
+    out
+}
+
+priv fn width_truthy(value: Option<f64>) -> bool {
+    match value {
+        .Some(n) => n == n && n != 0.0,
+        .None => false,
+    }
+}
+
+/// `String.prototype.substring(0, 200)`: UTF-16 units; a cut surrogate becomes replacement.
+priv fn substring_utf16(text: str, limit: u64) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let width: u64 = if d.c > 65535 { 2 } else { 1 }
+        if units + width > limit {
+            let _ = out.push_scalar(0xfffd)
+            break
+        }
+        out.push_char(d.c)
+        units += width
+        at += d.len
+    }
+    out.finish()
+}
+
+priv fn error_display(e: html_to_docx.Error) -> str {
+    match e {
+        .Failed { message } => "Error: $message",
+        .NotImplemented => "NotImplemented".clone(),
+    }
+}
+
+priv fn build_svg_element_checked(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let image_processing = d.heap.get(d.this, "imageProcessing")
+    let option_sanitization = d.heap.get(options, "svgSanitization")
+    let document_sanitization = d.heap.get(image_processing, "svgSanitization")
+    let svg_sanitization = if option_sanitization.truthy() {
+        option_sanitization.truthy()
+    } else if document_sanitization.truthy() {
+        document_sanitization.truthy()
+    } else {
+        true
+    }
+    let verbose_logging = d.heap.get(options, "verboseLogging").truthy() || d.heap.get(image_processing, "verboseLogging").truthy()
+
+    let sanitized = v_node.clone()
+    if svg_sanitization {
+        let sanitize_options = d.heap.object()
+        d.heap.set(sanitize_options, "verboseLogging", .Bool { value: verbose_logging })
+        d.heap.set(sanitize_options, "enabled", .Bool { value: true })
+        let sanitizer_logs: Vec<html_to_docx.Log> = []
+        sanitized = html_to_docx.svg_sanitizer.sanitize_svg_vnode(mut d.heap, v_node, sanitize_options, mut sanitizer_logs)
+        let li: u64 = 0
+        while li < sanitizer_logs.len() {
+            let item = sanitizer_logs[li].clone()
+            d.log(item.level.clone(), item.message.clone())
+            li += 1
+        }
+        if !sanitized.truthy() {
+            d.log("error", "[ERROR] buildSVGElement: SVG element was blocked by sanitizer")
+            return .None
+        }
+        if verbose_logging {
+            d.log("log", "[SVG] Sanitization completed successfully")
+        }
+    } else if verbose_logging {
+        d.log("warn", "[SVG] WARNING: SVG sanitization is disabled - only use with trusted content!")
+    }
+
+    let svg_string = serialize_vnode_to_svg(d.heap, sanitized, .Bool { value: true })
+    if html_to_docx.js.trim(svg_string.clone()).is_empty() {
+        d.log("error", "[ERROR] buildSVGElement: Failed to serialize SVG element")
+        return .None
+    }
+
+    if svg_sanitization {
+        let warnings = html_to_docx.svg_sanitizer.validate_svg_string(.Str { value: svg_string.clone() })
+        if !warnings.is_empty() && verbose_logging {
+            let comma = ","
+            d.log("warn", "[SVG] Validation warnings: ${std.text.join(warnings, comma)}")
+        }
+    }
+
+    if verbose_logging {
+        let preview = substring_utf16(svg_string.clone(), 200)
+        d.log("log", "[DEBUG] Serialized SVG (${html_to_docx.js.length(svg_string.clone())} chars): $preview...")
+    }
+
+    let base64_svg = std.enc.base64_str(std.bytes.of_str(svg_string.clone()), .Standard)
+    let data_uri = "data:image/svg+xml;base64,$base64_svg"
+
+    let properties = d.heap.get(v_node, "properties")
+    let attributes = d.heap.get(properties, "attributes")
+    let style = d.heap.get(properties, "style")
+    let width: Option<f64> = .None
+    let height: Option<f64> = .None
+
+    let width_attr = d.heap.get(attributes, "width")
+    if width_attr.truthy() {
+        let width_str = d.heap.text(width_attr)
+        width = .Some(parse_int_from_length(width_str))
+    }
+    let height_attr = d.heap.get(attributes, "height")
+    if height_attr.truthy() {
+        let height_str = d.heap.text(height_attr)
+        height = .Some(parse_int_from_length(height_str))
+    }
+    let style_width = d.heap.get(style, "width")
+    if style_width.truthy() {
+        let style_width_value = parse_int_from_length(d.heap.text(style_width))
+        if style_width_value == style_width_value { width = .Some(style_width_value) }
+    }
+    let style_height = d.heap.get(style, "height")
+    if style_height.truthy() {
+        let style_height_value = parse_int_from_length(d.heap.text(style_height))
+        if style_height_value == style_height_value { height = .Some(style_height_value) }
+    }
+
+    let view_box = d.heap.get(attributes, "viewBox")
+    if (!width_truthy(width) || !width_truthy(height)) && view_box.truthy() {
+        let view_box_text = html_to_docx.js.trim(d.heap.text(view_box))
+        let parts = split_view_box(view_box_text)
+        if parts.len() == 4 {
+            let vb_width = html_to_docx.js.parse_float(parts[2].clone())
+            let vb_height = html_to_docx.js.parse_float(parts[3].clone())
+            if !width_truthy(width) && vb_width == vb_width && vb_width > 0.0 {
+                width = .Some(html_to_docx.js.round(vb_width))
+            }
+            if !width_truthy(height) && vb_height == vb_height && vb_height > 0.0 {
+                height = .Some(html_to_docx.js.round(vb_height))
+            }
+        }
+    }
+
+    let img_properties = d.heap.object()
+    d.heap.set(img_properties, "src", .Str { value: data_uri.clone() })
+    let title = d.heap.get(attributes, "title")
+    if title.truthy() {
+        d.heap.set(img_properties, "alt", title)
+    } else {
+        d.heap.set(img_properties, "alt", .Str { value: "SVG image".clone() })
+    }
+    match width {
+        .Some(n) => if n == n && n != 0.0 { d.heap.set(img_properties, "width", .Num { value: n }) },
+        .None => {},
+    }
+    match height {
+        .Some(n) => if n == n && n != 0.0 { d.heap.set(img_properties, "height", .Num { value: n }) },
+        .None => {},
+    }
+    let img = d.heap.object()
+    d.heap.set(img, "tagName", .Str { value: "img".clone() })
+    d.heap.set(img, "properties", img_properties)
+    html_to_docx.image.build_image(mut d, img, maximum_width, options)?
+}
+
 /// `buildSVGElement(...)`
-pub fn build_svg_element(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+pub fn build_svg_element(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } {
+    build_svg_element_checked(mut d, v_node, maximum_width, options) catch {
+        e => {
+            d.log("error", "[ERROR] buildSVGElement: Error processing inline SVG: ${error_display(e)}")
+            .None
+        },
+    }
+}

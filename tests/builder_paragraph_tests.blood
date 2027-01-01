@@ -1,0 +1,79 @@
+/// Direct checks of src/xml_builder/paragraph.blood: branches and helpers no recording calls.
+namespace html_to_docx.builder_paragraph_checks
+
+priv fn new_doc() -> html_to_docx.docx_document.Docx {
+    html_to_docx.docx_document.Docx {
+        heap: html_to_docx.js.Heap.new(),
+        xml: html_to_docx.xml.Xml.new(),
+        this: html_to_docx.js.Val.Undefined,
+    }
+}
+
+test "builder paragraph: buildNumberingInstances writes an empty num with its abstract id" {
+    let d = new_doc()
+    let n = html_to_docx.xml_builder.build_numbering_instances(mut d)?
+    let roots = d.xml.children(n)
+    assert roots.len() == 1
+    assert d.xml.local_name(roots[0]) == "num"
+    let children = d.xml.children(roots[0])
+    assert children.len() == 1
+    assert d.xml.local_name(children[0]) == "abstractNumId"
+    assert d.xml.children(children[0]).len() == 0
+    assert !d.xml.to_string(n)?.contains("w:val")
+}
+
+test "builder paragraph: buildParagraphBorder without borders uses the white padding borders" {
+    let d = new_doc()
+    let n = html_to_docx.xml_builder.build_paragraph_border(mut d, .Undefined)?
+    assert d.xml.local_name(n) == "pBdr"
+    let children = d.xml.children(n)
+    assert children.len() == 4
+    for i in 0..4 {
+        assert d.xml.local_name(children[i]) == html_to_docx.xml_builder.PARAGRAPH_BORDER_SIDES[i]
+    }
+    let out = d.xml.to_string(n)?
+    assert out.contains("sz=\"0\"")
+    assert out.contains("space=\"3\"")
+    assert out.contains("color=\"FFFFFF\"")
+    assert !out.contains("between")
+}
+
+test "builder paragraph: buildSpacing drops non-numbers and negatives and needs a line for atLeast" {
+    let d = new_doc()
+    let n = html_to_docx.xml_builder.build_spacing(
+        mut d,
+        .Str { value: "240".clone() },
+        .Num { value: -1.0 },
+        .Num { value: 0.0 },
+        .Str { value: "atLeast".clone() },
+    )?
+    let out = d.xml.to_string(n)?
+    assert !out.contains("line=")
+    assert !out.contains("before=")
+    assert out.contains("after=\"0\"")
+    assert out.contains("lineRule=\"auto\"")
+    assert !out.contains("atLeast")
+}
+
+test "builder paragraph: buildPStyle defaults to Normal and buildHorizontalAlignment maps justify" {
+    let d = new_doc()
+    let style = html_to_docx.xml_builder.build_pstyle(mut d, .Undefined)?
+    assert d.xml.to_string(style)?.contains("val=\"Normal\"")
+    let alignment = html_to_docx.xml_builder.build_horizontal_alignment(mut d, .Str { value: "justify".clone() })?
+    assert d.xml.to_string(alignment)?.contains("val=\"both\"")
+}
+
+test "builder paragraph: pprElementSortIndex puts unknown names after every known one" {
+    assert html_to_docx.xml_builder.ppr_element_sort_index("pStyle") == 0
+    assert html_to_docx.xml_builder.ppr_element_sort_index("spacing") == 21
+    assert html_to_docx.xml_builder.ppr_element_sort_index("rPr") == 33
+    assert html_to_docx.xml_builder.ppr_element_sort_index("unknown") == 36
+    assert html_to_docx.xml_builder.ppr_element_sort_index("rtl") == 36
+}
+
+test "builder paragraph: buildParagraphProperties makes no spacing for what is not a plain object" {
+    let d = new_doc()
+    let n = html_to_docx.xml_builder.build_paragraph_properties(mut d, .Null, .Undefined)?
+    assert d.xml.local_name(n) == "pPr"
+    assert d.xml.children(n).len() == 0
+}

@@ -580,7 +580,7 @@ pub fn find_xml_equivalent(mut d: html_to_docx.docx_document.Docx, v_node: html_
             add_image(mut d, image, xml_fragment, "buildImage returned null/undefined")?
         }
         "svg" => {
-            let image = html_to_docx.svg.build_svg_element(mut d, v_node, .Null, image_options)?
+            let image = html_to_docx.svg.build_svg_element(mut d, v_node, .Null, image_options)
             add_image(mut d, image, xml_fragment, "buildSVGElement returned null/undefined")?
         }
         "br" => add_empty_paragraph(mut d, xml_fragment)?,
