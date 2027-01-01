@@ -1,0 +1,13 @@
+name: Install Blood
+description: The pinned Blood toolchain, checked against its checksum, and Clang.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/blood.tgz" https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz
+        echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  $RUNNER_TEMP/blood.tgz" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/blood" && tar -xzf "$RUNNER_TEMP/blood.tgz" -C "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+        sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang lld
+        "$RUNNER_TEMP/blood/blood" --version && clang --version

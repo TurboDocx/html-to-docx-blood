@@ -3,10 +3,26 @@
 A port of `@turbodocx/html-to-docx` v1.25.0 to [Blood](https://github.com/anomalyco/blood). The goal is
 the same document, byte for byte. `reference/` is the original, read-only: when in doubt, it decides.
 
+## Keeping the mirror
+
+html-to-docx and this port change together. Tests say what a change is; how the code does it may differ.
+
+**html-to-docx changed** (the "In step" check fails, or the daily issue says so):
+1. Record the new version and replace `tests/golden/`: `tools/oracle/README.md`. Bring `reference/` (all but `tests/`),
+   `tests/manifest.json` and `tests/not-ported.json` up to date with it.
+2. Port the new and changed tests, and see them fail. Then change the port until they pass.
+3. `node tools/mirror/lockstep.mjs --accept <files of tests/>` proves each suite and takes it over. Never edit
+   `tests/mirrored.json` or `reference/tests/` by hand.
+
+**The fix starts here:** write its test in `tests/shared/` as a Jest test of html-to-docx (`import HTMLtoDOCX from
+'../index'`). The check stays red until html-to-docx has the fix on `develop` as well. Do not merge before that.
+
+**Random documents differ:** run `node tools/mirror/random.mjs <seed>` with the seed of the failed job. Then add a test
+for the difference to `tests/shared/`, and fix the side that is wrong.
+
 ## Order of work
 
-1. Port every test. 2. Then write the converter until they pass. No converter code lands before the
-tests do.
+1. Port every test. 2. Then write the code until they pass. No converter code lands before its tests do.
 
 ## Blood
 

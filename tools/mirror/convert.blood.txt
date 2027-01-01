@@ -1,0 +1,48 @@
+/// Converts one document for index.js: `convert <input.json> <output.docx>`. What it needs from outside it asks for
+/// on standard output, one JSON line each, and reads the answer from standard input.
+namespace convert
+
+priv fn asked(question: str) -> std.json.Value needs { std.sys.Stdio } fails { html_to_docx.Error } {
+    std.sys.Stdio.write_out("$question\n") catch { _ => fail .Failed { message: "cannot ask" } }
+    let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    while line.len() == 0 || line.byte(line.len() - 1) != 10 {
+        let n = std.sys.Stdio.read_in(mut line) catch { _ => fail .Failed { message: "no answer" } }
+        if n == 0 { fail .Failed { message: "no answer" } }
+    }
+    let text = line.to_str() catch { _ => fail .Failed { message: "bad answer" } }
+    let answer = std.json.decode<std.json.Value>(text) catch { _ => fail .Failed { message: "bad answer" } }
+    if answer.get_view("error") is .Some(message) { fail .Failed { message: message.as_str() ?? "" } }
+    if answer.get_view("ok") is .Some(ok) { ok.to_owned() } else { fail .Failed { message: "bad answer" } }
+}
+
+layer Asking(): html_to_docx.Host needs { std.sys.Stdio } {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } { fail .Failed { message: "Network error: offline" } }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } { fail .Failed { message: "Sharp is not installed" } }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        asked("{\"mathml\":${std.json.encode(std.json.Value.Str { value: mathml.clone() })},\"display\":$display}")?
+    }
+}
+
+priv fn part(given: std.json.Value, key: str) -> std.json.Value {
+    if given.get_view(key) is .Some(v) { v.to_owned() } else { .Null }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        provide { Asking() } {
+            let a = std.os.args()
+            let given = std.json.decode<std.json.Value>(std.sys.Fs.read_text(a[0])?)?
+            let input = html_to_docx.Input { html: part(given, "html"), header: part(given, "header"), options: part(given, "options"), footer: part(given, "footer") }
+            let made = html_to_docx.convert(input) catch {
+                html_to_docx.Error.Failed { message } => {
+                    std.sys.Stdio.write_out("{\"failed\":${std.json.encode(std.json.Value.Str { value: message })}}\n")?
+                    return
+                },
+                _ => { std.sys.Stdio.write_out("{\"failed\":\"NotImplemented\"}\n")?; return },
+            }
+            std.sys.Fs.write(a[1], made.docx)?
+        }
+    }
+}

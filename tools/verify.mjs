@@ -9,20 +9,13 @@ import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ROOT, linesToPort, manifest, moduleOf, notPorted, recordings } from './suites.mjs';
+import { ONLY_JAVASCRIPT, ROOT, linesToPort, manifest, moduleOf, notPorted, recordings } from './suites.mjs';
 
 const green = process.argv.includes('--green');
 const suites = process.argv.slice(2).filter((a) => a !== '--green');
 if (suites.length === 0) { console.error('name at least one suite'); process.exit(2); }
 const faults = [];
 const fault = (suite, text) => faults.push(`${suite}: ${text}`);
-
-// These read a regular expression that a JavaScript module exports. The port has a scanner in its place, so they can pass
-// on the recordings only. tests/values_tests.blood checks the scanners on the same values.
-const ONLY_JAVASCRIPT = new Set([
-  'lengths:395 unit conversions gives the fallback font for a missing font-family',
-  'option-and-text-values:88 long values %s is read as before',
-]);
 
 const names = new Map();
 for (const suite of suites) {
