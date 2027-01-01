@@ -1,0 +1,13 @@
+/// The recorded calls of the small files of src/utils. See internal_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_values(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let h = html_to_docx.js.Heap.new()
+    let a = arg(mut h, args, 0)
+    match name {
+        "utils/xml-escape.escapeXml" => Called { out: text_value(html_to_docx.xml_escape.escape_xml(h.text(a))) },
+        "utils/xml-escape.removeNotAllowedInXML" => Called { out: text_value(html_to_docx.xml_escape.remove_not_allowed_in_xml(h.text(a))) },
+        _ => fail .NotImplemented
+    }
+}

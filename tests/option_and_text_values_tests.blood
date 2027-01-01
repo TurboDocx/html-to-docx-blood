@@ -1,5 +1,5 @@
 /// Ported from reference/tests/option-and-text-values.test.js.
-namespace html_to_docx.option_and_text_values
+namespace html_to_docx.suites.option_and_text_values
 
 priv const SUITE: str = "option-and-text-values"
 priv const MARKUP_JSON: str = r#"1\" x=\"2\"/><w:t>y</w:t><w:x y=\""#

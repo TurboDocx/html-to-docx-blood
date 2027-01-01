@@ -23,7 +23,7 @@ for (const suite of suites) {
   const file = path.join(ROOT, `tests/${moduleOf(suite)}_tests.blood`);
   if (!existsSync(file)) { fault(suite, `missing ${path.relative(ROOT, file)}`); continue; }
   const source = readFileSync(file, 'utf8');
-  if (!source.includes(`namespace html_to_docx.${moduleOf(suite)}\n`)) fault(suite, `must declare namespace html_to_docx.${moduleOf(suite)}`);
+  if (!source.includes(`namespace html_to_docx.suites.${moduleOf(suite)}\n`)) fault(suite, `must declare namespace html_to_docx.suites.${moduleOf(suite)}`);
   if (/@skip|unloaded/.test(source)) fault(suite, 'no test may be skipped');
   const found = [...source.matchAll(/^test "([^"\\]*(?:\\.[^"\\]*)*)"/gm)].map((m) => m[1]);
   const lines = found.map((n) => Number(n.match(/^[\w-]+:(\d+) /)?.[1]));
@@ -55,7 +55,7 @@ const results = (out, module) => {
   const tests = new Map();
   let now = null;
   for (const line of out.split('\n')) {
-    const head = line.match(new RegExp(`^(?:refused )?html_to_docx\\.${module}\\.(.+?)(?: \\(depth \\d+, \\w+\\) \\w+$|: \\[)`));
+    const head = line.match(new RegExp(`^(?:refused )?html_to_docx\\.suites\\.${module}\\.(.+?)(?: \\(depth \\d+, \\w+\\) \\w+$|: \\[)`));
     if (head) { now = { passed: false, notes: [] }; if (!tests.has(head[1])) tests.set(head[1], now); else now = tests.get(head[1]); continue; }
     if (!now) continue;
     if (/^ {2}pass\b/.test(line)) now.passed = true;
@@ -73,7 +73,7 @@ if (faults.length === 0) {
   const dirs = [scratch('Oracle'), scratch('Live')];
   try {
     for (const suite of names.keys()) {
-      const target = ['test', `html_to_docx.${moduleOf(suite)}`, '--show-output', '--timeout', '120'];
+      const target = ['test', `html_to_docx.suites.${moduleOf(suite)}`, '--show-output', '--timeout', '120'];
       const [oracle, live] = await Promise.all(dirs.map((d) => run(d, target)));
       const [onOracle, onLive] = [oracle, live].map((r) => results(r.out, moduleOf(suite)));
       const used = new Set();

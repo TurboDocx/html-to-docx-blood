@@ -1,5 +1,5 @@
 /// Ported from reference/tests/inline-color-override.test.js.
-namespace html_to_docx.inline_color_override
+namespace html_to_docx.suites.inline_color_override
 
 priv const SUITE: str = "inline-color-override"
 

@@ -1,5 +1,5 @@
 /// Ported from reference/tests/strikethrough.test.js.
-namespace html_to_docx.strikethrough
+namespace html_to_docx.suites.strikethrough
 
 priv const SUITE: str = "strikethrough"
 

@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-indent.test.js.
-namespace html_to_docx.table_indent
+namespace html_to_docx.suites.table_indent
 
 priv const SUITE: str = "table-indent"
 

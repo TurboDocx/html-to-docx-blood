@@ -1,5 +1,5 @@
 /// Ported from reference/tests/line-height-and-weight.test.js.
-namespace html_to_docx.line_height_and_weight
+namespace html_to_docx.suites.line_height_and_weight
 
 priv const SUITE: str = "line-height-and-weight"
 

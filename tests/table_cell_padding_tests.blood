@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-cell-padding.test.js.
-namespace html_to_docx.table_cell_padding
+namespace html_to_docx.suites.table_cell_padding
 
 priv const SUITE: str = "table-cell-padding"
 priv const OPTIONS: str = r#"{"browserLayout": true}"#

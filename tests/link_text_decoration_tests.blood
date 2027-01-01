@@ -1,5 +1,5 @@
 /// Ported from reference/tests/link-text-decoration.test.js.
-namespace html_to_docx.link_text_decoration
+namespace html_to_docx.suites.link_text_decoration
 
 priv const SUITE: str = "link-text-decoration"
 priv const NO_UNDERLINE: str = "<w:u w:val=\"none\"/>"

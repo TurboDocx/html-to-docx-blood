@@ -1,5 +1,5 @@
 /// Ported from reference/tests/svg-handling.test.js.
-namespace html_to_docx.svg_handling
+namespace html_to_docx.suites.svg_handling
 
 priv const SUITE: str = "svg-handling"
 

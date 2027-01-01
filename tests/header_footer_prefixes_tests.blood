@@ -1,5 +1,5 @@
 /// Ported from reference/tests/header-footer-prefixes.test.js.
-namespace html_to_docx.header_footer_prefixes
+namespace html_to_docx.suites.header_footer_prefixes
 
 priv const SUITE: str = "header-footer-prefixes"
 priv const W_NS: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

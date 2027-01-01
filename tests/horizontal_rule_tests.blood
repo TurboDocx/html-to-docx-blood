@@ -1,5 +1,5 @@
 /// Ported from reference/tests/horizontal-rule.test.js.
-namespace html_to_docx.horizontal_rule
+namespace html_to_docx.suites.horizontal_rule
 
 priv const SUITE: str = "horizontal-rule"
 priv const GRAY: str = "val=single sz=6 space=0 color=808080"

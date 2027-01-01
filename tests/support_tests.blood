@@ -306,17 +306,21 @@ pub fn recorded_call(c: std.json.Value) -> Called fails { Problem } {
     }
 }
 
-/// A constant the JavaScript exports, recorded like a call without arguments.
+/// A regular expression or a list of functions the JavaScript exports, recorded like a call without arguments.
+/// The functions that use it are recorded too, so the port has no such value of its own.
 pub fn is_constant(c: std.json.Value) -> bool fails { Problem } {
     let name = str_field(c, "fn")?
     let pattern = match c.get_view("out") { .Some(out) => out.get_view("$$regexp").is_some(), .None => false }
-    name.starts_with("constants.") || name == "utils/svg-sanitizer.default" || pattern
+    name == "utils/svg-sanitizer.default" || pattern
 }
 
 /// Runs the port's internal function with a recording's answers.
 pub fn live_call(g: Golden, c: std.json.Value, name: str, args: std.json.Value) -> Called fails { Problem } {
     provide { html_to_docx.Host.Replay(g, c) } {
-        dispatch(name, args) catch { e => fail problem("$name: $e") }
+        dispatch(name, args) catch {
+            html_to_docx.Error.Failed { message } => Called { throws: .Some(message) },
+            e => fail problem("$name: $e"),
+        }
     }
 }
 

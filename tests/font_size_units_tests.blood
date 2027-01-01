@@ -1,5 +1,5 @@
 /// Ported from reference/tests/font-size-units.test.js.
-namespace html_to_docx.font_size_units
+namespace html_to_docx.suites.font_size_units
 
 priv const SUITE: str = "font-size-units"
 

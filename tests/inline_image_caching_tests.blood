@@ -1,5 +1,5 @@
 /// Ported from reference/tests/inline-image-caching.test.js.
-namespace html_to_docx.inline_image_caching
+namespace html_to_docx.suites.inline_image_caching
 
 priv const SUITE: str = "inline-image-caching"
 

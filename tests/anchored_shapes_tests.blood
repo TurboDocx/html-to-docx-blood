@@ -1,5 +1,5 @@
 /// Ported from reference/tests/anchored-shapes.test.js.
-namespace html_to_docx.anchored_shapes
+namespace html_to_docx.suites.anchored_shapes
 
 priv const SUITE: str = "anchored-shapes"
 priv const WPS_URI: str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"

@@ -1,0 +1,170 @@
+/// A port of src/utils/svg-sanitizer.js: keeps only the SVG elements and attributes known to be harmless.
+namespace html_to_docx.svg_sanitizer
+
+priv const ALLOWED_ELEMENTS: [str; 54] = [
+    "svg", "g", "defs", "symbol", "marker", "clipPath", "mask", "pattern", "circle", "ellipse", "line", "path",
+    "polygon", "polyline", "rect", "text", "tspan", "textPath", "linearGradient", "radialGradient", "stop",
+    "filter", "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix",
+    "feDiffuseLighting", "feDisplacementMap", "feDistantLight", "feDropShadow", "feFlood", "feFuncA", "feFuncB",
+    "feFuncG", "feFuncR", "feGaussianBlur", "feImage", "feMerge", "feMergeNode", "feMorphology", "feOffset",
+    "fePointLight", "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence", "image", "use", "title",
+    "desc", "metadata", "switch", "a",
+]
+
+priv const ALLOWED_ATTRIBUTES: [str; 122] = [
+    "xmlns", "xmlns:xlink", "id", "class", "style", "tabindex", "width", "height", "x", "y", "x1", "y1", "x2",
+    "y2", "cx", "cy", "r", "rx", "ry", "dx", "dy", "viewBox", "preserveAspectRatio", "d", "points",
+    "pathLength", "transform", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+    "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
+    "opacity", "visibility", "display", "overflow", "clip-path", "clip-rule", "mask", "filter", "font-family",
+    "font-size", "font-weight", "font-style", "font-variant", "font-stretch", "text-anchor", "text-decoration",
+    "text-rendering", "letter-spacing", "word-spacing", "writing-mode", "direction", "dominant-baseline",
+    "alignment-baseline", "baseline-shift", "gradientUnits", "gradientTransform", "spreadMethod", "offset",
+    "stop-color", "stop-opacity", "in", "in2", "result", "type", "values", "mode", "stdDeviation", "edgeMode",
+    "kernelMatrix", "divisor", "bias", "targetX", "targetY", "surfaceScale", "specularConstant",
+    "specularExponent", "diffuseConstant", "scale", "xChannelSelector", "yChannelSelector", "k1", "k2", "k3",
+    "k4", "operator", "radius", "baseFrequency", "numOctaves", "seed", "stitchTiles", "order",
+    "kernelUnitLength", "pointsAtX", "pointsAtY", "pointsAtZ", "limitingConeAngle", "z", "azimuth", "elevation",
+    "href", "xlink:href", "target", "markerWidth", "markerHeight", "refX", "refY", "orient", "markerUnits",
+    "patternUnits", "patternContentUnits", "patternTransform", "clipPathUnits", "maskUnits", "maskContentUnits",
+]
+
+priv const DISALLOWED_ELEMENTS: [str; 8] = [
+    "script", "foreignObject", "iframe", "embed", "object", "applet", "frame", "frameset",
+]
+
+priv fn listed(all: [str], name: str) -> bool {
+    for a in all { if a == name { return true } }
+    false
+}
+
+/// `/^\s*(javascript|data|vbscript|file|about):/i`, after what browsers skip, unless it is a fragment or a web address.
+priv fn has_dangerous_protocol(value: html_to_docx.js.Val) -> bool {
+    let .Str(text) = value else { return false }
+    let kept = ""
+    for c in text.chars() { let u: u32 = c; if u > 32 { kept.push_char(c) } }
+    if kept.starts_with("#") || kept.starts_with("http://") || kept.starts_with("https://") { return false }
+    let start = std.text.ascii_lower_str(html_to_docx.js.trim_start(kept))
+    for protocol in ["javascript:", "data:", "vbscript:", "file:", "about:"] { if start.starts_with(protocol) { return true } }
+    false
+}
+
+/// `/^on[a-z]/i`
+priv fn is_event_handler(name: str) -> bool {
+    name.len() > 2 && name.starts_with("on") && is_letter(name.byte(2))
+}
+
+priv fn is_letter(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) }
+
+/// `/^[\w:.-]+$/`: names are written to the SVG as they are.
+priv fn is_attribute_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(is_letter(b) || (b >= 48 && b <= 57) || b == 95 || b == 58 || b == 46 || b == 45) { return false }
+    }
+    true
+}
+
+/// `sanitizeSVGVNode(vNode, options)`: `Null` when the element itself may not stay.
+pub fn sanitize_svg_vnode(mut h: html_to_docx.js.Heap, node: html_to_docx.js.Val, options: html_to_docx.js.Val, mut logs: Vec<html_to_docx.Log>) -> html_to_docx.js.Val {
+    let verbose = h.get(options, "verboseLogging").truthy()
+    let enabled = h.get(options, "enabled")
+    if !(enabled is .Undefined) && !enabled.truthy() { return node.clone() }
+    let .Str(tag) = h.get(node, "tagName") else { return .Null }
+    if tag.is_empty() { return .Null }
+    let lower = std.text.lower(tag)
+    if listed(DISALLOWED_ELEMENTS, lower) {
+        if verbose { logs.push(warning("Blocked dangerous element: <$tag>")) }
+        return .Null
+    }
+    if !listed(ALLOWED_ELEMENTS, tag) && !listed(ALLOWED_ELEMENTS, lower) {
+        if verbose { logs.push(warning("Removed non-whitelisted element: <$tag>")) }
+        return .Null
+    }
+    let out = h.spread(node)
+    let properties = h.get(node, "properties")
+    if properties.truthy() {
+        let attributes = h.get(properties, "attributes")
+        let kept = h.object()
+        let removed: u64 = 0
+        for key in h.keys(attributes) {
+            let value = h.get(attributes, key)
+            let name = std.text.lower(key)
+            let why = if is_event_handler(name) { "Removed event handler: $key=\"${h.text(value)}\"" }
+                else if (name == "href" || name == "xlink:href") && has_dangerous_protocol(value) { "Blocked dangerous protocol in $key: ${h.text(value)}" }
+                else if is_attribute_name(key) && (listed(ALLOWED_ATTRIBUTES, name) || name.starts_with("data-") || name.starts_with("aria-")) { "" }
+                else { "Removed non-whitelisted attribute: $key=\"${h.text(value)}\"" }
+            if why.is_empty() { h.set(kept, key, move value); continue }
+            if verbose { logs.push(warning(why)) }
+            removed += 1
+        }
+        let clean = h.spread(properties)
+        h.set(clean, "attributes", kept)
+        h.set(out, "properties", clean)
+        if removed > 0 && verbose { logs.push(note("Removed $removed unsafe attribute(s) from <$tag>")) }
+    }
+    let children = h.items(h.get(node, "children"))
+    if children.len() > 0 {
+        let kept: Vec<html_to_docx.js.Val> = []
+        for child in children {
+            // Text is escaped when the SVG is written.
+            let safe = if child is .Str(_) || h.get(child, "text").truthy() { child.clone() } else { sanitize_svg_vnode(mut h, child, options, mut logs) }
+            if safe.truthy() { kept.push(move safe) }
+        }
+        let removed = children.len() - kept.len()
+        let list = h.list(move kept)
+        h.set(out, "children", list)
+        if removed > 0 && verbose { logs.push(note("Removed $removed child element(s) from <$tag>")) }
+    }
+    out
+}
+
+priv fn warning(text: str) -> html_to_docx.Log { html_to_docx.Log { level: "warn", message: "[SVG SANITIZER] $text" } }
+
+priv fn note(text: str) -> html_to_docx.Log { html_to_docx.Log { level: "log", message: "[SVG SANITIZER] $text" } }
+
+/// What `validateSVGString(svgString)` warns about; `valid` when there is nothing.
+pub fn validate_svg_string(svg: html_to_docx.js.Val) -> Vec<str> {
+    let .Str(given) = svg else { return ["Invalid or empty SVG string"] }
+    if given.is_empty() { return ["Invalid or empty SVG string"] }
+    let text = std.text.ascii_lower_str(given)
+    let out: Vec<str> = []
+    if has_tag(text, "<script") { out.push("Contains <script> tag") }
+    if has_event_handler(text) { out.push("Contains event handler attributes (onclick, onload, etc.)") }
+    if text.contains("javascript:") { out.push("Contains javascript: protocol") }
+    if has_tag(text, "<foreignobject") { out.push("Contains <foreignObject> element") }
+    if text.contains("data:text/html") { out.push("Contains data:text/html URI (potential XSS vector)") }
+    out
+}
+
+/// `/<name[\s>]/`
+priv fn has_tag(text: str, open: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let found = text.find_from(open, at) catch { _ => return false }
+        at = found + open.len()
+        if at < text.len() && (text.byte(at) == 62 || html_to_docx.js.is_space(std.text.decode_char(text, at).c)) { return true }
+    }
+    false
+}
+
+/// `/\son[a-z]+\s*=/`
+priv fn has_event_handler(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        if !html_to_docx.js.is_space(d.c) || !text[at..text.len()].starts_with("on") { continue }
+        let end = at + 2
+        while end < text.len() && is_letter(text.byte(end)) { end += 1 }
+        if end == at + 2 { continue }
+        while end < text.len() {
+            let next = std.text.decode_char(text, end)
+            if !html_to_docx.js.is_space(next.c) { break }
+            end += next.len
+        }
+        if end < text.len() && text.byte(end) == 61 { return true }
+    }
+    false
+}

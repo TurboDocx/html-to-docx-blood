@@ -1,5 +1,5 @@
 /// Ported from reference/tests/css-integration.test.js.
-namespace html_to_docx.css_integration
+namespace html_to_docx.suites.css_integration
 
 priv const SUITE: str = "css-integration"
 

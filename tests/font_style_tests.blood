@@ -1,5 +1,5 @@
 /// Ported from reference/tests/font-style.test.js.
-namespace html_to_docx.font_style
+namespace html_to_docx.suites.font_style
 
 priv const SUITE: str = "font-style"
 

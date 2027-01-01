@@ -1,0 +1,9 @@
+/// The recorded calls of src/utils/image.js. See internal_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    match name {
+        _ => fail .NotImplemented
+    }
+}

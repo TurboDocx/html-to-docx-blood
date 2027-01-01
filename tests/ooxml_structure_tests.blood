@@ -1,6 +1,6 @@
 /// Ported from reference/tests/ooxml-structure.test.js: every rule of the structural checker finds the
 /// fault it is there for, and a sound package has none.
-namespace html_to_docx.ooxml_structure
+namespace html_to_docx.suites.ooxml_structure
 
 priv const SUITE: str = "ooxml-structure"
 priv const W: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

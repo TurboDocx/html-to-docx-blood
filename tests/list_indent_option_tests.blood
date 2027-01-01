@@ -1,5 +1,5 @@
 /// Ported from reference/tests/list-indent-option.test.js.
-namespace html_to_docx.list_indent_option
+namespace html_to_docx.suites.list_indent_option
 
 priv const SUITE: str = "list-indent-option"
 priv const LISTS: str = "<ul><li>a<ul><li>b</li></ul></li></ul><ol><li>one</li></ol><ul data-checklist=\"true\"><li data-checked=\"false\">c</li></ul>"

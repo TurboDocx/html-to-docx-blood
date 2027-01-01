@@ -1,0 +1,386 @@
+/// The JavaScript behaviour the original leans on: objects that several owners share and change, keys
+/// that keep their order, `undefined`, and how numbers and text turn into each other.
+///
+/// An object or array is an index into a `Heap`, so copying a `Val` shares it, as in JavaScript.
+namespace html_to_docx.js
+
+/// `Date` holds what `toISOString()` gives, or "invalid". A `Function` can only be recognized, not called.
+@derive(Eq)
+pub enum Val { Undefined, Null, Bool { value: bool }, Num { value: f64 }, Str { value: str }, Object { id: u64 }, List { id: u64 }, Date { iso: str }, Function }
+
+/// What made an object: `{}`, or one of the two classes of `vdom.blood`.
+@derive(Eq)
+pub enum Class { Plain, VNode, VText }
+
+pub struct Heap { priv objects: Vec<std.OrderedMap<str, Val>>, priv classes: Vec<Class>, priv lists: Vec<Vec<Val>> }
+
+pub fn Heap.new() -> Heap { Heap { objects: [], classes: [], lists: [] } }
+
+pub fn str_val(s: str) -> Val { .Str(s.clone()) }
+
+// ---------------------------------------------------------------- objects
+
+/// `{}`
+pub fn Heap.object(mut h: Heap) -> Val { h.instance(.Plain) }
+
+/// An object made by `new`. Only `vdom.blood` calls this.
+pub fn Heap.instance(mut h: Heap, class: Class) -> Val {
+    h.objects.push(std.OrderedMap.new<str, Val>())
+    h.classes.push(class.clone())
+    .Object(h.objects.len() - 1)
+}
+
+/// `Plain` also for what is not an object.
+pub fn Heap.class_of(h: Heap, v: Val) -> Class {
+    if v is .Object(id) { return h.classes[id] }
+    .Plain
+}
+
+/// `o[key]`; `undefined` for a missing key, and for a value without keys.
+pub fn Heap.get(h: Heap, o: Val, key: str) -> Val {
+    if o is .Object(id) { return h.objects[id].get_cloned(key) ?? .Undefined }
+    .Undefined
+}
+
+/// `o[key] = v`
+pub fn Heap.set(mut h: Heap, o: Val, key: str, move v: Val) {
+    if o is .Object(id) { h.objects[id].insert(key.clone(), move v) }
+}
+
+/// `delete o[key]`
+pub fn Heap.delete(mut h: Heap, o: Val, key: str) {
+    if o is .Object(id) { let _ = h.objects[id].remove(key) }
+}
+
+/// `Object.prototype.hasOwnProperty.call(o, key)`, and `key in o` for a plain object.
+pub fn Heap.has(h: Heap, o: Val, key: str) -> bool {
+    if o is .Object(id) { return h.objects[id].contains(key) }
+    false
+}
+
+/// `Object.keys(o)`: whole numbers first, in order, then the rest as they were added.
+pub fn Heap.keys(h: Heap, o: Val) -> Vec<str> {
+    let .Object(id) = o else { return [] }
+    let indexes: Vec<u64> = []
+    let names: Vec<str> = []
+    for key in h.objects[id].keys() {
+        if array_index(key) is .Some(n) { indexes.push(n) } else { names.push(key.clone()) }
+    }
+    if indexes.is_empty() { return names }
+    indexes.sort()
+    let out: Vec<str> = []
+    for n in indexes { out.push("$n") }
+    for name in names { out.push(name.clone()) }
+    out
+}
+
+priv fn array_index(key: str) -> Option<u64> {
+    if key.len() == 0 || key.len() > 10 || (key.len() > 1 && key.byte(0) == 48) { return .None }
+    for i in 0..key.len() { if key.byte(i) < 48 || key.byte(i) > 57 { return .None } }
+    let n = std.num.parse_u64(key) catch { _ => return .None }
+    if n < 4294967295 { .Some(n) } else { .None }
+}
+
+/// `Object.assign(to, from)`
+pub fn Heap.assign(mut h: Heap, to: Val, from: Val) {
+    for key in h.keys(from) { let v = h.get(from, key); h.set(to, key, move v) }
+}
+
+/// `{ ...o }`: what it holds stays shared, and the copy has no class.
+pub fn Heap.spread(mut h: Heap, o: Val) -> Val {
+    let out = h.object()
+    h.assign(out, o)
+    out
+}
+
+/// lodash's `cloneDeep`.
+pub fn Heap.clone_deep(mut h: Heap, v: Val) -> Val {
+    match v {
+        .Object(_) => {
+            let out = h.instance(h.class_of(v))
+            for key in h.keys(v) { let inner = h.get(v, key); let copy = h.clone_deep(inner); h.set(out, key, move copy) }
+            out
+        },
+        .List(_) => {
+            let out: Vec<Val> = []
+            for item in h.items(v) { out.push(h.clone_deep(item)) }
+            h.list(move out)
+        },
+        _ => v.clone(),
+    }
+}
+
+// ---------------------------------------------------------------- arrays
+
+pub fn Heap.list(mut h: Heap, move items: Vec<Val>) -> Val {
+    h.lists.push(move items)
+    .List(h.lists.len() - 1)
+}
+
+/// The items as they are now.
+pub fn Heap.items(h: Heap, v: Val) -> Vec<Val> {
+    if v is .List(id) { return h.lists[id].clone() }
+    []
+}
+
+/// `v.length`; 0 for what is not an array.
+pub fn Heap.len(h: Heap, v: Val) -> u64 {
+    if v is .List(id) { return h.lists[id].len() }
+    0
+}
+
+/// `v[i]`
+pub fn Heap.at(h: Heap, v: Val, i: u64) -> Val {
+    if v is .List(id) { return h.lists[id].get_cloned(i) ?? .Undefined }
+    .Undefined
+}
+
+pub fn Heap.push(mut h: Heap, v: Val, move item: Val) {
+    if v is .List(id) { h.lists[id].push(move item) }
+}
+
+pub fn Heap.replace_items(mut h: Heap, v: Val, move items: Vec<Val>) {
+    if v is .List(id) { h.lists[id] = move items }
+}
+
+// ---------------------------------------------------------------- values
+
+/// `!!v`
+pub fn Val.truthy(v: Val) -> bool {
+    match v {
+        .Undefined | .Null => false,
+        .Bool(b) => b,
+        .Num(n) => n == n && n != 0.0,
+        .Str(s) => !s.is_empty(),
+        .Object(_) | .List(_) | .Date(_) | .Function => true,
+    }
+}
+
+/// `v == null`
+pub fn Val.nullish(v: Val) -> bool { v is .Undefined | .Null }
+
+pub fn Val.as_str(v: Val) -> Option<str> {
+    if v is .Str(s) { return .Some(s.clone()) }
+    .None
+}
+
+/// `` `${v}` ``
+pub fn Heap.text(h: Heap, v: Val) -> str {
+    match v {
+        .Undefined => "undefined",
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Num(n) => number_text(n),
+        .Str(s) => s.clone(),
+        .Object(_) => "[object Object]",
+        .Date(iso) => iso.clone(),
+        .Function => "function",
+        .List(_) => {
+            let out: Vec<str> = []
+            for item in h.items(v) { out.push(if item.nullish() { "" } else { h.text(item) }) }
+            std.text.join(out, ",")
+        },
+    }
+}
+
+/// `Number(v)`
+pub fn Heap.number(h: Heap, v: Val) -> f64 {
+    match v {
+        .Undefined => std.f64.NAN,
+        .Null => 0.0,
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Num(n) => n,
+        .Str(s) => text_number(s),
+        .Object(_) | .Date(_) | .Function => std.f64.NAN,
+        .List(_) => text_number(h.text(v)),
+    }
+}
+
+// ---------------------------------------------------------------- numbers
+
+/// `String(n)`
+pub fn number_text(n: f64) -> str {
+    if n != n { return "NaN" }
+    if n == 0.0 { return "0" }
+    if n < 0.0 { return "-${number_text(0.0 - n)}" }
+    if n > 1.7976931348623157e308 { return "Infinity" }
+    // The shortest digits that read back as `n`, and where the point goes.
+    let shown = std.text.show(n)
+    let digits = ""
+    let exponent: i64 = 0
+    let point: Option<i64> = .None
+    let i: u64 = 0
+    while i < shown.len() {
+        let c = shown.byte(i)
+        if c == 46 { point = .Some(digits.len().to_i64()) }
+        else if c == 101 || c == 69 {
+            let tail = shown[i + 1..shown.len()].clone()
+            if tail.starts_with("+") { tail = tail[1..tail.len()].clone() }
+            exponent = std.num.parse_i64(tail) catch { _ => 0 }
+            break
+        } else { digits.push(shown[i..i + 1]) }
+        i += 1
+    }
+    let at = (point ?? digits.len().to_i64()) + exponent
+    while digits.len() > 1 && digits.starts_with("0") { digits = digits[1..digits.len()].clone(); at -= 1 }
+    while digits.len() > 1 && digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    let count = digits.len().to_i64()
+    if at > 21 || at < -5 {
+        let e = at - 1
+        let sign = if e < 0 { "-" } else { "+" }
+        let size = if e < 0 { 0 - e } else { e }
+        if count == 1 { return "${digits}e$sign$size" }
+        return "${digits[0..1]}.${digits[1..digits.len()]}e$sign$size"
+    }
+    if at <= 0 { return "0.${std.text.repeat("0", (0 - at).to_u64())}$digits" }
+    if at >= count { return "$digits${std.text.repeat("0", (at - count).to_u64())}" }
+    "${digits[0..at.to_u64()]}.${digits[at.to_u64()..digits.len()]}"
+}
+
+/// `Number(s)`
+pub fn text_number(s: str) -> f64 {
+    let t = trim(s)
+    if t.is_empty() { return 0.0 }
+    if t.len() > 2 && t.byte(0) == 48 {
+        let base: u64 = match t.byte(1) { 120u8 | 88u8 => 16, 111u8 | 79u8 => 8, 98u8 | 66u8 => 2, _ => 0 }
+        if base > 0 { return radix(t[2..t.len()], base) }
+    }
+    let end = decimal_end(t)
+    if end == 0 || end != t.len() { return std.f64.NAN }
+    decimal(t)
+}
+
+/// `parseFloat(s)`
+pub fn parse_float(s: str) -> f64 {
+    let t = trim_start(s)
+    let end = decimal_end(t)
+    if end == 0 { return std.f64.NAN }
+    decimal(t[0..end])
+}
+
+priv fn decimal(t: str) -> f64 {
+    if t.ends_with("Infinity") { return if t.starts_with("-") { -std.f64.INFINITY } else { std.f64.INFINITY } }
+    let plain = if t.starts_with("+") { t[1..t.len()].clone() } else { t.clone() }
+    // `.5` and `5.` are numbers here.
+    plain = plain.replace("-.", "-0.")
+    if plain.starts_with(".") { plain = "0$plain" }
+    plain = plain.replace(".e", "e").replace(".E", "e")
+    if plain.ends_with(".") { plain = plain[0..plain.len() - 1].clone() }
+    std.num.parse_f64(plain) catch { _ => std.f64.NAN }
+}
+
+/// How much of the start of `t` is a decimal number.
+priv fn decimal_end(t: str) -> u64 {
+    let i: u64 = 0
+    if t.len() > 0 && (t.byte(0) == 43 || t.byte(0) == 45) { i = 1 }
+    if t[i..t.len()].starts_with("Infinity") { return i + 8 }
+    let whole = digits_end(t, i)
+    let seen = whole - i
+    let end = whole
+    if end < t.len() && t.byte(end) == 46 {
+        let after = digits_end(t, end + 1)
+        seen += after - end - 1
+        end = after
+    }
+    if seen == 0 { return 0 }
+    if end < t.len() && (t.byte(end) == 101 || t.byte(end) == 69) {
+        let from = end + 1
+        if from < t.len() && (t.byte(from) == 43 || t.byte(from) == 45) { from += 1 }
+        let after = digits_end(t, from)
+        if after > from { end = after }
+    }
+    end
+}
+
+priv fn digits_end(t: str, from: u64) -> u64 {
+    let i = from
+    while i < t.len() && t.byte(i) >= 48 && t.byte(i) <= 57 { i += 1 }
+    i
+}
+
+priv fn radix(t: str, base: u64) -> f64 {
+    if t.is_empty() { return std.f64.NAN }
+    let out = 0.0
+    for i in 0..t.len() {
+        let c = t.byte(i).to_u64()
+        let d: u64 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 99 }
+        if d >= base { return std.f64.NAN }
+        out = out * base.to_f64() + d.to_f64()
+    }
+    out
+}
+
+/// `Math.round(n)`: halves go up, also below zero.
+pub fn round(n: f64) -> f64 {
+    let low = std.f64.floor(n)
+    if n - low >= 0.5 { low + 1.0 } else { low }
+}
+
+// ---------------------------------------------------------------- text
+
+/// What `\s` and `trim()` take for white space.
+pub fn is_space(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279
+}
+
+pub fn trim_start(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !is_space(d.c) { break }
+        at += d.len
+    }
+    s[at..s.len()].clone()
+}
+
+pub fn trim_end(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let at = s.floor_char_boundary(end - 1)
+        if !is_space(std.text.decode_char(s, at).c) { break }
+        end = at
+    }
+    s[0..end].clone()
+}
+
+/// `s.trim()`
+pub fn trim(s: str) -> str { trim_start(trim_end(s)) }
+
+/// `s.length`: UTF-16 units.
+pub fn length(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { let u: u32 = c; n += if u > 65535 { 2 } else { 1 } }
+    n
+}
+
+// ---------------------------------------------------------------- JSON
+
+/// The value of an `html_to_docx.Input`, with its `$undefined`, `$date`, `$number` and `$function`.
+pub fn from_json(mut h: Heap, v: std.json.Value) -> Val {
+    match v {
+        .Null => .Null,
+        .Bool { value } => .Bool(value),
+        .Number { value } => .Num(text_number(value.text)),
+        .Str { value } => .Str(value.clone()),
+        .List { items } => {
+            let out: Vec<Val> = []
+            for i in 0..items.len() { out.push(from_json(mut h, items[i])) }
+            h.list(move out)
+        }
+        .Object { keys, values } => {
+            if keys.len() == 1 && keys[0].starts_with("$$") {
+                let text = values[0].as_str() ?? ""
+                match keys[0] {
+                    "$$undefined" => return .Undefined,
+                    "$$function" => return .Function,
+                    "$$number" => return .Num(text_number(text)),
+                    "$$date" => return .Date(text),
+                    _ => {}
+                }
+            }
+            let out = h.object()
+            for i in 0..keys.len() { let inner = from_json(mut h, values[i]); h.set(out, keys[i], inner) }
+            out
+        }
+    }
+}

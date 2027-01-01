@@ -1,5 +1,5 @@
 /// Ported from reference/tests/image-crop-border.test.js.
-namespace html_to_docx.image_crop_border
+namespace html_to_docx.suites.image_crop_border
 
 priv const SUITE: str = "image-crop-border"
 

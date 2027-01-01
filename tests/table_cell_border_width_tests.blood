@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-cell-border-width.test.js.
-namespace html_to_docx.table_cell_border_width
+namespace html_to_docx.suites.table_cell_border_width
 
 priv const SUITE: str = "table-cell-border-width"
 priv const OPTIONS: str = r#"{"browserLayout": true}"#

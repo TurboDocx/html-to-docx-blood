@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-cell-headings.test.js.
-namespace html_to_docx.table_cell_headings
+namespace html_to_docx.suites.table_cell_headings
 
 priv const SUITE: str = "table-cell-headings"
 priv const CELL_HEADINGS: str = r#"{"browserLayout":true,"table":{"cellHeadings":true}}"#

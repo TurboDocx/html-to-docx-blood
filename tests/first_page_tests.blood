@@ -1,5 +1,5 @@
 /// Ported from reference/tests/first-page.test.js.
-namespace html_to_docx.first_page
+namespace html_to_docx.suites.first_page
 
 priv const SUITE: str = "first-page"
 priv const PIXEL: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="

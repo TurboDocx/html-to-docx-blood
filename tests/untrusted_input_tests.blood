@@ -1,5 +1,5 @@
 /// Ported from reference/tests/untrusted-input.test.js.
-namespace html_to_docx.untrusted_input
+namespace html_to_docx.suites.untrusted_input
 
 priv const SUITE: str = "untrusted-input"
 

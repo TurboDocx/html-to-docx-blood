@@ -1,5 +1,5 @@
 /// Ported from reference/tests/lengths.test.js.
-namespace html_to_docx.lengths
+namespace html_to_docx.suites.lengths
 
 priv const SUITE: str = "lengths"
 priv const DEFAULT: str = "{}"

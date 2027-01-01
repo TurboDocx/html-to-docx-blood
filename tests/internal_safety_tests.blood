@@ -1,0 +1,26 @@
+/// The recorded calls of src/utils/svg-sanitizer.js and src/utils/private-network.js. See internal_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_safety(name: str, args: std.json.Value) -> Called fails { html_to_docx.Error } {
+    let h = html_to_docx.js.Heap.new()
+    let a = arg(mut h, args, 0)
+    match name {
+        "utils/svg-sanitizer.sanitizeSVGVNode" => {
+            let options = arg(mut h, args, 1)
+            let logs: Vec<html_to_docx.Log> = []
+            let out = html_to_docx.svg_sanitizer.sanitize_svg_vnode(mut h, a, options, mut logs)
+            Called { out: val_out(h, out), logs }
+        }
+        "utils/svg-sanitizer.validateSVGString" => {
+            let out = h.object()
+            let warnings: Vec<html_to_docx.js.Val> = []
+            for w in html_to_docx.svg_sanitizer.validate_svg_string(a) { warnings.push(.Str(w.clone())) }
+            h.set(out, "valid", .Bool(warnings.is_empty()))
+            let list = h.list(move warnings)
+            h.set(out, "warnings", list)
+            Called { out: val_out(h, out) }
+        }
+        "utils/private-network.isPrivateAddress" => Called { out: .Bool { value: html_to_docx.private_network.is_private_address(a.as_str() ?? "") } },
+        _ => fail .NotImplemented
+    }
+}

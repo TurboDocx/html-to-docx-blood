@@ -1,5 +1,5 @@
 /// Ported from reference/tests/image-processing.test.js.
-namespace html_to_docx.image_processing
+namespace html_to_docx.suites.image_processing
 
 priv const SUITE: str = "image-processing"
 

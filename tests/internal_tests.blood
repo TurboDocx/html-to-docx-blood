@@ -1,8 +1,9 @@
 /// Calls the port's internal functions as the JavaScript tests call v1.25.0's, JSON in and JSON out.
-/// An implementation card adds its function's arm here; the names are the recordings' (`fn`).
+/// `dispatch` names the file that holds a module's arms: tests/internal_<module>_tests.blood.
 ///
 /// JavaScript values JSON lacks are objects with one `$` key: `$undefined`, `$date`, `$number`,
-/// `$bytes` (base64), `$vnode` (a VNode's fields), `$vtext`, `$function`, `$regexp`.
+/// `$bytes` (base64), `$vnode` (a VNode's fields), `$vtext`, `$function`, `$regexp`, `$map`, `$set`. `$proto`
+/// beside other keys holds what the object inherits.
 namespace html_to_docx.support
 
 /// What a call gave: its result, or the message it threw; and its arguments when it changed them.
@@ -10,7 +11,106 @@ pub struct Called { pub out: std.json.Value = .Null, pub throws: Option<str> = .
 
 pub fn dispatch(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
     let _ = html_to_docx.Host.now_ms()
-    match name {
-        _ => fail .NotImplemented
+    if name.starts_with("vdom") { return call_vdom(name, args)? }
+    if name.starts_with("constants.") { return call_constants(name)? }
+    if name.starts_with("xmlbuilder2.") { return call_xml(name, args)? }
+    if name == "index.minifyHTMLString" { return call_minify(name, args)? }
+    if name.starts_with("helpers/html-parser.") || name == "html-entities.decode" { return call_parser(name, args)? }
+    if name.starts_with("helpers/css-resolver.") { return call_css(name, args)? }
+    if name.starts_with("schemas/") { return call_schemas(name, args)? }
+    if name.starts_with("utils/image.") { return call_image(name, args)? }
+    if name.starts_with("utils/math.") { return call_math(name, args)? }
+    if name.starts_with("utils/svg-sanitizer.") || name.starts_with("utils/private-network.") { return call_safety(name, args)? }
+    if name.starts_with("utils/") { return call_values(name, args)? }
+    call_render(name, args)?
+}
+
+// ---------------------------------------------------------------- JSON and the port's values
+
+/// The `i`th argument; `undefined` when the call had fewer.
+pub fn arg(mut h: html_to_docx.js.Heap, args: std.json.Value, i: u64) -> html_to_docx.js.Val {
+    match args.at_view(i) { .Some(v) => val_in(mut h, v.to_owned()), .None => .Undefined }
+}
+
+pub fn val_in(mut h: html_to_docx.js.Heap, v: std.json.Value) -> html_to_docx.js.Val {
+    match v {
+        .Null => .Null,
+        .Bool { value } => .Bool(value),
+        .Number { value } => .Num(html_to_docx.js.text_number(value.text)),
+        .Str { value } => .Str(value.clone()),
+        .List { items } => {
+            let out: Vec<html_to_docx.js.Val> = []
+            for i in 0..items.len() { out.push(val_in(mut h, items[i])) }
+            h.list(move out)
+        }
+        .Object { keys, values } => {
+            if keys.len() == 1 {
+                if keys[0] == "$$undefined" { return .Undefined }
+                if keys[0] == "$$function" { return .Function }
+                if keys[0] == "$$number" { return .Num(html_to_docx.js.text_number(values[0].as_str() ?? "")) }
+                if keys[0] == "$$date" { return .Date(values[0].as_str() ?? "invalid") }
+                if keys[0] == "$$vtext" {
+                    let node = h.instance(.VText)
+                    let text = val_in(mut h, values[0])
+                    h.set(node, "text", text)
+                    return node
+                }
+                if keys[0] == "$$vnode" {
+                    let node = h.instance(.VNode)
+                    let fields = val_in(mut h, values[0])
+                    h.assign(node, fields)
+                    return node
+                }
+            }
+            let out = h.object()
+            for i in 0..keys.len() { let inner = val_in(mut h, values[i]); h.set(out, keys[i], inner) }
+            out
+        }
     }
+}
+
+pub fn val_out(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> std.json.Value {
+    match v {
+        .Undefined => marked("$$undefined", .Bool { value: true }),
+        .Null => .Null,
+        .Bool(b) => .Bool { value: b },
+        .Num(n) => {
+            let text = html_to_docx.js.number_text(n)
+            if text == "NaN" || text.ends_with("Infinity") { return marked("$$number", text_value(text)) }
+            .Number { value: std.json.Number { text } }
+        }
+        .Str(s) => text_value(s),
+        .Date(iso) => marked("$$date", text_value(iso)),
+        .Function => marked("$$function", .Bool { value: true }),
+        .List(_) => {
+            let out: buf<std.json.Value> = std.buf.new()
+            for item in h.items(v) { out.push(val_out(h, item)) }
+            .List { items: out }
+        }
+        .Object(_) => {
+            if html_to_docx.vdom.is_vtext(h, v) { return marked("$$vtext", val_out(h, h.get(v, "text"))) }
+            let b = std.json.object()
+            for key in h.keys(v) { b.push(key, val_out(h, h.get(v, key))) }
+            if html_to_docx.vdom.is_vnode(h, v) { return marked("$$vnode", b.finish()) }
+            b.finish()
+        }
+    }
+}
+
+priv fn marked(key: str, v: std.json.Value) -> std.json.Value {
+    let b = std.json.object()
+    b.push(key, v)
+    b.finish()
+}
+
+/// `Called.after`: the arguments as they are now, or `.Null` when the call left them as they were.
+pub fn after(h: html_to_docx.js.Heap, now: Vec<html_to_docx.js.Val>, args: std.json.Value) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new()
+    for v in now { out.push(val_out(h, v)) }
+    let all: std.json.Value = .List { items: out }
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    canonical(all, mut a)
+    canonical(args, mut b)
+    if std.bytes.Bytes.into_vec(move a) == std.bytes.Bytes.into_vec(move b) { .Null } else { all }
 }

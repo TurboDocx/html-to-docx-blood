@@ -18,7 +18,7 @@ folder inside, then:
 `tests/not-ported.json` lists the ones that are not ported, each with the reason.
 With `only`, just that assertion is left out.
 
-`tests/golden/stage-*.zip` hold single stages: minifying, parsing, style sheets, XML, values, pictures
-and equations, over every HTML of the recordings and broken variants of it. To record them again, copy
+`tests/golden/stage-*.zip` hold single stages: minifying, parsing, style sheets, XML, building XML, values,
+pictures and equations, over every HTML of the recordings and broken variants of it. To record them again, copy
 `stages.test.js` into the patched checkout's `tests/`, and run it with `REC_DIR` as above and
 `STAGE_CORPUS` set to the output of `node tools/oracle/stage-corpus.mjs`. Then build the fixtures as above.

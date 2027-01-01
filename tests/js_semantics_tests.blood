@@ -1,0 +1,139 @@
+/// Expected values are what Node 24 gives.
+namespace html_to_docx.js_semantics
+
+test "numbers turn into text" {
+    assert html_to_docx.js.number_text(0.0) == "0"
+    assert html_to_docx.js.number_text(0.0) == "0"
+    assert html_to_docx.js.number_text(1.0) == "1"
+    assert html_to_docx.js.number_text(-1.0) == "-1"
+    assert html_to_docx.js.number_text(0.1) == "0.1"
+    assert html_to_docx.js.number_text(0.5) == "0.5"
+    assert html_to_docx.js.number_text(1.5) == "1.5"
+    assert html_to_docx.js.number_text(100.0) == "100"
+    assert html_to_docx.js.number_text(1.0e21) == "1e+21"
+    assert html_to_docx.js.number_text(1.0e20) == "100000000000000000000"
+    assert html_to_docx.js.number_text(1.2345678901234568e20) == "123456789012345680000"
+    assert html_to_docx.js.number_text(1.5e21) == "1.5e+21"
+    assert html_to_docx.js.number_text(0.000001) == "0.000001"
+    assert html_to_docx.js.number_text(1.0e-7) == "1e-7"
+    assert html_to_docx.js.number_text(1.25e-7) == "1.25e-7"
+    assert html_to_docx.js.number_text(0.000001234) == "0.000001234"
+    assert html_to_docx.js.number_text(5.0e-324) == "5e-324"
+    assert html_to_docx.js.number_text(1.7976931348623157e308) == "1.7976931348623157e+308"
+    assert html_to_docx.js.number_text(std.f64.NAN) == "NaN"
+    assert html_to_docx.js.number_text(std.f64.INFINITY) == "Infinity"
+    assert html_to_docx.js.number_text(-std.f64.INFINITY) == "-Infinity"
+    assert html_to_docx.js.number_text(0.3333333333333333) == "0.3333333333333333"
+    assert html_to_docx.js.number_text(0.6666666666666666) == "0.6666666666666666"
+    assert html_to_docx.js.number_text(28.3464567) == "28.3464567"
+    assert html_to_docx.js.number_text(0.3937008) == "0.3937008"
+    assert html_to_docx.js.number_text(8.960555553315416) == "8.960555553315416"
+    assert html_to_docx.js.number_text(12700.0) == "12700"
+    assert html_to_docx.js.number_text(9525.5) == "9525.5"
+    assert html_to_docx.js.number_text(-2.5) == "-2.5"
+    assert html_to_docx.js.number_text(1234.5678) == "1234.5678"
+    assert html_to_docx.js.number_text(0.30000000000000004) == "0.30000000000000004"
+}
+
+test "Number() and parseFloat()" {
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("")) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("  ")) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("  ")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("12")) == "12"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("12")) == "12"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("12px")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("12px")) == "12"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("-5px")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("-5px")) == "-5"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number(" 1.5em")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float(" 1.5em")) == "1.5"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number(".5")) == "0.5"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float(".5")) == "0.5"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("5.")) == "5"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("5.")) == "5"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("+3")) == "3"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("+3")) == "3"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("-.5")) == "-0.5"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("-.5")) == "-0.5"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1e3")) == "1000"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1e3")) == "1000"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1e")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1e")) == "1"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1e+")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1e+")) == "1"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1e-2x")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1e-2x")) == "0.01"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("0x1F")) == "31"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("0x1F")) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("0b11")) == "3"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("0b11")) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("0o17")) == "15"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("0o17")) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("0x")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("0x")) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("abc")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("abc")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("Infinity")) == "Infinity"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("Infinity")) == "Infinity"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("-Infinityx")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("-Infinityx")) == "-Infinity"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1,2")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1,2")) == "1"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number(" 7 ")) == "7"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float(" 7 ")) == "7"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1.2.3")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1.2.3")) == "1.2"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("--1")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("--1")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("+-1")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("+-1")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("00012")) == "12"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("00012")) == "12"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1_000")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1_000")) == "1"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("e5")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("e5")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number(".")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float(".")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("-")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("-")) == "NaN"
+    assert html_to_docx.js.number_text(html_to_docx.js.text_number("1e400")) == "Infinity"
+    assert html_to_docx.js.number_text(html_to_docx.js.parse_float("1e400")) == "Infinity"
+}
+
+test "Math.round()" {
+    assert html_to_docx.js.number_text(html_to_docx.js.round(0.5)) == "1"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(1.5)) == "2"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(2.5)) == "3"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(-0.5)) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(-1.5)) == "-1"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(-2.5)) == "-2"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(0.49999999999999994)) == "0"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(1.0e20)) == "100000000000000000000"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(-3.7)) == "-4"
+    assert html_to_docx.js.number_text(html_to_docx.js.round(3.2)) == "3"
+}
+
+test "objects are shared, keep their keys in order, and copy one level deep" {
+    let h = html_to_docx.js.Heap.new()
+    let inner = h.object()
+    let a = h.object()
+    h.set(a, "b", .Num(1.0))
+    h.set(a, "2", .Null)
+    h.set(a, "inner", inner.clone())
+    h.set(a, "1", .Undefined)
+    let copy = h.spread(a)
+    h.set(inner, "x", .Bool(true))
+    h.delete(a, "b")
+    h.set(a, "b", .Num(2.0))
+    assert h.keys(a) == ["1", "2", "inner", "b"]
+    assert h.keys(copy) == ["1", "2", "b", "inner"]
+    assert h.get(h.get(copy, "inner"), "x") == .Bool(true)
+    assert h.has(a, "1") && !h.get(a, "1").truthy()
+    let deep = h.clone_deep(a)
+    h.set(inner, "x", .Bool(false))
+    assert h.get(h.get(deep, "inner"), "x") == .Bool(true)
+    assert html_to_docx.js.trim("\u{feff} \u{a0}a b\n") == "a b"
+    assert html_to_docx.js.length("a\u{1F600}") == 3
+}

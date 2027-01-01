@@ -1,5 +1,5 @@
 /// Ported from reference/tests/page-fields.test.js.
-namespace html_to_docx.page_fields
+namespace html_to_docx.suites.page_fields
 
 priv const SUITE: str = "page-fields"
 priv const BROWSER_LAYOUT: str = r#"{"browserLayout": true}"#

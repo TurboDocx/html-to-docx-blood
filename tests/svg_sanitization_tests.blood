@@ -1,5 +1,5 @@
 /// Ported from reference/tests/svg-sanitization.test.js.
-namespace html_to_docx.svg_sanitization
+namespace html_to_docx.suites.svg_sanitization
 
 priv const SUITE: str = "svg-sanitization"
 

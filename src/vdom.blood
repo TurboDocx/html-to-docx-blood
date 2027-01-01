@@ -1,0 +1,64 @@
+/// A port of src/vdom/index.js: virtual-dom's VNode and VText.
+///
+/// A node is an object on the `Heap` with the JavaScript object's keys: `tagName`, `properties`, `children`,
+/// `key`, `namespace`, `count`, `hasWidgets`, `hasThunks`, `hooks` and `descendantHooks`, or `text`.
+namespace html_to_docx.vdom
+
+/// `new VNode(tagName, properties, children, key, namespace)`
+pub fn vnode(mut h: html_to_docx.js.Heap, tag: html_to_docx.js.Val, properties: html_to_docx.js.Val, children: html_to_docx.js.Val, key: html_to_docx.js.Val = .Undefined, ns: html_to_docx.js.Val = .Undefined) -> html_to_docx.js.Val {
+    let descendants = 0.0
+    let has_widgets = false
+    let has_thunks = false
+    let descendant_hooks = false
+    let hooks: html_to_docx.js.Val = .Undefined
+    for name in h.keys(properties) {
+        let property = h.get(properties, name)
+        if !is_unhookable(h, property) { continue }
+        if hooks is .Undefined { hooks = h.object() }
+        h.set(hooks, name, property)
+    }
+    for child in h.items(children) {
+        if is_vnode(h, child) {
+            descendants += h.number(h.get(child, "count"))
+            has_widgets = has_widgets || h.get(child, "hasWidgets").truthy()
+            has_thunks = has_thunks || h.get(child, "hasThunks").truthy()
+            descendant_hooks = descendant_hooks || h.get(child, "hooks").truthy() || h.get(child, "descendantHooks").truthy()
+        } else if h.get(child, "type") == html_to_docx.js.str_val("Widget") {
+            has_widgets = has_widgets || h.get(child, "destroy") is .Function
+        } else if h.get(child, "type") == html_to_docx.js.str_val("Thunk") {
+            has_thunks = true
+        }
+    }
+    let count = h.len(children).to_f64() + descendants
+    let node = h.instance(.VNode)
+    let props = if properties.truthy() { properties.clone() } else { h.object() }
+    let kids = if children.truthy() { children.clone() } else { h.list([]) }
+    h.set(node, "tagName", tag.clone())
+    h.set(node, "properties", props)
+    h.set(node, "children", kids)
+    h.set(node, "key", if key.nullish() { .Undefined } else { .Str(h.text(key)) })
+    h.set(node, "namespace", if ns is .Str(_) { ns.clone() } else { .Null })
+    h.set(node, "count", .Num(count))
+    h.set(node, "hasWidgets", .Bool(has_widgets))
+    h.set(node, "hasThunks", .Bool(has_thunks))
+    h.set(node, "hooks", hooks)
+    h.set(node, "descendantHooks", .Bool(descendant_hooks))
+    node
+}
+
+/// A hook with an `unhook`. Its methods are on its prototype, which the recordings write as `$proto`; an
+/// object that owns them is an ordinary value. The HTML parser makes no hooks.
+priv fn is_unhookable(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> bool {
+    h.get(h.get(v, "$$proto"), "unhook") is .Function && !h.has(v, "unhook")
+}
+
+/// `new VText(text)`
+pub fn vtext(mut h: html_to_docx.js.Heap, text: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let node = h.instance(.VText)
+    h.set(node, "text", .Str(h.text(text)))
+    node
+}
+
+pub fn is_vnode(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> bool { h.class_of(v) == .VNode }
+
+pub fn is_vtext(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> bool { h.class_of(v) == .VText }

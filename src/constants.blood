@@ -1,0 +1,88 @@
+/// A port of src/constants.js. What is an object there is a function here that makes a new one on the heap.
+namespace html_to_docx.constants
+
+pub const APPLICATION_NAME: str = "Powered by TurboDocx html-to-docx"
+pub const DEFAULT_ORIENTATION: str = "portrait"
+pub const LANDSCAPE_WIDTH: f64 = 15840.0
+pub const LANDSCAPE_HEIGHT: f64 = 12240.0
+pub const DEFAULT_FONT: str = "Times New Roman"
+pub const DEFAULT_FONT_SIZE: f64 = 22.0
+pub const DEFAULT_LANG: str = "en-US"
+pub const DEFAULT_DIRECTION: str = "ltr"
+pub const DEFAULT_HTMLSTRING: str = "<p></p>"
+pub const RELS_FOLDER_NAME: str = "_rels"
+pub const HEADER_FILE_NAME: str = "header1"
+pub const FOOTER_FILE_NAME: str = "footer1"
+pub const THEME_FILE_NAME: str = "theme1"
+pub const DOCUMENT_FILE_NAME: str = "document"
+pub const HEADER_TYPE: str = "header"
+pub const FOOTER_TYPE: str = "footer"
+pub const THEME_TYPE: str = "theme"
+pub const HYPERLINK_TYPE: str = "hyperlink"
+pub const IMAGE_TYPE: str = "image"
+pub const INTERNAL_RELATIONSHIP: str = "Internal"
+pub const WORD_FOLDER: str = "word"
+pub const THEME_FOLDER: str = "theme"
+pub const DEFAULT_PERCENTAGE_MARGIN_VALUE: f64 = 0.0
+
+pub fn landscape_margins(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"top":1800,"right":1440,"bottom":1800,"left":1440,"header":720,"footer":720,"gutter":0}"#)
+}
+
+pub fn portrait_margins(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"top":1440,"right":1800,"bottom":1440,"left":1800,"header":720,"footer":720,"gutter":0}"#)
+}
+
+pub fn default_table_border_options(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"size":0,"stroke":"nil","color":"000000"}"#)
+}
+
+pub fn default_table_border_attribute_options(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"size":1,"stroke":"single"}"#)
+}
+
+pub fn svg_unit_to_pixel_conversions(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"px":1,"cm":37.7952755906,"mm":3.77952755906,"in":96,"pt":1.33333333333,"pc":16,"em":16,"ex":8,"rem":16,"%":1}"#)
+}
+
+pub fn default_heading_options(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"heading1":{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0},"heading2":{"font":"Times New Roman","fontSize":36,"bold":true,"spacing":{"before":360,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":1},"heading3":{"font":"Times New Roman","fontSize":28,"bold":true,"spacing":{"before":280,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":2},"heading4":{"font":"Times New Roman","fontSize":24,"bold":true,"spacing":{"before":240,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":3},"heading5":{"font":"Times New Roman","fontSize":22,"bold":true,"spacing":{"before":220,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":4},"heading6":{"font":"Times New Roman","fontSize":20,"bold":true,"spacing":{"before":200,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":5}}"#)
+}
+
+/// `now` is the time of the conversion, as `toISOString()` gives it.
+pub fn default_document_options(mut h: html_to_docx.js.Heap, now: str) -> html_to_docx.js.Val {
+    let out = read(mut h, r#"{"orientation":"portrait","margins":{"top":1440,"right":1800,"bottom":1440,"left":1800,"header":720,"footer":720,"gutter":0},"title":"","subject":"","creator":"Powered by TurboDocx html-to-docx","keywords":["Powered by TurboDocx html-to-docx"],"description":"","lastModifiedBy":"Powered by TurboDocx html-to-docx","revision":1}"#)
+    h.set(out, "createdAt", .Date(now.clone()))
+    h.set(out, "modifiedAt", .Date(now.clone()))
+    let rest = read(mut h, r#"{"headerType":"default","header":false,"footerType":"default","footer":false,"font":"Times New Roman","fontSize":22,"complexScriptFontSize":22,"table":{"row":{"cantSplit":false},"borderOptions":{"size":0,"stroke":"nil","color":"000000"},"addSpacingAfter":true},"pageSize":{"width":12240,"height":15840},"pageNumber":false,"skipFirstHeaderFooter":false,"lineNumber":false,"lineNumberOptions":{"countBy":1,"start":0,"restart":"continuous"},"numbering":{"defaultOrderedListStyleType":"decimal"},"heading":{"heading1":{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0},"heading2":{"font":"Times New Roman","fontSize":36,"bold":true,"spacing":{"before":360,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":1},"heading3":{"font":"Times New Roman","fontSize":28,"bold":true,"spacing":{"before":280,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":2},"heading4":{"font":"Times New Roman","fontSize":24,"bold":true,"spacing":{"before":240,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":3},"heading5":{"font":"Times New Roman","fontSize":22,"bold":true,"spacing":{"before":220,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":4},"heading6":{"font":"Times New Roman","fontSize":20,"bold":true,"spacing":{"before":200,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":5}},"decodeUnicode":false,"defaultLang":"en-US","direction":"ltr","preprocessing":{"skipHTMLMinify":false},"imageProcessing":{"maxRetries":2,"verboseLogging":false,"downloadTimeout":5000,"maxImageSize":10485760,"retryDelayBase":500,"minTimeout":1000,"maxTimeout":30000,"minImageSize":1024,"maxCacheSize":20971520,"allowPrivateNetwork":false,"maxCacheEntries":100,"svgHandling":"convert","svgSanitization":true,"suppressSharpWarning":false}}"#)
+    h.assign(out, rest)
+    out
+}
+
+pub fn paragraph_borders_object(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"top":{"size":0,"spacing":3,"color":"FFFFFF"},"left":{"size":0,"spacing":3,"color":"FFFFFF"},"bottom":{"size":0,"spacing":3,"color":"FFFFFF"},"right":{"size":0,"spacing":3,"color":"FFFFFF"}}"#)
+}
+
+pub fn default_symbol_font(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"checkbox":"Segoe UI Symbol","glyph":"DejaVu Sans"}"#)
+}
+
+pub fn symbol_font_alternative(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"checkbox":"DejaVu Sans","glyph":"Segoe UI Symbol"}"#)
+}
+
+pub fn checklist_symbols(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"{"checked":"☑","unchecked":"☐"}"#)
+}
+
+pub fn colorless_colors(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"["transparent","auto"]"#)
+}
+
+pub fn vertical_align_values(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    read(mut h, r#"["top","middle","bottom"]"#)
+}
+
+priv fn read(mut h: html_to_docx.js.Heap, text: str) -> html_to_docx.js.Val {
+    html_to_docx.js.from_json(mut h, std.json.Value.parse(text) catch { _ => return .Undefined })
+}

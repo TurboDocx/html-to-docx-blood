@@ -1,5 +1,5 @@
 /// Ported from reference/tests/checklist.test.js.
-namespace html_to_docx.checklist
+namespace html_to_docx.suites.checklist
 
 priv const SUITE: str = "checklist"
 priv const UNCHECKED: str = "☐"

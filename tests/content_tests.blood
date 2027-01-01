@@ -1,5 +1,5 @@
 /// Ported from reference/tests/content.test.js.
-namespace html_to_docx.content
+namespace html_to_docx.suites.content
 
 priv const SUITE: str = "content"
 // The settings every paragraph has when nothing asks for more.

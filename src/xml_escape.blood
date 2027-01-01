@@ -1,0 +1,28 @@
+/// A port of src/utils/xml-escape.js.
+namespace html_to_docx.xml_escape
+
+/// Drops what XML 1.0 does not allow: a file with one of these does not open in Word.
+pub fn remove_not_allowed_in_xml(xml: str) -> str {
+    let out = ""
+    for c in xml.chars() {
+        let u: u32 = c
+        if u >= 32 && u != 0xfffe && u != 0xffff || u == 9 || u == 10 || u == 13 { out.push_char(c) }
+    }
+    out
+}
+
+/// `escapeXml(str)`; `heap.text(v)` is `String(v)`.
+pub fn escape_xml(text: str) -> str {
+    let out = ""
+    for c in remove_not_allowed_in_xml(text).chars() {
+        match c {
+            '&' => out.push("&amp;"),
+            '<' => out.push("&lt;"),
+            '>' => out.push("&gt;"),
+            '"' => out.push("&quot;"),
+            '\'' => out.push("&apos;"),
+            _ => out.push_char(c),
+        }
+    }
+    out
+}

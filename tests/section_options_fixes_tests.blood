@@ -1,5 +1,5 @@
 /// Ported from reference/tests/section-options-fixes.test.js.
-namespace html_to_docx.section_options_fixes
+namespace html_to_docx.suites.section_options_fixes
 
 priv const SUITE: str = "section-options-fixes"
 priv const SECTION_HTML: str = r#"<div data-docx-section="0"><p>one</p></div><p>two</p>"#

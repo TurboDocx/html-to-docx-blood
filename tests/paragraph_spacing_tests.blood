@@ -1,5 +1,5 @@
 // Ported from reference/tests/paragraph-spacing.test.js.
-namespace html_to_docx.paragraph_spacing
+namespace html_to_docx.suites.paragraph_spacing
 
 priv const SUITE: str = "paragraph-spacing"
 

@@ -1,5 +1,5 @@
 /// Ported from reference/tests/table-cell-borders.test.js.
-namespace html_to_docx.table_cell_borders
+namespace html_to_docx.suites.table_cell_borders
 
 priv const SUITE: str = "table-cell-borders"
 priv const SIDES: [str; 4] = ["top", "bottom", "left", "right"]
