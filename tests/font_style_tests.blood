@@ -1,0 +1,78 @@
+/// Ported from reference/tests/font-style.test.js.
+namespace html_to_docx.font_style
+
+priv const SUITE: str = "font-style"
+
+/// `compact(xml)`: drop pretty-print indentation between tags.
+priv fn compact(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let out = ""
+    let at = 0u64
+    for found in html_to_docx.support.matches(xml, r">\n\s*<")? {
+        let gap = xml.find_from(found, at) catch { _ => continue }
+        out.push(xml[at..gap])
+        out.push("><")
+        at = gap + found.len()
+    }
+    out.push(xml[at..xml.len()])
+    out
+}
+
+/// `runWithText(parsed, text).rPr`: the run properties of the run holding `text`.
+priv fn rpr_with_text(d: html_to_docx.support.Docx, text: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let found: Option<str> = .None
+    for paragraph in d.paragraphs()? {
+        let xml = compact(paragraph.xml)?
+        for run in html_to_docx.support.matches(xml, r"<w:r>[\s\S]*?</w:r>")? {
+            let rpr = ""
+            let rpr_found = html_to_docx.support.matches(run, r"<w:rPr/>|<w:rPr>[\s\S]*?</w:rPr>")?
+            if rpr_found.len() > 0 { rpr = rpr_found[0].clone() }
+            let run_text = html_to_docx.support.capture(run, r"<w:t [^>]*>([^<]*)</w:t>", 1)?
+            if run_text == .Some(text.clone()) && found.is_none() { found = .Some(rpr) }
+        }
+    }
+    match found {
+        .Some(rpr) => rpr,
+        .None => fail html_to_docx.support.Problem { message: "no run with text $text" },
+    }
+}
+
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+test "font-style:34 makes the run italic for italic" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["italic", "oblique", "oblique 10deg"]
+        for style in rows {
+            let parsed = convert_html("<p>Plain <span style=\"font-style: $style\">slanted</span></p>")?
+            assert rpr_with_text(parsed, "slanted")?.contains("<w:i/>")
+            assert !(rpr_with_text(parsed, "Plain ")?).contains("<w:i")
+        }
+        html_to_docx.support.ran(SUITE, 34, rows.len())
+    }
+}
+
+test "font-style:46 keeps the italic in its slot, after the bold and before the colour" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"color: #666666; font-style: italic; font-weight: bold\">type</span></p>")?
+        assert html_to_docx.support.is_match(rpr_with_text(parsed, "type")?, r"<w:b/><w:i/>[\s\S]*<w:color")?
+        html_to_docx.support.ran(SUITE, 46)
+    }
+}
+
+test "font-style:54 switches an italic it is inside off for normal, as font-weight: normal does bold" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"font-style: italic\"><span style=\"font-style: normal\">upright</span></span></p>")?
+        assert rpr_with_text(parsed, "upright")?.contains("<w:i w:val=\"0\"/>")
+        html_to_docx.support.ran(SUITE, 54)
+    }
+}
+
+test "font-style:62 writes nothing for a style Word has no word for" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"font-style: inherit\">text</span></p>")?
+        assert !rpr_with_text(parsed, "text")?.contains("<w:i")
+        html_to_docx.support.ran(SUITE, 62)
+    }
+}
