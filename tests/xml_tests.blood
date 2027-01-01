@@ -1,0 +1,161 @@
+/// Direct checks of the XML builder: depth, siblings, and the XML rules the converter relies on.
+namespace html_to_docx.xml_checks
+
+test "xml: a document 100000 elements deep is built, printed and parsed again" {
+    provide { std.sys.Host } {
+        let x = html_to_docx.xml.Xml.new()
+        let doc = html_to_docx.xml.Xml.create(mut x)?
+        let depth: u64 = 0
+        let cur = doc
+        while depth < 100000 {
+            cur = html_to_docx.xml.Xml.ele(mut x, cur, "a")?
+            depth += 1
+        }
+        let printed = html_to_docx.xml.Xml.to_string(x, doc)?
+        assert printed.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+        assert printed.ends_with("</a>")
+
+        let y = html_to_docx.xml.Xml.new()
+        let parsed = html_to_docx.xml.Xml.create(mut y, printed)?
+        let again = html_to_docx.xml.Xml.to_string(y, parsed)?
+        assert again == printed
+    }
+}
+
+test "xml: 20000 siblings build and print in well under a second" {
+    provide { std.sys.Fs = std.sys.SystemFs, std.sys.Stdio = std.sys.SystemStdio, std.sys.Clock = std.sys.Clock.Live } {
+        let started = std.time.Timer.start()
+        let x = html_to_docx.xml.Xml.new()
+        let frag = html_to_docx.xml.Xml.fragment(mut x)?
+        let i: u64 = 0
+        while i < 20000 {
+            let child = html_to_docx.xml.Xml.ele(mut x, frag, "a")?
+            let _ = html_to_docx.xml.Xml.att(mut x, child, "i", .Num { value: i.to_f64() })?
+            i += 1
+        }
+        let printed = html_to_docx.xml.Xml.to_string(x, frag)?
+        let elapsed_ms = started.elapsed_ms()
+        assert printed.len() > 20000
+        assert elapsed_ms < 1000
+    }
+}
+
+priv fn create_error(text: str) -> str {
+    let x = html_to_docx.xml.Xml.new()
+    try {
+        let _ = html_to_docx.xml.Xml.create(mut x, text)?
+        ""
+    } catch {
+        html_to_docx.Error.Failed { message } => message.clone(),
+        html_to_docx.Error.NotImplemented => "NotImplemented",
+    }
+}
+
+priv fn create_output(text: str, pretty: bool) -> str fails { html_to_docx.Error } {
+    let x = html_to_docx.xml.Xml.new()
+    let doc = html_to_docx.xml.Xml.create(mut x, text)?
+    html_to_docx.xml.Xml.to_string(x, doc, pretty)?
+}
+
+priv fn fragment_output(text: str) -> str fails { html_to_docx.Error } {
+    let x = html_to_docx.xml.Xml.new()
+    let frag = html_to_docx.xml.Xml.fragment(mut x, [], "", text)?
+    html_to_docx.xml.Xml.to_string(x, frag)?
+}
+
+test "xml: entities stay literal and whitespace-only text is skipped" {
+    provide { std.sys.Host } {
+        assert create_output("<!-- hi --><a>x &amp; y</a>", false)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><!-- hi --><a>x &amp;amp; y</a>"
+        assert fragment_output("<!-- hi --><a>x &amp; y</a>")? == "<!-- hi --><a>x &amp;amp; y</a>"
+        assert fragment_output("<a>  \n\t${std.text.from_scalar(12)} </a>")? == "<a/>"
+        assert fragment_output("<a>\n  <b/>\n</a>")? == "<a><b/></a>"
+        assert fragment_output("<a>é😀</a>")? == "<a>é😀</a>"
+    }
+}
+
+test "xml: comments, CDATA, processing instructions and doctypes print correctly" {
+    provide { std.sys.Host } {
+        assert fragment_output("<a><![CDATA[x<y]]></a>")? == "<a><![CDATA[x<y]]></a>"
+        assert create_output("<a><![CDATA[x<y]]></a>", true)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a><![CDATA[x<y]]></a>"
+        assert create_output("<?pi data?><a/>", false)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><?pi data?><a/>"
+        assert create_output("<!DOCTYPE a PUBLIC \"p\" \"s\"><a/>", true)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<!DOCTYPE a PUBLIC \"p\" \"s\">\n<a/>"
+        assert create_output("<!DOCTYPE a SYSTEM \"s\"><a/>", false)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><!DOCTYPE a SYSTEM \"s\"><a/>"
+        assert create_output("<a><![CDATA[]]></a>", true)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a/>"
+        assert create_output("<a><![CDATA[]]></a>", false)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><a></a>"
+        assert create_output("<a><b/>text<c/></a>", true)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a>\n  <b/>\n  text\n  <c/>\n</a>"
+        assert fragment_output("<a/><b/>")? == "<a/><b/>"
+    }
+}
+
+test "xml: parser errors report UTF-16 index, line, column and input" {
+    provide { std.sys.Host } {
+        assert create_error("<a>\n<b x=>") == "Missing start quote character before quoted value\nIndex: 10\nLn: 1, Col: 6\nInput: <b x=>"
+        assert create_error("<a>\r\n<b x=>") == "Missing start quote character before quoted value\nIndex: 11\nLn: 1, Col: 6\nInput: <b x=>"
+        assert create_error("<a>\r<b x=>") == "Missing start quote character before quoted value\nIndex: 10\nLn: 1, Col: 6\nInput: <b x=>"
+        assert create_error("<a>\n\r\n<b x=>") == "Missing start quote character before quoted value\nIndex: 12\nLn: 2, Col: 6\nInput: <b x=>"
+        assert create_error("<a>😀<b x=>") == "Missing start quote character before quoted value\nIndex: 11\nLn: 0, Col: 11\nInput: <a>😀<b x=>"
+        assert create_error("<a x=\"1>") == "Missing end quote character after quoted value\nIndex: 8\nLn: 0, Col: 8\nInput: <a x=\"1>"
+        assert create_error("<a @=\"1\"/>") == "The string contains invalid characters. Invalid XML name: @"
+        assert create_error("<a xmlns:p=\"\"/>") == "Empty XML namespace is not allowed."
+        assert create_error("<a x=\"1\" x=\"2\"/>") == "Element contains duplicate attributes."
+        assert create_error("<?xml version=\"2.0\"?><a/>") == "Invalid xml version: 2.0"
+        assert create_output("<a>", false)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><a/>"
+    }
+}
+
+test "xml: namespace declarations and generated prefixes follow xmlbuilder2" {
+    provide { std.sys.Host } {
+        let x = html_to_docx.xml.Xml.new()
+        let f = html_to_docx.xml.Xml.fragment(mut x, [("w", "urn:w")], "", "")?
+        let r = html_to_docx.xml.Xml.ele_ns(mut x, f, "@w", "r")?
+        assert html_to_docx.xml.Xml.to_string(x, f)? == "<r xmlns=\"urn:w\"/>"
+        let _ = html_to_docx.xml.Xml.att_ns(mut x, r, "@w", "val", .Str { value: "x" })?
+        assert html_to_docx.xml.Xml.to_string(x, f)? == "<r xmlns=\"urn:w\" xmlns:ns1=\"urn:w\" ns1:val=\"x\"/>"
+        assert fragment_output("<a xmlns=\"urn:w\"><b xmlns=\"\"><c/></b></a>")? == "<a xmlns=\"urn:w\"><b xmlns=\"\"><c/></b></a>"
+        assert fragment_output("<a xmlns=\"urn:w\" xmlns:p=\"urn:w\"><b p:x=\"1\"/></a>")? == "<a xmlns=\"urn:w\" xmlns:p=\"urn:w\"><b p:x=\"1\"/></a>"
+        let y = html_to_docx.xml.Xml.new()
+        let g = html_to_docx.xml.Xml.fragment(mut y, [], "", "")?
+        let a = html_to_docx.xml.Xml.ele(mut y, g, "a")?
+        let b = html_to_docx.xml.Xml.ele(mut y, a, "b")?
+        let _ = html_to_docx.xml.Xml.att_ns(mut y, b, "urn:x", "q", .Str { value: "1" })?
+        assert html_to_docx.xml.Xml.to_string(y, g)? == "<a><b xmlns:ns1=\"urn:x\" ns1:q=\"1\"/></a>"
+    }
+}
+
+test "xml: null attributes add nothing and an undefined third argument shifts" {
+    provide { std.sys.Host } {
+        let x = html_to_docx.xml.Xml.new()
+        let f = html_to_docx.xml.Xml.fragment(mut x)?
+        let a = html_to_docx.xml.Xml.ele(mut x, f, "a")?
+        let same = html_to_docx.xml.Xml.att_ns(mut x, a, "@w", "val", .Null)?
+        assert same.id == a.id
+        assert html_to_docx.xml.Xml.to_string(x, f)? == "<a/>"
+        let y = html_to_docx.xml.Xml.new()
+        let g = html_to_docx.xml.Xml.fragment(mut y, [("w", "urn:w")])?
+        let e = html_to_docx.xml.Xml.ele_ns(mut y, g, "@w", "a")?
+        let message = try {
+            let _ = html_to_docx.xml.Xml.att_ns(mut y, e, "@w", "val", .Undefined)?
+            ""
+        } catch {
+            html_to_docx.Error.Failed { message } => message.clone(),
+            html_to_docx.Error.NotImplemented => "NotImplemented",
+        }
+        assert message == "The string contains invalid characters. Invalid XML name: @w"
+    }
+}
+
+test "xml: a text node with null data fails only when printed" {
+    provide { std.sys.Host } {
+        let x = html_to_docx.xml.Xml.new()
+        let f = html_to_docx.xml.Xml.fragment(mut x)?
+        let _ = html_to_docx.xml.Xml.txt(mut x, f, .Null)?
+        let message = try {
+            let _ = html_to_docx.xml.Xml.to_string(x, f)?
+            ""
+        } catch {
+            html_to_docx.Error.Failed { message } => message.clone(),
+            html_to_docx.Error.NotImplemented => "NotImplemented",
+        }
+        assert message == "The object is in an invalid state. Cannot read properties of null (reading 'length')"
+    }
+}
