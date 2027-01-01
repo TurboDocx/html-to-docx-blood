@@ -1,0 +1,19 @@
+/// A port of reference/src/schemas/rels.js.
+namespace html_to_docx.schemas
+
+pub fn rels_xml() -> str {
+    let out = ""
+    out.push(r#"
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type=""#)
+    out.push(html_to_docx.namespaces.OFFICE_DOCUMENT_RELATION)
+    out.push(r#"" Target="word/document.xml"/>
+        <Relationship Id="rId2" Type=""#)
+    out.push(html_to_docx.namespaces.CORE_PROPERTIES_RELATION)
+    out.push(r#"" Target="docProps/core.xml"/>
+    </Relationships>
+"#)
+    out
+}

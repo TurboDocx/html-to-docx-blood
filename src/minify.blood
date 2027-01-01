@@ -1,0 +1,232 @@
+/// A port of index.js's minifyHTMLString and its use of html-minifier-terser 7.2.0.
+/// html-minifier-terser 7.2.0: MIT licence, Copyright (c) Juriy "kangax" Zaytsev and contributors.
+///
+/// Only `{ collapseWhitespace: true, removeComments: true }` is passed, so of htmlminifier.js
+/// there remain: whitespace collapsing around inline tags and inside pre/textarea, attribute
+/// re-quoting and the default attribute cleanups, comment removal with conditional/ignored comments,
+/// htmlmin:ignore blocks and the default <% %> / <? ?> ignored fragments. Left out are CSS/JS/URL
+/// minifying options, attribute sorting, custom options, conditional-comment processing and tag,
+/// attribute or quote removal. The parser keeps html5 implicit closes, unary tags and its errors.
+namespace html_to_docx.minify
+
+// ---------------------------------------------------------------- math fragments
+
+fn math_looks_like_closing(html: str, at: u64) -> Option<u64> {
+    if !html_to_docx.minify.text.matches_ci_at(html, at, "</math") { return .None }
+    let q = at + 6
+    while q < html.len() {
+        let d = std.text.decode_char(html, q)
+        if !html_to_docx.js.is_space(d.c) { break }
+        q += d.len
+    }
+    if q < html.len() && html.byte(q) == 62 { .Some(q + 1) } else { .None }
+}
+
+fn protect_comments_and_math(html: str, keep_math: bool, id: str) -> (str, Vec<str>) {
+    let out = ""
+    let fragments: Vec<str> = []
+    let n = html.len()
+    let copied: u64 = 0
+    let search: u64 = 0
+    while search < n {
+        let lt = match html_to_docx.minify.text.find_opt(html, "<", search) {
+            .Some(v) => v,
+            .None => break,
+        }
+        if html_to_docx.minify.parser.starts_at(html, lt, "<!--") {
+            let end = match html_to_docx.minify.text.find_opt(html, "-->", lt + 4) {
+                .Some(q) => q + 3,
+                .None => n,
+            }
+            out.push(html[copied..lt].clone())
+            out.push(html[lt..end].clone())
+            copied = end
+            search = end
+            continue
+        }
+        let is_math = html_to_docx.minify.text.matches_ci_at(html, lt, "<math")
+            && lt + 5 < n
+        if is_math {
+            let after = lt + 5
+            let d = std.text.decode_char(html, after)
+            let ok = html_to_docx.js.is_space(d.c) || html.byte(after) == 47 || html.byte(after) == 62
+            if ok {
+                let closing: Option<u64> = .None
+                let from = after
+                while from < n {
+                    let q = match html_to_docx.minify.text.find_ci(html, "</math", from) {
+                        .Some(v) => v,
+                        .None => break,
+                    }
+                    match math_looks_like_closing(html, q) {
+                        .Some(end) => { closing = .Some(end); break },
+                        .None => from = q + 1,
+                    }
+                }
+                match closing {
+                    .Some(end) => {
+                        out.push(html[copied..lt].clone())
+                        if keep_math {
+                            fragments.push(html[lt..end].clone())
+                            let idx = fragments.len() - 1
+                            out.push("<span data-math=\"${id}:${idx}\"></span>")
+                        } else {
+                            out.push(html[lt..end].clone())
+                        }
+                        copied = end
+                        search = end
+                        continue
+                    },
+                    .None => {
+                        out.push(html[copied..lt].clone())
+                        out.push(html[lt..n].clone())
+                        copied = n
+                        search = n
+                        continue
+                    },
+                }
+            }
+        }
+        search = lt + 1
+    }
+    out.push(html[copied..n].clone())
+    (out, fragments)
+}
+
+fn restore_math(text: str, id: str, fragments: Vec<str>) -> str {
+    let prefix = "<span data-math=\"${id}:"
+    let suffix = "\"></span>"
+    let out = ""
+    let n = text.len()
+    let copied: u64 = 0
+    let search: u64 = 0
+    while search < n {
+        let start = match html_to_docx.minify.text.find_opt(text, prefix.clone(), search) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let ds = start + prefix.len()
+        let j = ds
+        while j < n && text.byte(j) >= 48 && text.byte(j) <= 57 { j += 1 }
+        if j > ds && html_to_docx.minify.parser.starts_at(text, j, suffix) {
+            out.push(text[copied..start].clone())
+            let digits = text[ds..j].clone()
+            let idx = std.num.parse_u64(digits) catch { _ => 18446744073709551615 }
+            if idx < fragments.len() {
+                out.push(fragments[idx].clone())
+            } else {
+                out.push("undefined")
+            }
+            copied = j + suffix.len()
+            search = copied
+        } else {
+            search = start + 1
+        }
+    }
+    out.push(text[copied..n].clone())
+    out
+}
+
+// ---------------------------------------------------------------- BARE_LESS_THAN
+
+fn is_ascii_letter_byte(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+
+fn is_wordish_byte(b: u8) -> bool {
+    is_ascii_letter_byte(b) || (b >= 48 && b <= 57) || b == 95 || b == 58 || b == 46 || b == 45
+}
+
+fn is_js_space_at(s: str, at: u64) -> bool {
+    if at >= s.len() { return false }
+    html_to_docx.js.is_space(std.text.decode_char(s, at).c)
+}
+
+fn bare_less_than_at(source: str, p: u64) -> bool {
+    let n = source.len()
+    let j = p + 1
+    // Negative lookahead: /\/?[a-z][\w:.-]*[\s/>]|\/[a-z][\w:.-]*$|[!?]/
+    let k = j
+    if k < n && source.byte(k) == 47 { k += 1 }
+    if k < n && is_ascii_letter_byte(source.byte(k)) {
+        k += 1
+        while k < n && is_wordish_byte(source.byte(k)) { k += 1 }
+        if k < n && (source.byte(k) == 47 || source.byte(k) == 62 || is_js_space_at(source, k)) { return false }
+    }
+    if j < n && source.byte(j) == 47 && j + 1 < n && is_ascii_letter_byte(source.byte(j + 1)) {
+        let q = j + 2
+        let ok = true
+        while q < n {
+            if !is_wordish_byte(source.byte(q)) { ok = false; break }
+            q += 1
+        }
+        if ok { return false }
+    }
+    if j < n && (source.byte(j) == 33 || source.byte(j) == 63) { return false }
+    // Positive lookahead: /(?:(?![a-z/])|(?=[^<>=]*(?:<\/[a-z][\w:.-]*\s*)?(?:>|$)))/
+    if j >= n { return true }
+    let first = source.byte(j)
+    if !is_ascii_letter_byte(first) && first != 47 { return true }
+    let q = j
+    while q < n {
+        let b = source.byte(q)
+        if b == 60 || b == 62 || b == 61 { break }
+        q += 1
+    }
+    if q >= n { return true }
+    let b = source.byte(q)
+    if b == 62 { return true }
+    if b == 61 { return false }
+    // b == '<': optional closing tag, then '>' or end
+    if q + 1 >= n || source.byte(q + 1) != 47 { return false }
+    if q + 2 >= n || !is_ascii_letter_byte(source.byte(q + 2)) { return false }
+    let t = q + 3
+    while t < n && is_wordish_byte(source.byte(t)) { t += 1 }
+    while t < n {
+        let d = std.text.decode_char(source, t)
+        if !html_to_docx.js.is_space(d.c) { break }
+        t += d.len
+    }
+    if t >= n { return true }
+    source.byte(t) == 62
+}
+
+fn replace_bare_less_than(source: str) -> str {
+    let out = ""
+    let n = source.len()
+    let copied: u64 = 0
+    let search: u64 = 0
+    while search < n {
+        let lt = match html_to_docx.minify.text.find_opt(source, "<", search) {
+            .Some(v) => v,
+            .None => break,
+        }
+        if bare_less_than_at(source, lt) {
+            out.push(source[copied..lt].clone())
+            out.push("&lt;")
+            copied = lt + 1
+        }
+        search = lt + 1
+    }
+    out.push(source[copied..n].clone())
+    out
+}
+
+// ---------------------------------------------------------------- entry point
+
+fn minify_or_keep(html: str) -> str {
+    let first = html_to_docx.minify.html_minifier.minify_once(html.clone()) catch { _ => {
+        let escaped = replace_bare_less_than(html.clone())
+        if escaped == html { return html.clone() }
+        let second = html_to_docx.minify.html_minifier.minify_once(escaped.clone()) catch { _ => return escaped.clone() }
+        return second
+    } }
+    first
+}
+
+/// `minifyHTMLString({ htmlString, keepMath })` for a string `htmlString`.
+pub fn minify_html_string(html: str, keep_math: bool) -> str {
+    let id = html_to_docx.minify.text.fresh_id_not_in(html.clone(), "h2dminmath")
+    let (protected, fragments) = protect_comments_and_math(html.clone(), keep_math, id.clone())
+    let truncated = html_to_docx.minify.text.truncate_js_space_runs(protected, 1000)
+    let minified = minify_or_keep(truncated)
+    restore_math(minified, id, fragments)
+}

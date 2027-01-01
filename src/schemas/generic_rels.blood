@@ -1,0 +1,11 @@
+/// A port of reference/src/schemas/generic-rels.js.
+namespace html_to_docx.schemas
+
+pub fn generic_rels_xml() -> str {
+    r#"
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    </Relationships>
+"#
+}

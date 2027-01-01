@@ -1,0 +1,192 @@
+/// A port of reference/src/schemas/styles.js.
+namespace html_to_docx.schemas
+
+pub fn generate_styles_xml(mut heap: html_to_docx.js.Heap, font: html_to_docx.js.Val, font_size: html_to_docx.js.Val, complex_script_font_size: html_to_docx.js.Val, lang: html_to_docx.js.Val, heading_config: html_to_docx.js.Val) -> str {
+    let font_text = if font is .Undefined { html_to_docx.constants.DEFAULT_FONT } else { heap.text(font) }
+    let font_size_text = if font_size is .Undefined { html_to_docx.js.number_text(html_to_docx.constants.DEFAULT_FONT_SIZE) } else { heap.text(font_size) }
+    let complex_script_font_size_text = if complex_script_font_size is .Undefined { html_to_docx.js.number_text(html_to_docx.constants.DEFAULT_FONT_SIZE) } else { heap.text(complex_script_font_size) }
+    let lang_text = if lang is .Undefined { html_to_docx.constants.DEFAULT_LANG } else { heap.text(lang) }
+
+    let defaults = html_to_docx.constants.default_heading_options(mut heap)
+    let keys: Vec<str> = []
+    for key in heap.keys(defaults) { if key.starts_with("heading") { keys.push(key.clone()) } }
+    keys.sort()
+    let heading_styles_xml = ""
+    for key in keys {
+        let base = heap.get(defaults, key)
+        let override = heap.get(heading_config, key)
+        let value = if override.truthy() {
+            let merged = heap.spread(base)
+            heap.assign(merged, override)
+            merged
+        } else { base.clone() }
+        let heading_id = "${std.text.upper(key[0..1])}${key[1..key.len()]}"
+        heading_styles_xml.push(generate_heading_style_xml(heap, heading_id, value))
+    }
+
+    let out = ""
+    out.push(r#"
+  <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+  <w:styles xmlns:w=""#)
+    out.push(html_to_docx.namespaces.W)
+    out.push(r#"" xmlns:r=""#)
+    out.push(html_to_docx.namespaces.R)
+    out.push(r#"">
+	<w:docDefaults>
+	  <w:rPrDefault>
+		<w:rPr>
+		  <w:rFonts w:ascii=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(font_text))
+    out.push(r#"" w:eastAsiaTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi" />
+		  <w:sz w:val=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(font_size_text))
+    out.push(r#"" />
+		  <w:szCs w:val=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(complex_script_font_size_text))
+    out.push(r#"" />
+		  <w:lang w:val=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(lang_text))
+    out.push(r#"" w:eastAsia=""#)
+    out.push(html_to_docx.xml_escape.escape_xml(lang_text))
+    out.push(r#"" w:bidi="ar-SA" />
+		</w:rPr>
+	  </w:rPrDefault>
+	  <w:pPrDefault>
+		<w:pPr>
+		  <w:spacing w:after="120" w:line="240" w:lineRule="atLeast" />
+		</w:pPr>
+	  </w:pPrDefault>
+	</w:docDefaults>
+	<w:style w:type="paragraph" w:styleId="Normal" w:default="1">
+	  <w:name w:val="normal" />
+	</w:style>
+	<w:style w:type="character" w:styleId="Hyperlink">
+	  <w:name w:val="Hyperlink" />
+	  <w:rPr>
+		<w:color w:val="0000FF" />
+		<w:u w:val="single" />
+	  </w:rPr>
+	</w:style>
+	"#)
+    out.push(heading_styles_xml)
+    out.push(r#"
+  </w:styles>
+  "#)
+    out
+
+}
+priv fn generate_heading_style_xml(heap: html_to_docx.js.Heap, heading_id: str, heading: html_to_docx.js.Val) -> str {
+    let heading_number = heading_number_of(heading_id)
+    let heading_number_text = html_to_docx.js.number_text(heading_number.to_f64())
+
+    let font = heap.get(heading, "font")
+    let font_xml = ""
+    if font.truthy() && !val_is_str(font, html_to_docx.constants.DEFAULT_FONT) {
+        font_xml = r#"<w:rFonts w:ascii=""#
+        font_xml.push(html_to_docx.xml_escape.escape_xml(heap.text(font)))
+        font_xml.push(r#"" w:eastAsiaTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi" />"#)
+    }
+
+    let font_size = heap.get(heading, "fontSize")
+    let font_size_xml = ""
+    if !(font_size is .Undefined) && !val_is_number(font_size, html_to_docx.constants.DEFAULT_FONT_SIZE) && heap.number(font_size) > 0.0 {
+        let size = heap.text(font_size)
+        font_size_xml = "<w:sz w:val=\"$size\" /><w:szCs w:val=\"$size\" />"
+    }
+
+    let bold_xml = if heap.get(heading, "bold").truthy() { "<w:b />" } else { "" }
+    let keep_lines_xml = if heap.get(heading, "keepLines").truthy() { "<w:keepLines />" } else { "" }
+    let keep_next_xml = if heap.get(heading, "keepNext").truthy() { "<w:keepNext />" } else { "" }
+
+    let spacing_xml = ""
+    let spacing = heap.get(heading, "spacing")
+    if spacing.truthy() {
+        let before = heap.get(spacing, "before")
+        let after = heap.get(spacing, "after")
+        let before_xml = if before.nullish() { "" } else { "w:before=\"${html_to_docx.xml_escape.escape_xml(heap.text(before))}\"" }
+        let after_xml = if after.nullish() { "" } else { "w:after=\"${html_to_docx.xml_escape.escape_xml(heap.text(after))}\"" }
+        if !before_xml.is_empty() || !after_xml.is_empty() {
+            spacing_xml = "<w:spacing $before_xml $after_xml />"
+        }
+    }
+
+    let outline = heap.get(heading, "outlineLevel")
+    let outline_number = if outline.truthy() { heap.number(outline) } else { 0.0 }
+    let valid_outline_level = js_max(0.0, js_min(5.0, outline_number))
+    let outline_xml = "<w:outlineLvl w:val=\"${html_to_docx.js.number_text(valid_outline_level)}\" />"
+
+    let additional_props_xml = if heading_number >= 3 { "<w:semiHidden /><w:unhideWhenUsed />" } else { "" }
+    let unhide_when_used_xml = if heading_number == 2 { "<w:unhideWhenUsed />" } else { "" }
+
+    let out = ""
+    out.push(r#"
+	<w:style w:type="paragraph" w:styleId=""#)
+    out.push(heading_id)
+    out.push(r#"">
+	  <w:name w:val="heading "#)
+    out.push(heading_number_text)
+    out.push(r#"" />
+	  <w:basedOn w:val="Normal" />
+	  <w:next w:val="Normal" />
+	  <w:uiPriority w:val="9" />
+	  "#)
+    out.push(unhide_when_used_xml)
+    out.push(r#"
+	  "#)
+    out.push(additional_props_xml)
+    out.push(r#"
+	  <w:qFormat />
+	  <w:pPr>
+		"#)
+    out.push(keep_next_xml)
+    out.push(r#"
+		"#)
+    out.push(keep_lines_xml)
+    out.push(r#"
+		"#)
+    out.push(spacing_xml)
+    out.push(r#"
+		"#)
+    out.push(outline_xml)
+    out.push(r#"
+	  </w:pPr>
+	  <w:rPr>
+		"#)
+    out.push(font_xml)
+    out.push(r#"
+		"#)
+    out.push(bold_xml)
+    out.push(r#"
+		"#)
+    out.push(font_size_xml)
+    out.push(r#"
+	  </w:rPr>
+	</w:style>"#)
+    out
+
+}
+priv fn val_is_str(v: html_to_docx.js.Val, text: str) -> bool {
+    if v is .Str(s) { return s == text }
+    false
+}
+
+priv fn val_is_number(v: html_to_docx.js.Val, n: f64) -> bool {
+    if v is .Num(x) { return x == n }
+    false
+}
+
+priv fn js_min(a: f64, b: f64) -> f64 {
+    if a != a || b != b { return std.f64.NAN }
+    if a < b { a } else { b }
+}
+
+priv fn js_max(a: f64, b: f64) -> f64 {
+    if a != a || b != b { return std.f64.NAN }
+    if a > b { a } else { b }
+}
+
+priv fn heading_number_of(heading_id: str) -> u64 {
+    let digits = if heading_id.starts_with("Heading") { heading_id[7..heading_id.len()].clone() } else { heading_id.clone() }
+    std.num.parse_u64(digits) catch { _ => 0 }
+}

@@ -1,0 +1,67 @@
+/// A port of src/utils/url.js.
+namespace html_to_docx.url
+
+/// Whether the value is text holding an http(s) link with a dot and a word character after it.
+pub fn is_valid_url(url_string: html_to_docx.js.Val) -> bool {
+    match url_string {
+        .Str(text) => text_has_url(text),
+        _ => false,
+    }
+}
+
+priv fn ascii_lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+priv fn word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b >= 97 && b <= 122 || b == 95
+}
+
+/// `text.split(/\s/).some(...)`, without making the parts.
+priv fn text_has_url(text: str) -> bool {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if html_to_docx.js.is_space(d.c) {
+            if part_has_url(text, start, i) { return true }
+            i += d.len
+            start = i
+        } else {
+            i += d.len
+        }
+    }
+    part_has_url(text, start, text.len())
+}
+
+/// `part.search(/https?:\/\//i) !== -1 && /\.\w/.test(part.slice(start))`.
+priv fn part_has_url(text: str, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        if ascii_lower(text.byte(i)) == 104u8 && starts_with_at(text, i, to, "http") {
+            let after = i + 4
+            if after < to && ascii_lower(text.byte(after)) == 115u8 { after += 1 }
+            if starts_with_at(text, after, to, "://") {
+                return has_dot_word(text, i, to)
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn starts_with_at(text: str, at: u64, to: u64, word: str) -> bool {
+    if at + word.len() > to { return false }
+    for k in 0..word.len() {
+        if ascii_lower(text.byte(at + k)) != word.byte(k) { return false }
+    }
+    true
+}
+
+/// `/\.\w/` in `text[start..to]`.
+priv fn has_dot_word(text: str, start: u64, to: u64) -> bool {
+    let i = start
+    while i + 1 < to {
+        if text.byte(i) == 46u8 && word_byte(text.byte(i + 1)) { return true }
+        i += 1
+    }
+    false
+}

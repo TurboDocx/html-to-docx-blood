@@ -1,0 +1,37 @@
+/// A port of reference/src/schemas/numbering.js.
+namespace html_to_docx.schemas
+
+pub fn generate_numbering_xml_template() -> str {
+    let out = ""
+    out.push(r#"
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+        <w:numbering
+        xmlns:w=""#)
+    out.push(html_to_docx.namespaces.W)
+    out.push(r#""
+        xmlns:ve=""#)
+    out.push(html_to_docx.namespaces.VE)
+    out.push(r#""
+        xmlns:o=""#)
+    out.push(html_to_docx.namespaces.O)
+    out.push(r#""
+        xmlns:r=""#)
+    out.push(html_to_docx.namespaces.R)
+    out.push(r#""
+        xmlns:v=""#)
+    out.push(html_to_docx.namespaces.V)
+    out.push(r#""
+        xmlns:wp=""#)
+    out.push(html_to_docx.namespaces.WP)
+    out.push(r#""
+        xmlns:w10=""#)
+    out.push(html_to_docx.namespaces.W10)
+    out.push(r#""
+        xmlns:wne=""#)
+    out.push(html_to_docx.namespaces.WNE)
+    out.push(r#"">
+        </w:numbering>
+    "#)
+    out
+}

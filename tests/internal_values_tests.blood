@@ -8,6 +8,95 @@ pub fn call_values(name: str, args: std.json.Value) -> Called needs { html_to_do
     match name {
         "utils/xml-escape.escapeXml" => Called { out: text_value(html_to_docx.xml_escape.escape_xml(h.text(a))) },
         "utils/xml-escape.removeNotAllowedInXML" => Called { out: text_value(html_to_docx.xml_escape.remove_not_allowed_in_xml(h.text(a))) },
-        _ => fail .NotImplemented
+        "utils/font-family-conversion.fontFamilyToTableObject" => {
+            let fallback = arg(mut h, args, 1).as_str() ?? ""
+            let table = html_to_docx.font_family_conversion.font_family_to_table_object(a.as_str() ?? "", fallback)
+            let out = h.object()
+            h.set(out, "fontName", .Str(table.font_name))
+            h.set(out, "genericFontName", .Str(table.generic_font_name))
+            Called { out: val_out(h, out) }
+        }
+        "utils/url.isValidUrl" => Called { out: .Bool { value: html_to_docx.url.is_valid_url(a) } },
+        "utils/color-conversion.rgbToHex" => {
+            let red = h.number(a)
+            let green = h.number(arg(mut h, args, 1))
+            let blue = h.number(arg(mut h, args, 2))
+            Called { out: text_value(html_to_docx.color_conversion.rgb_to_hex(red, green, blue)) }
+        }
+        "utils/color-conversion.hslToHex" => {
+            let hue = h.number(a)
+            let saturation = h.number(arg(mut h, args, 1))
+            let luminosity = h.number(arg(mut h, args, 2))
+            Called { out: text_value(html_to_docx.color_conversion.hsl_to_hex(hue, saturation, luminosity)) }
+        }
+        "utils/color-conversion.hex3ToHex" => {
+            let red = h.text(a)
+            let green = h.text(arg(mut h, args, 1))
+            let blue = h.text(arg(mut h, args, 2))
+            Called { out: text_value(html_to_docx.color_conversion.hex3_to_hex(red, green, blue)) }
+        }
+        "utils/color-conversion.fixupColorCode" => Called { out: text_value(html_to_docx.color_conversion.fixup_color_code(a.as_str() ?? "")) },
+        "utils/color-conversion.isColorCode" => Called { out: .Bool { value: html_to_docx.color_conversion.is_color_code(a.as_str() ?? "") } },
+        "utils/color-conversion.isLightColor" => Called { out: .Bool { value: html_to_docx.color_conversion.is_light_color(a.as_str() ?? "") } },
+        "utils/color-conversion.contrastOf" => {
+            let colors: Vec<str> = []
+            for i in 0..args.len() {
+                match args.at_view(i) {
+                    .Some(item) => colors.push(item.as_str() ?? ""),
+                    .None => {}
+                }
+            }
+            Called { out: val_out(h, .Num(html_to_docx.color_conversion.contrast_of(colors))) }
+        }
+        "utils/options-utils.default" => Called { out: val_out(h, html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, a, "2027-01-01T00:00:00.000Z")) },
+        "utils/style.pickInheritedStyles" => Called { out: val_out(h, html_to_docx.style.pick_inherited_styles(mut h, a)) },
+        "utils/style.applyInheritedStyles" => {
+            let v_node = h.get(a, "vNode")
+            let inherited = h.get(a, "inherited")
+            html_to_docx.style.apply_inherited_styles(mut h, v_node, inherited)
+            let now: Vec<html_to_docx.js.Val> = []
+            now.push(a.clone())
+            Called { out: val_out(h, .Undefined), after: after(h, now, args) }
+        }
+        "utils/vnode.vNodeHasChildren" => Called { out: .Bool { value: html_to_docx.vnode.vnode_has_children(h, a) } },
+        _ => {
+            if name.starts_with("utils/unit-conversion.") {
+                let x = h.number(a)
+                let v: html_to_docx.js.Val = match name {
+                    "utils/unit-conversion.EIPToPixel" => .Num(html_to_docx.unit_conversion.eip_to_pixel(x)),
+                    "utils/unit-conversion.EIPToPoint" => .Num(html_to_docx.unit_conversion.eip_to_point(x)),
+                    "utils/unit-conversion.EMUToPixel" => .Num(html_to_docx.unit_conversion.emu_to_pixel(x)),
+                    "utils/unit-conversion.EMUToTWIP" => .Num(html_to_docx.unit_conversion.emu_to_twip(x)),
+                    "utils/unit-conversion.HIPToCm" => .Num(html_to_docx.unit_conversion.hip_to_cm(x)),
+                    "utils/unit-conversion.HIPToInch" => .Num(html_to_docx.unit_conversion.hip_to_inch(x)),
+                    "utils/unit-conversion.HIPToPixel" => .Num(html_to_docx.unit_conversion.hip_to_pixel(x)),
+                    "utils/unit-conversion.HIPToPoint" => .Num(html_to_docx.unit_conversion.hip_to_point(x)),
+                    "utils/unit-conversion.HIPToTWIP" => .Num(html_to_docx.unit_conversion.hip_to_twip(x)),
+                    "utils/unit-conversion.TWIPToEMU" => .Num(html_to_docx.unit_conversion.twip_to_emu(x)),
+                    "utils/unit-conversion.TWIPToHIP" => .Num(html_to_docx.unit_conversion.twip_to_hip(x)),
+                    "utils/unit-conversion.TWIPToPixel" => .Num(html_to_docx.unit_conversion.twip_to_pixel(x)),
+                    "utils/unit-conversion.TWIPToPoint" => .Num(html_to_docx.unit_conversion.twip_to_point(x)),
+                    "utils/unit-conversion.cmToHIP" => .Num(html_to_docx.unit_conversion.cm_to_hip(x)),
+                    "utils/unit-conversion.cmToInch" => .Num(html_to_docx.unit_conversion.cm_to_inch(x)),
+                    "utils/unit-conversion.cmToTWIP" => .Num(html_to_docx.unit_conversion.cm_to_twip(x)),
+                    "utils/unit-conversion.inchToHIP" => .Num(html_to_docx.unit_conversion.inch_to_hip(x)),
+                    "utils/unit-conversion.inchToPoint" => .Num(html_to_docx.unit_conversion.inch_to_point(x)),
+                    "utils/unit-conversion.inchToTWIP" => .Num(html_to_docx.unit_conversion.inch_to_twip(x)),
+                    "utils/unit-conversion.pixelToEIP" => .Num(html_to_docx.unit_conversion.pixel_to_eip(x)),
+                    "utils/unit-conversion.pixelToEIPExact" => .Num(html_to_docx.unit_conversion.pixel_to_eip_exact(x)),
+                    "utils/unit-conversion.pixelToEMU" => .Num(html_to_docx.unit_conversion.pixel_to_emu(x)),
+                    "utils/unit-conversion.pixelToHIP" => .Num(html_to_docx.unit_conversion.pixel_to_hip(x)),
+                    "utils/unit-conversion.pixelToPoint" => .Num(html_to_docx.unit_conversion.pixel_to_point(x)),
+                    "utils/unit-conversion.pixelToTWIP" => .Num(html_to_docx.unit_conversion.pixel_to_twip(x)),
+                    "utils/unit-conversion.pointToEIP" => .Num(html_to_docx.unit_conversion.point_to_eip(x)),
+                    "utils/unit-conversion.pointToHIP" => .Num(html_to_docx.unit_conversion.point_to_hip(x)),
+                    "utils/unit-conversion.pointToPixel" => .Num(html_to_docx.unit_conversion.point_to_pixel(x)),
+                    "utils/unit-conversion.pointToTWIP" => .Num(html_to_docx.unit_conversion.point_to_twip(x)),
+                    _ => fail .NotImplemented,
+                }
+                return Called { out: val_out(h, v) }
+            }
+            fail .NotImplemented
+        }
     }
 }

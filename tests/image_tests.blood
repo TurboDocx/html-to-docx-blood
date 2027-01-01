@@ -1,0 +1,164 @@
+/// Files made in Node and the answers probe-image-size 7.5.0 gives them.
+namespace html_to_docx.image_checks
+
+priv fn decode(text: str) -> Vec<u8> fails { html_to_docx.support.Problem } {
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch {
+        _ => fail html_to_docx.support.Problem { message: "bad base64 fixture" },
+    }
+}
+
+priv fn slice(data: Vec<u8>, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < count && i < data.len() {
+        out.push(data[i])
+        i += 1
+    }
+    out
+}
+
+priv fn probe(text: str) -> Option<html_to_docx.probe_image_size.Measurement> fails { html_to_docx.support.Problem } {
+    html_to_docx.probe_image_size.probe_buffer(decode(text)?)
+}
+
+priv struct Case {
+    name: str,
+    b64: str,
+    width: u64,
+    height: u64,
+    kind: str,
+    mime: str,
+    w_units: str,
+    h_units: str,
+    orientation: Option<u64>,
+    variants: Vec<(u64, u64)>,
+    has_variants: bool,
+}
+
+test "image checks: probe-image-size formats report the library's answers" {
+    provide { std.sys.Host } {
+        let rows: Vec<Case> = [
+            Case { name: "png", b64: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAG", width: 4, height: 6, kind: "png", mime: "image/png", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "gif", b64: "R0lGODlhBQAHAA==", width: 5, height: 7, kind: "gif", mime: "image/gif", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "bmp-v3", b64: "Qk0AAAAAAAAAAAAAAAAoAAAAAwAAAP7///8=", width: 3, height: 2, kind: "bmp", mime: "image/bmp", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "bmp-v2", b64: "Qk0AAAAAAAAAAAAAAAAMAAAABwAJAAAAAAA=", width: 7, height: 9, kind: "bmp", mime: "image/bmp", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "jpeg", b64: "/9j/wAARCAAPABQ=", width: 20, height: 15, kind: "jpg", mime: "image/jpeg", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "psd", b64: "OEJQUwABAAAAAAAAAAAAAAAJAAAADA==", width: 12, height: 9, kind: "psd", mime: "image/vnd.adobe.photoshop", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "tiff-le", b64: "SUkqAAgAAAACAAABBAABAAAAgAIAAAEBBAABAAAA4AEAAA==", width: 640, height: 480, kind: "tiff", mime: "image/tiff", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "tiff-be", b64: "TU0AKgAAAAgAAgEAAAMAAAABAUAAAAEBAAMAAAABAPAAAA==", width: 320, height: 240, kind: "tiff", mime: "image/tiff", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "ico", b64: "AAABAAIAEBAAAAAAAAAAAAAAAAAAACAUAAAAAAAAAAAAAAAAAAA=", width: 32, height: 20, kind: "ico", mime: "image/x-icon", w_units: "px", h_units: "px", orientation: .None, variants: [(16, 16), (32, 20)], has_variants: true },
+            Case { name: "ico-256", b64: "AAABAAEAAAAAAAAAAAAAAAAAAAAAAA==", width: 256, height: 256, kind: "ico", mime: "image/x-icon", w_units: "px", h_units: "px", orientation: .None, variants: [(256, 256)], has_variants: true },
+            Case { name: "webp-vp8", b64: "UklGRhYAAABXRUJQVlA4IAoAAAAAAACdASpAAcgA", width: 320, height: 200, kind: "webp", mime: "image/webp", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "webp-vp8l", b64: "UklGRhEAAABXRUJQVlA4TAUAAAAvIMAKAA==", width: 33, height: 44, kind: "webp", mime: "image/webp", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "webp-vp8x", b64: "UklGRhYAAABXRUJQVlA4WAoAAAAAAAAAjwEAKwEA", width: 400, height: 300, kind: "webp", mime: "image/webp", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "webp-exif", b64: "UklGRjgAAABXRUJQVlA4IAoAAAAAAACdASoKAAgARVhJRhoAAABJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAAA==", width: 10, height: 8, kind: "webp", mime: "image/webp", w_units: "px", h_units: "px", orientation: .Some(6), variants: [], has_variants: false },
+            Case { name: "avif", b64: "AAAAHGZ0eXBhdmlmAAAAAG1pZjFtaWFmYXZpZgAAADBtZXRhAAAAAAAAACRpcHJwAAAAHGlwY28AAAAUaXNwZQAAAAAAAAFAAAAA8A==", width: 320, height: 240, kind: "avif", mime: "image/avif", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "avif-variants", b64: "AAAAFGZ0eXBhdmlmAAAAAG1pZjEAAABEbWV0YQAAAAAAAAA4aXBycAAAADBpcGNvAAAAFGlzcGUAAAAAAAAAZAAAAMgAAAAUaXNwZQAAAAAAAAEsAAAAlg==", width: 300, height: 150, kind: "avif", mime: "image/avif", w_units: "px", h_units: "px", orientation: .None, variants: [(100, 200), (300, 150)], has_variants: true },
+            Case { name: "heic", b64: "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAAAMG1ldGEAAAAAAAAAJGlwcnAAAAAcaXBjbwAAABRpc3BlAAAAAAAAAEAAAAAw", width: 64, height: 48, kind: "heic", mime: "image/heic", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+            Case { name: "avif-irot", b64: "AAAAFGZ0eXBhdmlmAAAAAG1pZjEAAAA5bWV0YQAAAAAAAAAtaXBycAAAACVpcGNvAAAAFGlzcGUAAAAAAAAAMgAAADwAAAAJaXJvdAI=", width: 50, height: 60, kind: "avif", mime: "image/avif", w_units: "px", h_units: "px", orientation: .Some(3), variants: [], has_variants: false },
+            Case { name: "svg-pt", b64: "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3MnB0IiBoZWlnaHQ9IjM2cHQiLz4=", width: 72, height: 36, kind: "svg", mime: "image/svg+xml", w_units: "pt", h_units: "pt", orientation: .None, variants: [], has_variants: false },
+            Case { name: "svg-viewbox", b64: "PHN2ZyB2aWV3Qm94PSIwIDAgMzAwIDE1MCIvPg==", width: 300, height: 150, kind: "svg", mime: "image/svg+xml", w_units: "px", h_units: "px", orientation: .None, variants: [], has_variants: false },
+        ]
+        for row in rows {
+            let found = probe(row.b64)?
+            match found {
+                .Some(m) => {
+                    assert m.width == row.width.to_f64()
+                    assert m.height == row.height.to_f64()
+                    assert m.kind == row.kind
+                    assert m.mime == row.mime
+                    assert m.w_units == row.w_units
+                    assert m.h_units == row.h_units
+                    assert m.orientation == row.orientation
+                    assert m.include_variants == row.has_variants
+                    if row.has_variants {
+                        assert m.variants.len() == row.variants.len()
+                        for i in 0..row.variants.len() {
+                            assert m.variants[i].width == row.variants[i].0.to_f64()
+                            assert m.variants[i].height == row.variants[i].1.to_f64()
+                        }
+                    }
+                },
+                .None => fail html_to_docx.support.Problem { message: "${row.name} was not recognised" },
+            }
+        }
+        html_to_docx.support.ran("image-checks", 0, rows.len())
+    }
+}
+
+priv struct Cut { name: str, b64: str, keep: u64 }
+
+test "image checks: cut-off files probe as null and do not trap" {
+    provide { std.sys.Host } {
+        let rows: Vec<Cut> = [
+            Cut { name: "png-0", b64: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAG", keep: 0 },
+            Cut { name: "png-23", b64: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAG", keep: 23 },
+            Cut { name: "gif-6", b64: "R0lGODlhBQAHAA==", keep: 6 },
+            Cut { name: "gif-9", b64: "R0lGODlhBQAHAA==", keep: 9 },
+            Cut { name: "bmp-14", b64: "Qk0AAAAAAAAAAAAAAAAoAAAAAwAAAP7///8=", keep: 14 },
+            Cut { name: "bmp-25", b64: "Qk0AAAAAAAAAAAAAAAAoAAAAAwAAAP7///8=", keep: 25 },
+            Cut { name: "jpeg-3", b64: "/9j/wAARCAAPABQ=", keep: 3 },
+            Cut { name: "jpeg-8", b64: "/9j/wAARCAAPABQ=", keep: 8 },
+            Cut { name: "jpeg-10", b64: "/9j/wAARCAAPABQ=", keep: 10 },
+            Cut { name: "psd-20", b64: "OEJQUwABAAAAAAAAAAAAAAAJAAAADA==", keep: 20 },
+            Cut { name: "psd-21", b64: "OEJQUwABAAAAAAAAAAAAAAAJAAAADA==", keep: 21 },
+            Cut { name: "tiff-8", b64: "SUkqAAgAAAACAAABBAABAAAAgAIAAAEBBAABAAAA4AEAAA==", keep: 8 },
+            Cut { name: "tiff-20", b64: "SUkqAAgAAAACAAABBAABAAAAgAIAAAEBBAABAAAA4AEAAA==", keep: 20 },
+            Cut { name: "tiff-30", b64: "SUkqAAgAAAACAAABBAABAAAAgAIAAAEBBAABAAAA4AEAAA==", keep: 30 },
+            Cut { name: "ico-6", b64: "AAABAAIAEBAAAAAAAAAAAAAAAAAAACAUAAAAAAAAAAAAAAAAAAA=", keep: 6 },
+            Cut { name: "ico-10", b64: "AAABAAIAEBAAAAAAAAAAAAAAAAAAACAUAAAAAAAAAAAAAAAAAAA=", keep: 10 },
+            Cut { name: "ico-21", b64: "AAABAAIAEBAAAAAAAAAAAAAAAAAAACAUAAAAAAAAAAAAAAAAAAA=", keep: 21 },
+            Cut { name: "webp-vp8-20", b64: "UklGRhYAAABXRUJQVlA4IAoAAAAAAACdASpAAcgA", keep: 20 },
+            Cut { name: "webp-vp8-25", b64: "UklGRhYAAABXRUJQVlA4IAoAAAAAAACdASpAAcgA", keep: 25 },
+            Cut { name: "webp-vp8l-24", b64: "UklGRhEAAABXRUJQVlA4TAUAAAAvIMAKAA==", keep: 24 },
+            Cut { name: "webp-vp8x-29", b64: "UklGRhYAAABXRUJQVlA4WAoAAAAAAAAAjwEAKwEA", keep: 29 },
+            Cut { name: "webp-exif-30", b64: "UklGRjgAAABXRUJQVlA4IAoAAAAAAACdASoKAAgARVhJRhoAAABJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAAA==", keep: 30 },
+            Cut { name: "avif-20", b64: "AAAAHGZ0eXBhdmlmAAAAAG1pZjFtaWFmYXZpZgAAADBtZXRhAAAAAAAAACRpcHJwAAAAHGlwY28AAAAUaXNwZQAAAAAAAAFAAAAA8A==", keep: 20 },
+            Cut { name: "avif-40", b64: "AAAAHGZ0eXBhdmlmAAAAAG1pZjFtaWFmYXZpZgAAADBtZXRhAAAAAAAAACRpcHJwAAAAHGlwY28AAAAUaXNwZQAAAAAAAAFAAAAA8A==", keep: 40 },
+            Cut { name: "avif-71", b64: "AAAAHGZ0eXBhdmlmAAAAAG1pZjFtaWFmYXZpZgAAADBtZXRhAAAAAAAAACRpcHJwAAAAHGlwY28AAAAUaXNwZQAAAAAAAAFAAAAA8A==", keep: 71 },
+            Cut { name: "avif-variants-46", b64: "AAAAFGZ0eXBhdmlmAAAAAG1pZjEAAABEbWV0YQAAAAAAAAA4aXBycAAAADBpcGNvAAAAFGlzcGUAAAAAAAAAZAAAAMgAAAAUaXNwZQAAAAAAAAEsAAAAlg==", keep: 46 },
+            Cut { name: "heic-68", b64: "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAAAMG1ldGEAAAAAAAAAJGlwcnAAAAAcaXBjbwAAABRpc3BlAAAAAAAAAEAAAAAw", keep: 68 },
+            Cut { name: "svg-10", b64: "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3MnB0IiBoZWlnaHQ9IjM2cHQiLz4=", keep: 10 },
+            Cut { name: "svg-66", b64: "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3MnB0IiBoZWlnaHQ9IjM2cHQiLz4=", keep: 66 },
+        ]
+        for row in rows {
+            let data = slice(decode(row.b64)?, row.keep)
+            assert html_to_docx.probe_image_size.probe_buffer(data).is_none()
+        }
+        html_to_docx.support.ran("image-checks", 1, rows.len())
+    }
+}
+
+test "image checks: measureImage converts SVG units to pixels" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, u64, u64, str, str)> = [
+            ("PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3MnB0IiBoZWlnaHQ9IjM2cHQiLz4=", 96, 48, "pt", "pt"),
+            ("PHN2ZyB2aWV3Qm94PSIwIDAgMzAwIDE1MCIvPg==", 300, 150, "px", "px"),
+        ]
+        for row in rows {
+            let measured = html_to_docx.image.measure_image(decode(row.0)?)
+            match measured {
+                .Some(m) => {
+                    assert m.width == row.1.to_f64()
+                    assert m.height == row.2.to_f64()
+                    assert m.kind == "svg"
+                    assert m.mime == "image/svg+xml"
+                    assert m.w_units == row.3
+                    assert m.h_units == row.4
+                },
+                .None => fail html_to_docx.support.Problem { message: "an SVG was not measured" },
+            }
+        }
+        let mixed = html_to_docx.image.measure_image(std.bytes.of_str("<svg width=\"2.54cm\" height=\"25.4mm\"></svg>"))
+        match mixed {
+            .Some(m) => {
+                assert m.width == 96.0
+                assert m.height == 96.0
+                assert m.w_units == "cm"
+                assert m.h_units == "mm"
+            },
+            .None => fail html_to_docx.support.Problem { message: "a mixed-unit SVG was not measured" },
+        }
+        html_to_docx.support.ran("image-checks", 2, rows.len() + 1)
+    }
+}

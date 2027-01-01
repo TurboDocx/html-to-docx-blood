@@ -1,0 +1,164 @@
+/// Checks of src/htmlparser2.blood itself: the nesting limit and the arena.
+namespace html_to_docx.parser_checks
+
+priv fn nest(open: str, close: str, count: u64, inside: str) -> str {
+    "${std.text.repeat(open, count)}$inside${std.text.repeat(close, count)}"
+}
+
+test "256 nested elements parse" {
+    let dom = html_to_docx.htmlparser2.parse_document(nest("<div>", "</div>", 256, "x"))?
+    assert dom.nodes.len() == 258
+    assert dom.nodes[0].kind == .Root
+    assert dom.nodes[0].children.len() == 1
+    let at = dom.nodes[0].children[0]
+    assert at == 1
+    assert dom.nodes[at].kind == .Tag
+    assert dom.nodes[at].name == "div"
+    assert dom.nodes[at].parent == .Some(0)
+    let last = dom.nodes.len() - 1
+    assert dom.nodes[last].kind == .Text
+    assert dom.nodes[last].data == "x"
+}
+
+test "257 nested elements fail" {
+    let html = nest("<div>", "</div>", 257, "x")
+    let message = try {
+        let _ = html_to_docx.htmlparser2.parse_document(html)?
+        "parsed"
+    } catch {
+        html_to_docx.Error.Failed { message } => message.clone(),
+        _ => "other",
+    }
+    assert message == "The HTML is nested more than 256 levels deep"
+}
+
+test "100000 nested elements fail" {
+    let html = std.text.repeat("<div>", 100000)
+    let message = try {
+        let _ = html_to_docx.htmlparser2.parse_document(html)?
+        "parsed"
+    } catch {
+        html_to_docx.Error.Failed { message } => message.clone(),
+        _ => "other",
+    }
+    assert message == "The HTML is nested more than 256 levels deep"
+}
+
+priv fn kind_char(k: html_to_docx.htmlparser2.DomNodeKind) -> str {
+    match k {
+        .Text => "t",
+        .Comment => "c",
+        .Directive => "d",
+        .Tag => "g",
+        .Script => "s",
+        .Style => "y",
+        .CDATA => "x",
+        .Root => "r",
+    }
+}
+
+priv fn dump_node(dom: html_to_docx.htmlparser2.Dom, id: u64) -> str {
+    let out = kind_char(dom.nodes[id].kind)
+    out.push("[")
+    out.push(dom.nodes[id].name.clone())
+    out.push(":")
+    out.push(dom.nodes[id].data.clone())
+    out.push("]{")
+    let keys = dom.nodes[id].attribs.keys()
+    keys.sort()
+    for key in keys {
+        let value = dom.nodes[id].attribs.get_cloned(key.clone()) ?? ""
+        out.push("$key=$value;")
+    }
+    out.push("}(")
+    let count = dom.nodes[id].children.len()
+    for i in 0..count {
+        out.push(dump_node(dom, dom.nodes[id].children[i]))
+    }
+    out.push(")")
+    out
+}
+
+priv fn dump(dom: html_to_docx.htmlparser2.Dom) -> str {
+    let out = ""
+    let count = dom.nodes[0].children.len()
+    for i in 0..count {
+        out.push(dump_node(dom, dom.nodes[0].children[i]))
+    }
+    out
+}
+
+test "the tokenizer and parser match htmlparser2 on its edge cases" {
+    let cases: Vec<(str, str)> = [
+        ("<xmp><b>x</b></xmp>", "g[xmp:]{}(t[:<b>x</b>]{}())"),
+        ("</br>", "g[br:]{}()"),
+        (r#"<p __proto__="x" a="1">t</p>"#, "g[p:]{a=1;}(t[:t]{}())"),
+        ("<title>a&amp;b</title>", "g[title:]{}(t[:a&amp;b]{}())"),
+        ("<textarea><b></textarea>", "g[textarea:]{}(t[:<b>]{}())"),
+        ("<!DOCTYPE html>", "d[!doctype:!DOCTYPE html]{}()"),
+        (r#"<?xml version="1.0"?>"#, r#"d[?xml:?xml version="1.0"?]{}()"#),
+        ("<![CDATA[x<y]]>", "c[:[CDATA[x<y]]]{}()"),
+        ("</!x>", "c[:!x]{}()"),
+        ("<script>a</script >", "s[script:]{}(t[:a]{}())"),
+        ("<style>a</STYLE>", "y[style:]{}(t[:a]{}())"),
+        ("<svg><foreignObject><div/>x</foreignObject></svg>", "g[svg:]{}(g[foreignobject:]{}(g[div:]{}(t[:x]{}())))"),
+        ("<div><p>a<div>b</div></p>", "g[div:]{}(g[p:]{}(t[:a]{}())g[div:]{}(t[:b]{}())g[p:]{}())"),
+        ("<ul><li>a<li>b</ul>", "g[ul:]{}(g[li:]{}(t[:a]{}())g[li:]{}(t[:b]{}()))"),
+        ("<select><option>a<option>b</select>", "g[select:]{}(g[option:]{}(t[:a]{}())g[option:]{}(t[:b]{}()))"),
+        ("<dl><dt>a<dd>b<dt>c</dl>", "g[dl:]{}(g[dt:]{}(t[:a]{}())g[dd:]{}(t[:b]{}())g[dt:]{}(t[:c]{}()))"),
+        ("<p>a</p></p>", "g[p:]{}(t[:a]{}())g[p:]{}()"),
+        ("</img>", ""),
+        ("<div/>x", "g[div:]{}(t[:x]{}())"),
+        ("<svg><rect/>x</svg>", "g[svg:]{}(g[rect:]{}()t[:x]{}())"),
+        (r#"<div a="1" 2="b" c>t</div>"#, "g[div:]{2=b;a=1;c=;}(t[:t]{}())"),
+        ("<!-- unfinished", "c[: unfinished]{}()"),
+        (r#"<div attr="unfinished"#, ""),
+        ("&", "t[:&]{}()"),
+        ("<p><<div>x</div>", "g[p:]{}(t[:<]{}())g[div:]{}(t[:x]{}())"),
+        ("<DIV>Hi</DIV>", "g[div:]{}(t[:Hi]{}())"),
+        ("<svg><g><foreignObject><p/><span>z</span></foreignObject></g></svg>", "g[svg:]{}(g[g:]{}(g[foreignobject:]{}(g[p:]{}(g[span:]{}(t[:z]{}())))))"),
+        ("<p>x</p ", "g[p:]{}(t[:x]{}())t[: ]{}()"),
+        ("<p a/", "t[:/]{}()"),
+        ("<p/", "t[:/]{}()"),
+        ("</", "t[:</]{}()"),
+        ("<!", ""),
+        ("<!-", "t[:-]{}()"),
+        ("<![CDA", "t[:[CDA]{}()"),
+        ("<!--", ""),
+        ("<div>x</div /", "g[div:]{}(t[:x]{}())t[:/]{}()"),
+        ("foo</p  bar", "t[:foo]{}()g[p:]{}()t[:r]{}()"),
+    ]
+    for pair in cases {
+        let dom = html_to_docx.htmlparser2.parse_document(pair.0.clone())?
+        assert dump(dom) == pair.1
+    }
+}
+
+test "html-entities decode matches its default branches" {
+    assert html_to_docx.html_entities.decode("&notit;&centerdot;&notin;&notinE;&ampfoo;&parallel;&unknown;") == "¬it;·∉⋹̸&foo;∥&unknown;"
+    assert html_to_docx.html_entities.decode("&#123abc;&#x1G;&#128;&#0;") == "{abc;\u{1}G;€\u{fffd}"
+}
+
+test "convert_html refuses the css text option and getVNodeKey" {
+    let h = html_to_docx.js.Heap.new()
+    let css_opts = html_to_docx.js.Heap.object(mut h)
+    html_to_docx.js.Heap.set(mut h, css_opts, "css", html_to_docx.js.str_val("p { color: red; }"))
+    let css_result = try {
+        let _ = html_to_docx.html_parser.convert_html(mut h, css_opts, "<p>x</p>")?
+        "ok"
+    } catch {
+        html_to_docx.Error.NotImplemented => "not implemented",
+        _ => "other",
+    }
+    assert css_result == "not implemented"
+    let key_opts = html_to_docx.js.Heap.object(mut h)
+    html_to_docx.js.Heap.set(mut h, key_opts, "getVNodeKey", .Function)
+    let key_result = try {
+        let _ = html_to_docx.html_parser.convert_html(mut h, key_opts, "<p>x</p>")?
+        "ok"
+    } catch {
+        html_to_docx.Error.NotImplemented => "not implemented",
+        _ => "other",
+    }
+    assert key_result == "not implemented"
+}

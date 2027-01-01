@@ -1,0 +1,445 @@
+/// The HTML parser of html-minifier-terser 7.2.0's htmlparser.js, with the options the minifier
+/// sets (html5 on, no partial markup, no parse-error continuation, no custom attribute syntax).
+/// A port of html-minifier-terser 7.2.0's htmlparser.js.
+/// html-minifier-terser: MIT licence, Copyright (c) Juriy "kangax" Zaytsev, John Resig and contributors.
+namespace html_to_docx.minify.parser
+
+pub enum ParseFailure { Failed }
+
+pub struct Attr { pub name: str, pub value: Option<str> }
+
+pub enum Event {
+    Start { tag: str, attrs: Vec<Attr>, unary: bool, unary_slash: str },
+    End { tag: str, attrs: Vec<Attr> },
+    Chars { text: str, prev_tag: Option<str>, next_tag: Option<str> },
+    Comment { text: str, non_standard: bool },
+    Doctype { text: str },
+}
+
+struct StackEntry { tag: str, attrs: Vec<Attr> }
+
+struct State {
+    stack: Vec<StackEntry>,
+    events: Vec<Event>,
+    last_tag: Option<str>,
+}
+
+struct StartTagMatch {
+    tag_name: str,
+    attrs: Vec<Attr>,
+    unary_slash: str,
+    rest: u64,
+}
+
+// ---------------------------------------------------------------- small scanners
+
+pub fn starts_at(source: str, at: u64, lit: str) -> bool {
+    if at + lit.len() > source.len() { return false }
+    let k: u64 = 0
+    while k < lit.len() {
+        if source.byte(at + k) != lit.byte(k) { return false }
+        k += 1
+    }
+    true
+}
+
+fn is_ascii_space_byte(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+fn skip_js_space(source: str, from: u64) -> u64 {
+    let i = from
+    while i < source.len() {
+        let b = source.byte(i)
+        if b < 128 {
+            if !is_ascii_space_byte(b) { break }
+            i += 1
+        } else {
+            let d = std.text.decode_char(source, i)
+            if !html_to_docx.js.is_space(d.c) { break }
+            i += d.len
+        }
+    }
+    i
+}
+
+fn is_assign_space_byte(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 12 || b == 13 }
+
+fn is_name_forbidden_ascii(b: u8) -> bool {
+    is_ascii_space_byte(b) || b == 34 || b == 39 || b == 60 || b == 62 || b == 47 || b == 61
+}
+
+fn is_unquoted_forbidden(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 12 || b == 13 || b == 34 || b == 39 || b == 96 || b == 61 || b == 60 || b == 62
+}
+
+// ---------------------------------------------------------------- qname, tags, attributes
+
+fn parse_ncname_end(source: str, at: u64) -> Option<u64> {
+    if at >= source.len() { return .None }
+    let first = std.text.decode_char(source, at)
+    if !html_to_docx.minify.ranges.is_qname_start(first.c) { return .None }
+    let i = at + first.len
+    while i < source.len() {
+        let d = std.text.decode_char(source, i)
+        if !html_to_docx.minify.ranges.is_qname_char(d.c) { break }
+        i += d.len
+    }
+    .Some(i)
+}
+
+/// qnameCapture = `((?:ncname:)?ncname)`; returns the end and the text it captures.
+fn parse_qname(source: str, at: u64) -> Option<(str, u64)> {
+    let first_end = match parse_ncname_end(source, at) {
+        .Some(e) => e,
+        .None => return .None,
+    }
+    let end = first_end
+    if end < source.len() && source.byte(end) == 58 {
+        match parse_ncname_end(source, end + 1) {
+            .Some(second) => end = second,
+            .None => {}
+        }
+    }
+    .Some((source[at..end].clone(), end))
+}
+
+fn parse_attr(source: str, from: u64) -> Option<(str, Option<str>, u64)> {
+    let start = skip_js_space(source, from)
+    let i = start
+    while i < source.len() {
+        let b = source.byte(i)
+        if b < 128 {
+            if is_name_forbidden_ascii(b) { break }
+            i += 1
+        } else {
+            let d = std.text.decode_char(source, i)
+            if html_to_docx.js.is_space(d.c) { break }
+            i += d.len
+        }
+    }
+    if i == start { return .None }
+    let name = source[start..i].clone()
+    let name_end = i
+    let t = skip_js_space(source, name_end)
+    if t < source.len() && source.byte(t) == 61 {
+        let v = t + 1
+        let p = v
+        while p < source.len() && is_assign_space_byte(source.byte(p)) { p += 1 }
+        // double quote
+        if p < source.len() && source.byte(p) == 34 {
+            let q = match html_to_docx.minify.text.find_opt(source, "\"", p + 1) {
+                .Some(x) => x,
+                .None => return .Some((name, .None, name_end)),
+            }
+            let value = source[p + 1..q].clone()
+            let end = q + 1
+            while end < source.len() && source.byte(end) == 34 { end += 1 }
+            return .Some((name, .Some(value), end))
+        }
+        // single quote
+        if p < source.len() && source.byte(p) == 39 {
+            let q = match html_to_docx.minify.text.find_opt(source, "'", p + 1) {
+                .Some(x) => x,
+                .None => return .Some((name, .None, name_end)),
+            }
+            let value = source[p + 1..q].clone()
+            let end = q + 1
+            while end < source.len() && source.byte(end) == 39 { end += 1 }
+            return .Some((name, .Some(value), end))
+        }
+        // unquoted
+        let end = p
+        while end < source.len() && !is_unquoted_forbidden(source.byte(end)) { end += 1 }
+        if end > p {
+            return .Some((name, .Some(source[p..end].clone()), end))
+        }
+    }
+    .Some((name, .None, name_end))
+}
+
+fn parse_start_tag_close(source: str, from: u64) -> Option<(str, u64)> {
+    let i = skip_js_space(source, from)
+    if i < source.len() && source.byte(i) == 47 {
+        if i + 1 < source.len() && source.byte(i + 1) == 62 { return .Some(("/".clone(), i + 2)) }
+        return .None
+    }
+    if i < source.len() && source.byte(i) == 62 { return .Some(("".clone(), i + 1)) }
+    .None
+}
+
+fn parse_start_tag(source: str, pos: u64) -> Option<StartTagMatch> {
+    if pos >= source.len() || source.byte(pos) != 60 { return .None }
+    let (tag_name, tag_end) = match parse_qname(source, pos + 1) {
+        .Some(q) => q,
+        .None => return .None,
+    }
+    let attrs: Vec<Attr> = []
+    let cursor = tag_end
+    while true {
+        match parse_start_tag_close(source, cursor) {
+            .Some((slash, end)) => {
+                return .Some(StartTagMatch { tag_name, attrs, unary_slash: slash, rest: end })
+            }
+            .None => {}
+        }
+        match parse_attr(source, cursor) {
+            .Some((name, value, end)) => {
+                attrs.push(Attr { name, value })
+                cursor = end
+            }
+            .None => return .None
+        }
+    }
+    .None
+}
+
+fn parse_end_tag_match(source: str, pos: u64) -> Option<(str, u64)> {
+    if pos + 2 > source.len() || source.byte(pos) != 60 || source.byte(pos + 1) != 47 { return .None }
+    let (tag_name, tag_end) = match parse_qname(source, pos + 2) {
+        .Some(q) => q,
+        .None => return .None,
+    }
+    let gt = match html_to_docx.minify.text.find_opt(source, ">", tag_end) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    .Some((tag_name, gt + 1))
+}
+
+fn parse_doctype(source: str, pos: u64) -> Option<(str, u64)> {
+    if !html_to_docx.minify.text.matches_ci_at(source, pos, "<!doctype") { return .None }
+    let from = pos + 9
+    if from >= source.len() { return .None }
+    let gt = match html_to_docx.minify.text.find_opt(source, ">", from) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if gt == from { return .None }
+    .Some((source[pos..gt + 1].clone(), gt + 1))
+}
+
+// ---------------------------------------------------------------- case-insensitive sets
+
+fn in_list(all: [str], name: str) -> bool {
+    for a in all { if a == name { return true } }
+    false
+}
+
+fn is_special(tag: str) -> bool {
+    let t = tag.lower()
+    t == "script" || t == "style"
+}
+
+fn is_empty_tag(tag: str) -> bool {
+    in_list(["area", "base", "basefont", "br", "col", "embed", "frame", "hr", "img", "input", "isindex", "keygen", "link", "meta", "param", "source", "track", "wbr"], tag.lower())
+}
+
+fn is_close_self(tag: str) -> bool {
+    in_list(["colgroup", "dd", "dt", "li", "option", "p", "td", "tfoot", "th", "thead", "tr", "source"], tag.lower())
+}
+
+fn is_fill_attr(name: str) -> bool {
+    in_list(["checked", "compact", "declare", "defer", "disabled", "ismap", "multiple", "nohref", "noresize", "noshade", "nowrap", "readonly", "selected"], name.lower())
+}
+
+fn is_non_phrasing(tag: str) -> bool {
+    in_list(["address", "article", "aside", "base", "blockquote", "body", "caption", "col", "colgroup", "dd", "details", "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "legend", "li", "menuitem", "meta", "ol", "optgroup", "option", "param", "rp", "rt", "source", "style", "summary", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul"], tag.lower())
+}
+
+// ---------------------------------------------------------------- end tags and start tags
+
+fn find_tag_index(st: State, tag_name: str) -> Option<u64> {
+    let needle = tag_name.lower()
+    let i = st.stack.len()
+    while i > 0 {
+        i -= 1
+        if st.stack[i].tag.lower() == needle { return .Some(i) }
+    }
+    .None
+}
+
+fn parse_end_tag(mut st: State, tag_name: Option<str>) {
+    match tag_name {
+        .None => {
+            let i = st.stack.len()
+            while i > 0 {
+                i -= 1
+                st.events.push(Event.End { tag: st.stack[i].tag.clone(), attrs: st.stack[i].attrs.clone() })
+            }
+            st.stack = st.stack.slice(0, 0)
+            st.last_tag = .None
+        },
+        .Some(name) => {
+            let found = find_tag_index(st, name.clone())
+            match found {
+                .Some(pos) => {
+                    let i = st.stack.len()
+                    while i > pos {
+                        i -= 1
+                        st.events.push(Event.End { tag: st.stack[i].tag.clone(), attrs: st.stack[i].attrs.clone() })
+                    }
+                    st.stack = st.stack.slice(0, pos)
+                    st.last_tag = if pos > 0 { .Some(st.stack[pos - 1].tag.clone()) } else { .None }
+                },
+                .None => {
+                    let lower = name.clone().lower()
+                    if lower == "br" {
+                        st.events.push(Event.Start { tag: name.clone(), attrs: [], unary: true, unary_slash: "" })
+                    } else if lower == "p" {
+                        st.events.push(Event.Start { tag: name.clone(), attrs: [], unary: false, unary_slash: "" })
+                        st.events.push(Event.End { tag: name.clone(), attrs: [] })
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn handle_start_tag(mut st: State, tag_name: str, raw_attrs: Vec<Attr>, unary_slash: str) {
+    if st.last_tag == .Some("p") && is_non_phrasing(tag_name.clone()) {
+        parse_end_tag(mut st, .Some("p".clone()))
+    } else if tag_name == "tbody" {
+        if find_tag_index(st, "thead").is_some() { parse_end_tag(mut st, .Some("thead".clone())) }
+    } else if tag_name == "tfoot" {
+        if find_tag_index(st, "tbody").is_some() {
+            parse_end_tag(mut st, .Some("tbody".clone()))
+        } else if find_tag_index(st, "thead").is_some() {
+            parse_end_tag(mut st, .Some("thead".clone()))
+        }
+    }
+    if tag_name == "col" && find_tag_index(st, "colgroup").is_none() {
+        st.last_tag = .Some("colgroup".clone())
+        st.stack.push(StackEntry { tag: "colgroup".clone(), attrs: [] })
+        st.events.push(Event.Start { tag: "colgroup".clone(), attrs: [], unary: false, unary_slash: "" })
+    }
+    if is_close_self(tag_name.clone()) && st.last_tag == .Some(tag_name.clone()) {
+        parse_end_tag(mut st, .Some(tag_name.clone()))
+    }
+    let unary = is_empty_tag(tag_name.clone()) || (tag_name == "html" && st.last_tag == .Some("head".clone())) || !unary_slash.is_empty()
+    let attrs: Vec<Attr> = []
+    for a in raw_attrs {
+        let value: Option<str> = a.value.clone()
+        if value is .None && is_fill_attr(a.name.clone()) { value = Option.Some(a.name.clone()) }
+        attrs.push(Attr { name: a.name.clone(), value })
+    }
+    let event_slash = unary_slash.clone()
+    if !unary {
+        st.stack.push(StackEntry { tag: tag_name.clone(), attrs: attrs.clone() })
+        st.last_tag = .Some(tag_name.clone())
+        event_slash = "".clone()
+    }
+    st.events.push(Event.Start { tag: tag_name.clone(), attrs, unary, unary_slash: event_slash })
+}
+
+fn compute_next_tag(source: str, pos: u64) -> str {
+    match parse_start_tag(source, pos) {
+        .Some(m) => m.tag_name,
+        .None => match parse_end_tag_match(source, pos) {
+            .Some((tag_name, _)) => "/${tag_name}",
+            .None => "".clone(),
+        },
+    }
+}
+
+// ---------------------------------------------------------------- the loop
+
+pub fn parse(source: str) -> Vec<Event> fails { ParseFailure } {
+    let st = State { stack: [], events: [], last_tag: .None }
+    let n = source.len()
+    let pos: u64 = 0
+    let prev_tag: Option<str> = .None
+    while pos < n {
+        let last_pos = pos
+        let special = match st.last_tag {
+            .Some(t) => is_special(t),
+            .None => false,
+        }
+        if !special {
+            let text_end = html_to_docx.minify.text.index_of_str(source, "<", pos)
+            if text_end == .Some(pos) {
+                if pos + 4 <= n && starts_at(source, pos, "<!--") {
+                    let close = html_to_docx.minify.text.index_of_str(source, "-->", pos)
+                    match close {
+                        .Some(c) => {
+                            let text = if c >= pos + 4 { source[pos + 4..c].clone() } else { source[c..pos + 4].clone() }
+                            st.events.push(Event.Comment { text, non_standard: false })
+                            pos = c + 3
+                            prev_tag = .Some("".clone())
+                            continue
+                        },
+                        .None => {}
+                    }
+                }
+                if pos + 2 <= n && starts_at(source, pos, "<![") {
+                    match html_to_docx.minify.text.index_of_str(source, "]>", pos) {
+                        .Some(cond) => {
+                            st.events.push(Event.Comment { text: source[pos + 2..cond + 1].clone(), non_standard: true })
+                            pos = cond + 2
+                            prev_tag = .Some("".clone())
+                            continue
+                        },
+                        .None => {}
+                    }
+                }
+                match parse_doctype(source, pos) {
+                    .Some((text, end)) => {
+                        st.events.push(Event.Doctype { text })
+                        pos = end
+                        prev_tag = .Some("".clone())
+                        continue
+                    },
+                    .None => {}
+                }
+                match parse_end_tag_match(source, pos) {
+                    .Some((tag_name, end)) => {
+                        pos = end
+                        let lower = tag_name.lower()
+                        parse_end_tag(mut st, .Some(tag_name))
+                        prev_tag = .Some("/${lower}")
+                        continue
+                    },
+                    .None => {}
+                }
+                match parse_start_tag(source, pos) {
+                    .Some(m) => {
+                        pos = m.rest
+                        let lower = m.tag_name.lower()
+                        handle_start_tag(mut st, m.tag_name.clone(), m.attrs.clone(), m.unary_slash.clone())
+                        prev_tag = .Some(lower)
+                        continue
+                    },
+                    .None => {}
+                }
+            }
+            let (text, next_pos) = match text_end {
+                .Some(t) => (source[pos..t].clone(), t),
+                .None => (source[pos..n].clone(), n),
+            }
+            let next_tag = compute_next_tag(source, next_pos)
+            st.events.push(Event.Chars { text, prev_tag: prev_tag.clone(), next_tag: .Some(next_tag) })
+            pos = next_pos
+            prev_tag = .Some("".clone())
+        } else {
+            let stacked = match st.last_tag {
+                .Some(t) => t.lower(),
+                .None => "".clone(),
+            }
+            let needle = "</${stacked}"
+            match html_to_docx.minify.text.find_ci(source, needle, pos) {
+                .Some(q) => {
+                    match html_to_docx.minify.text.index_of_str(source, ">", q + needle.len()) {
+                        .Some(gt) => {
+                            st.events.push(Event.Chars { text: source[pos..q].clone(), prev_tag: .None, next_tag: .None })
+                            pos = gt + 1
+                            parse_end_tag(mut st, .Some(stacked))
+                        },
+                        .None => fail .Failed,
+                    }
+                },
+                .None => fail .Failed,
+            }
+        }
+        if pos == last_pos { fail .Failed }
+    }
+    parse_end_tag(mut st, .None)
+    st.events
+}

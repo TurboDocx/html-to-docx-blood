@@ -1,0 +1,276 @@
+/// A port of src/utils/options-utils.js.
+namespace html_to_docx.options_utils
+
+/// Creates document options by normalizing the provided options and merging them with the defaults.
+pub fn create_document_options_and_merge_with_defaults(mut h: html_to_docx.js.Heap, document_options: html_to_docx.js.Val, now: str) -> html_to_docx.js.Val {
+    let defaults = html_to_docx.constants.default_document_options(mut h, now)
+    let normalized = spread_value(mut h, document_options)
+
+    for key in h.keys(normalized) {
+        match key {
+            "pageSize" | "margins" => {
+                let current = h.get(normalized, key)
+                let fallback = h.get(defaults, key)
+                let value = normalize_units(mut h, current, fallback)
+                h.set(normalized, key, value)
+            }
+            "fontSize" | "complexScriptFontSize" => {
+                let current = h.get(normalized, key)
+                let value = fixup_font_size(h, current)
+                h.set(normalized, key, value)
+            }
+            _ => {}
+        }
+    }
+
+    let sections = h.get(normalized, "sections")
+    if sections is .List(_) {
+        let items = h.items(sections)
+        let mapped: Vec<html_to_docx.js.Val> = []
+        for section in items {
+            if !is_js_object(section) {
+                mapped.push(section.clone())
+                continue
+            }
+            let normalized_section = spread_value(mut h, section)
+            for key in ["pageSize", "margins"] {
+                let dimensions = property_get(h, section, key)
+                if !(dimensions is .Undefined) {
+                    let value = normalize_section_units(mut h, dimensions)
+                    h.set(normalized_section, key, value)
+                }
+            }
+            mapped.push(normalized_section)
+        }
+        let list = h.list(move mapped)
+        h.set(normalized, "sections", list)
+    }
+
+    let out = h.object()
+    for key in h.keys(defaults) {
+        let value = if h.has(normalized, key) { h.get(normalized, key) } else { h.get(defaults, key) }
+        h.set(out, key, value)
+    }
+    for key in h.keys(normalized) {
+        if !h.has(defaults, key) {
+            let value = h.get(normalized, key)
+            h.set(out, key, value)
+        }
+    }
+    out
+}
+
+priv fn is_js_object(v: html_to_docx.js.Val) -> bool {
+    match v {
+        .Object(_) | .List(_) | .Date(_) => true,
+        _ => false,
+    }
+}
+
+priv fn keys_of(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> Vec<str> {
+    match v {
+        .Object(_) => h.keys(v),
+        .List(_) => {
+            let out: Vec<str> = []
+            for i in 0..h.len(v) { out.push("$i") }
+            out
+        }
+        .Str(s) => {
+            let out: Vec<str> = []
+            let index: u64 = 0
+            for c in s.chars() {
+                let u: u32 = c
+                out.push("$index")
+                index += if u > 65535 { 2 } else { 1 }
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+priv fn property_get(h: html_to_docx.js.Heap, v: html_to_docx.js.Val, key: str) -> html_to_docx.js.Val {
+    match v {
+        .Object(_) => h.get(v, key),
+        .List(_) => {
+            let index = std.num.parse_u64(key) catch { _ => return .Undefined }
+            h.at(v, index)
+        }
+        _ => .Undefined,
+    }
+}
+
+/// `{ ...source }`, including the indexed properties of arrays and strings.
+priv fn spread_value(mut h: html_to_docx.js.Heap, source: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.object()
+    match source {
+        .Object(_) => {
+            for key in h.keys(source) {
+                let value = h.get(source, key)
+                h.set(out, key, value)
+            }
+        }
+        .List(_) => {
+            let items = h.items(source)
+            for i in 0..items.len() {
+                let key = "$i"
+                h.set(out, key, items[i].clone())
+            }
+        }
+        .Str(s) => {
+            let index: u64 = 0
+            for c in s.chars() {
+                let u: u32 = c
+                let one = ""
+                one.push_char(c)
+                let key = "$index"
+                h.set(out, key, .Str(one))
+                index += if u > 65535 { 2 } else { 1 }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+// ---------------------------------------------------------------- units
+
+priv fn normalize_units(mut h: html_to_docx.js.Heap, dimensioning_object: html_to_docx.js.Val, default_dimensions_property: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if !is_js_object(dimensioning_object) { return .Null }
+    let result = h.object()
+    for key in keys_of(h, dimensioning_object) {
+        let value = property_get(h, dimensioning_object, key)
+        let text = h.text(value)
+        if html_to_docx.unit_conversion.pixel_match(text) is .Some(part) {
+            let amount = html_to_docx.js.text_number(part)
+            h.set(result, key, .Num(html_to_docx.unit_conversion.pixel_to_twip(amount)))
+        } else if html_to_docx.unit_conversion.cm_match(text) is .Some(part) {
+            let amount = html_to_docx.js.text_number(part)
+            h.set(result, key, .Num(html_to_docx.unit_conversion.cm_to_twip(amount)))
+        } else if html_to_docx.unit_conversion.inch_match(text) is .Some(part) {
+            let amount = html_to_docx.js.text_number(part)
+            h.set(result, key, .Num(html_to_docx.unit_conversion.inch_to_twip(amount)))
+        } else if value.truthy() {
+            h.set(result, key, value)
+        } else {
+            let fallback = h.get(default_dimensions_property, key)
+            h.set(result, key, fallback)
+        }
+    }
+    result
+}
+
+priv fn fixup_font_size(h: html_to_docx.js.Heap, font_size: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let text = h.text(font_size)
+    if html_to_docx.unit_conversion.point_match(text) is .Some(part) {
+        let amount = html_to_docx.js.text_number(part)
+        return .Num(html_to_docx.unit_conversion.point_to_hip(amount))
+    }
+    if font_size.truthy() { return font_size.clone() }
+    .Null
+}
+
+priv struct SectionSize { amount: str, unit: str }
+
+/// `sectionUnitRegex`: an optional signless number with an optional unit, surrounded by spaces.
+priv fn parse_section_size(s: str) -> Option<SectionSize> {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !html_to_docx.js.is_space(d.c) { break }
+        i += d.len
+    }
+    let start = i
+    while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+    let whole = i - start
+    if whole > 0 {
+        if i < s.len() && s.byte(i) == 46u8 {
+            let dot = i
+            i += 1
+            let frac_start = i
+            while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+            if i == frac_start { i = dot }
+        }
+    } else {
+        if i < s.len() && s.byte(i) == 46u8 {
+            i += 1
+            let frac_start = i
+            while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+            if i == frac_start { return .None }
+        } else {
+            return .None
+        }
+    }
+    let amount = s[start..i].clone()
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !html_to_docx.js.is_space(d.c) { break }
+        i += d.len
+    }
+    let unit = ""
+    if i + 1 < s.len() {
+        let a = ascii_lower(s.byte(i))
+        let b = ascii_lower(s.byte(i + 1))
+        if a == 112u8 && b == 120u8 { unit = "px"; i += 2 }
+        else if a == 112u8 && b == 116u8 { unit = "pt"; i += 2 }
+        else if a == 99u8 && b == 109u8 { unit = "cm"; i += 2 }
+        else if a == 109u8 && b == 109u8 { unit = "mm"; i += 2 }
+        else if a == 105u8 && b == 110u8 { unit = "in"; i += 2 }
+    }
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !html_to_docx.js.is_space(d.c) { return .None }
+        i += d.len
+    }
+    .Some(SectionSize { amount, unit })
+}
+
+priv fn ascii_lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn section_value_to_twip(value: html_to_docx.js.Val) -> Option<f64> {
+    match value {
+        .Num(n) => if std.f64.is_finite(n) { .Some(n) } else { .None },
+        .Str(s) => {
+            let found = parse_section_size(s)
+            match found {
+                .Some(size) => {
+                    let amount = html_to_docx.js.text_number(size.amount)
+                    if size.unit.is_empty() { return .Some(amount) }
+                    if size.unit == "px" { return .Some(html_to_docx.unit_conversion.pixel_to_twip(amount)) }
+                    if size.unit == "pt" { return .Some(html_to_docx.unit_conversion.point_to_twip(amount)) }
+                    if size.unit == "cm" { return .Some(html_to_docx.unit_conversion.cm_to_twip(amount)) }
+                    if size.unit == "mm" { return .Some(html_to_docx.unit_conversion.cm_to_twip(amount / 10.0)) }
+                    .Some(html_to_docx.unit_conversion.inch_to_twip(amount))
+                }
+                .None => .None,
+            }
+        }
+        _ => .None,
+    }
+}
+
+priv fn unsigned_section_key(key: str) -> bool {
+    key == "left" || key == "right" || key == "header" || key == "footer" || key == "gutter"
+}
+
+priv fn positive_section_key(key: str) -> bool { key == "width" || key == "height" }
+
+/// A section's page size or margins in twips; not a size is undefined.
+priv fn normalize_section_units(mut h: html_to_docx.js.Heap, dimensions: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if !is_js_object(dimensions) { return .Undefined }
+    let normalized = h.object()
+    for key in keys_of(h, dimensions) {
+        let value = property_get(h, dimensions, key)
+        let twips = section_value_to_twip(value)
+        match twips {
+            .Some(n) => {
+                let invalid = (n < 0.0 && unsigned_section_key(key)) || (n <= 0.0 && positive_section_key(key))
+                if !invalid { h.set(normalized, key, .Num(n)) }
+            }
+            .None => {}
+        }
+    }
+    normalized
+}

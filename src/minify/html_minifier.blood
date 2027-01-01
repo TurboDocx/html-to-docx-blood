@@ -1,0 +1,1175 @@
+/// The minifying pass of html-minifier-terser 7.2.0's htmlminifier.js with only
+/// `{ collapseWhitespace: true, removeComments: true }`: no CSS/JS/URL minimising, attribute
+/// sorting, custom fragments options, conditional comment processing, tag or quote removal.
+/// What remains: smart whitespace collapsing around inline tags, <pre>/<textarea>, attribute
+/// re-quoting, srcset/viewport/script-type cleaning, comment removal except conditional and
+/// ignored comments, htmlmin:ignore blocks, and the default <% %> / <? ?> ignored fragments.
+/// A port of html-minifier-terser 7.2.0's htmlminifier.js.
+/// html-minifier-terser: MIT licence, Copyright (c) Juriy "kangax" Zaytsev and contributors.
+namespace html_to_docx.minify.html_minifier
+
+pub enum Failure { Failed }
+
+pub struct CustomChunk { pub full: str, pub lead: str, pub trail: str }
+
+pub struct State {
+    buffer: Vec<str>,
+    chars_prev_tag: Option<str>,
+    current_chars_last: Option<u32>,
+    has_chars: bool,
+    current_tag: str,
+    current_attrs: Vec<html_to_docx.minify.parser.Attr>,
+    stack_no_trim: Vec<str>,
+    stack_no_collapse: Vec<str>,
+    svg_depth: u64,
+    uid_ignore: Option<str>,
+    uid_attr: Option<str>,
+    ignored_markup: Vec<str>,
+    ignored_custom: Vec<CustomChunk>,
+}
+
+fn new_state() -> State {
+    State {
+        buffer: [],
+        chars_prev_tag: .None,
+        current_chars_last: .None,
+        has_chars: false,
+        current_tag: "",
+        current_attrs: [],
+        stack_no_trim: [],
+        stack_no_collapse: [],
+        svg_depth: 0,
+        uid_ignore: .None,
+        uid_attr: .None,
+        ignored_markup: [],
+        ignored_custom: [],
+    }
+}
+
+// ---------------------------------------------------------------- sets
+
+fn in_list(all: [str], name: str) -> bool {
+    for a in all { if a == name { return true } }
+    false
+}
+
+fn is_inline_tag(tag: str) -> bool {
+    in_list(["a", "abbr", "acronym", "b", "bdi", "bdo", "big", "button", "cite", "code", "del", "dfn", "em", "font", "i", "ins", "kbd", "label", "mark", "math", "nobr", "object", "q", "rp", "rt", "rtc", "ruby", "s", "samp", "select", "small", "span", "strike", "strong", "sub", "sup", "svg", "textarea", "time", "tt", "u", "var"], tag)
+}
+
+fn is_inline_text_tag(tag: str) -> bool {
+    in_list(["a", "abbr", "acronym", "b", "big", "del", "em", "font", "i", "ins", "kbd", "mark", "nobr", "rp", "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var"], tag)
+}
+
+fn is_self_closing_inline(tag: str) -> bool {
+    tag == "comment" || tag == "img" || tag == "input" || tag == "wbr"
+}
+
+fn can_collapse_whitespace(tag: str) -> bool {
+    tag != "script" && tag != "style" && tag != "pre" && tag != "textarea"
+}
+
+fn can_trim_whitespace(tag: str) -> bool { tag != "pre" && tag != "textarea" }
+
+fn can_trim_end_tag(tag: Option<str>) -> bool {
+    match tag {
+        .Some(t) => t != "pre" && t != "textarea",
+        .None => true,
+    }
+}
+
+// ---------------------------------------------------------------- JS helpers
+
+fn prev_truthy(tag: Option<str>) -> bool {
+    match tag { .Some(s) => !s.is_empty(), .None => false }
+}
+
+fn contains_uid_or_undefined(text: str, uid: Option<str>) -> bool {
+    match uid {
+        .Some(u) => text.contains(u),
+        .None => text.contains("undefined"),
+    }
+}
+
+fn current_ends_js_space(st: State) -> bool {
+    match st.current_chars_last {
+        .Some(c) => html_to_docx.js.is_space(c),
+        .None => false,
+    }
+}
+
+fn current_empty_or_js_space(st: State) -> bool {
+    match st.current_chars_last {
+        .Some(c) => html_to_docx.js.is_space(c),
+        .None => true,
+    }
+}
+
+fn current_ends_literal_space(st: State) -> bool { st.current_chars_last == .Some(32) }
+
+fn trim_js_space_end(text: str) -> (str, str) {
+    html_to_docx.minify.text.split_trailing_js_space(text)
+}
+
+// ---------------------------------------------------------------- uid patterns
+
+struct UidMatch {
+    start: u64,
+    uid_start: u64,
+    token_end: u64,
+    suffix_end: u64,
+    digits: str,
+    prefix: str,
+    suffix: str,
+}
+
+fn next_uid_match(text: str, uid: str, from: u64) -> Option<UidMatch> {
+    let n = text.len()
+    if uid.is_empty() || from > n { return .None }
+    let search = from
+    while search < n {
+        let k = match html_to_docx.minify.text.find_opt(text, uid.clone(), search) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let ds = k + uid.len()
+        let j = ds
+        while j < n && text.byte(j) >= 48 && text.byte(j) <= 57 { j += 1 }
+        if j > ds && j + uid.len() <= n && starts_with_at(text, j, uid.clone()) {
+            let token_end = j + uid.len()
+            let e = token_end
+            while e < n {
+                let d = std.text.decode_char(text, e)
+                if !html_to_docx.js.is_space(d.c) { break }
+                e += d.len
+            }
+            let start = k
+            while start > from {
+                let at = text.floor_char_boundary(start - 1)
+                let d = std.text.decode_char(text, at)
+                if !html_to_docx.js.is_space(d.c) { break }
+                start = at
+            }
+            return .Some(UidMatch {
+                start,
+                uid_start: k,
+                token_end,
+                suffix_end: e,
+                digits: text[ds..j].clone(),
+                prefix: text[start..k].clone(),
+                suffix: text[token_end..e].clone(),
+            })
+        }
+        search = k + 1
+    }
+    .None
+}
+
+enum UidReplace { Wrapper, Full, Restore }
+
+fn replace_uid(st: State, text: str, mode: UidReplace) -> str fails { Failure } {
+    let uid = match st.uid_attr {
+        .Some(u) => u,
+        .None => return text.clone(),
+    }
+    let out = ""
+    let pos: u64 = 0
+    let search: u64 = 0
+    while true {
+        let m = match next_uid_match(text, uid.clone(), search) {
+            .Some(v) => v,
+            .None => break,
+        }
+        out.push(text[pos..m.start].clone())
+        let idx = std.num.parse_u64(m.digits.clone()) catch { _ => fail .Failed }
+        if idx >= st.ignored_custom.len() { fail .Failed }
+        let chunk = st.ignored_custom[idx].clone()
+        match mode {
+            UidReplace.Wrapper => {
+                out.push("${chunk.lead}${text[m.uid_start..m.token_end]}${chunk.trail}")
+            },
+            UidReplace.Full => out.push(chunk.full.clone()),
+            UidReplace.Restore => {
+                let body = chunk.full.clone()
+                if m.prefix != "\t" { body = "${m.prefix}${body}" }
+                if m.suffix != "\t" { body = "${body}${m.suffix}" }
+                let trim_left = body.len() > 0 && html_to_docx.minify.text.is_collapse_ws_byte(body.byte(0))
+                let trim_right = body.len() > 0 && html_to_docx.minify.text.is_collapse_ws_byte(body.byte(body.len() - 1))
+                body = html_to_docx.minify.text.collapse_whitespace(body, trim_left, trim_right, false, true)
+                out.push(body)
+            },
+        }
+        pos = m.suffix_end
+        search = m.suffix_end
+    }
+    out.push(text[pos..text.len()].clone())
+    out
+}
+
+fn restore_ignore_tokens(st: State, text: str) -> str {
+    let uid = match st.uid_ignore {
+        .Some(u) => u,
+        .None => return text.clone(),
+    }
+    let marker = "<!--${uid}"
+    let out = ""
+    let copied: u64 = 0
+    let search: u64 = 0
+    let n = text.len()
+    while search < n {
+        let start = match html_to_docx.minify.text.find_opt(text, marker.clone(), search) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let ds = start + marker.len()
+        let j = ds
+        while j < n && text.byte(j) >= 48 && text.byte(j) <= 57 { j += 1 }
+        if j > ds && starts_with_at(text, j, "-->") {
+            out.push(text[copied..start].clone())
+            let digits = text[ds..j].clone()
+            match parse_index(digits) {
+                .Some(idx) => if idx < st.ignored_markup.len() {
+                    out.push(st.ignored_markup[idx].clone())
+                } else {
+                    out.push("undefined")
+                },
+                .None => out.push("undefined"),
+            }
+            copied = j + 3
+            search = copied
+        } else {
+            search = start + 1
+        }
+    }
+    out.push(text[copied..n].clone())
+    out
+}
+
+fn parse_index(s: str) -> Option<u64> {
+    .Some(std.num.parse_u64(s) catch { _ => return .None })
+}
+
+fn apply_minify_js(st: State, text: str) -> str fails { Failure } {
+    if st.uid_attr is .None { return text.clone() }
+    replace_uid(st, text, UidReplace.Wrapper)?
+}
+
+fn apply_minify_css(st: State, text: str) -> str fails { Failure } {
+    if st.uid_attr is .None { return text.clone() }
+    replace_uid(st, text, UidReplace.Wrapper)?
+}
+
+// ---------------------------------------------------------------- whitespace around tags
+
+fn collapse_smart(text: str, prev_tag: Option<str>, next_tag: Option<str>) -> str {
+    let trim_left = false
+    match prev_tag {
+        .Some(p) => {
+            if !p.is_empty() && !is_self_closing_inline(p.clone()) {
+                if p.starts_with("/") {
+                    let after = p[1..p.len()].clone()
+                    trim_left = !is_inline_tag(after)
+                } else {
+                    trim_left = !is_inline_text_tag(p)
+                }
+            }
+        },
+        .None => {}
+    }
+    let trim_right = false
+    match next_tag {
+        .Some(n) => {
+            if !n.is_empty() && !is_self_closing_inline(n.clone()) {
+                if n.starts_with("/") {
+                    let after = n[1..n.len()].clone()
+                    trim_right = !is_inline_text_tag(after)
+                } else {
+                    trim_right = !is_inline_tag(n)
+                }
+            }
+        },
+        .None => {}
+    }
+    let collapse_all = prev_truthy(prev_tag) && prev_truthy(next_tag)
+    html_to_docx.minify.text.collapse_whitespace(text, trim_left, trim_right, collapse_all, false)
+}
+
+fn closing_tag_name(s: str) -> Option<str> {
+    if s.len() < 4 || !s.starts_with("</") || s.byte(s.len() - 1) != 62 { return .None }
+    let end = s.len() - 1
+    let i: u64 = 2
+    while i < end {
+        let b = s.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 58 || b == 45
+        if !ok { return .None }
+        i += 1
+    }
+    if i == 2 { return .None }
+    .Some(s[2..end].clone())
+}
+
+fn trim_trailing_whitespace(mut st: State, index_in: i64, next_tag: Option<str>) {
+    let end_tag: Option<str> = .None
+    let index = index_in
+    while index >= 0 && can_trim_end_tag(end_tag.clone()) {
+        let idx = index.to_u64()
+        let item = st.buffer[idx].clone()
+        match closing_tag_name(item.clone()) {
+            .Some(name) => end_tag = .Some(name),
+            .None => {
+                if item.ends_with(">") { break }
+                let collapsed = collapse_smart(item.clone(), .None, next_tag.clone())
+                st.buffer[idx] = collapsed.clone()
+                if !collapsed.is_empty() { break }
+            },
+        }
+        index -= 1
+    }
+}
+
+fn squash_trailing_whitespace(mut st: State, next_tag: Option<str>) {
+    let len = st.buffer.len()
+    let chars_index: i64 = if len == 0 { -1 } else { len.to_i64() - 1 }
+    if len > 1 {
+        let item = st.buffer[len - 1].clone()
+        if (item.starts_with("<!") || item.is_empty()) && !contains_uid_or_undefined(item, st.uid_ignore.clone()) {
+            chars_index -= 1
+        }
+    }
+    trim_trailing_whitespace(mut st, chars_index, next_tag)
+}
+
+// ---------------------------------------------------------------- attribute cleaning
+
+fn is_event_attribute(name: str) -> bool {
+    if name.len() < 5 { return false }
+    if name.byte(0) != 111 || name.byte(1) != 110 { return false }
+    let i: u64 = 2
+    while i < name.len() {
+        let b = name.byte(i)
+        if b < 97 || b > 122 { return false }
+        i += 1
+    }
+    true
+}
+
+fn strip_javascript_prefix(s: str) -> str {
+    if s.len() < 11 { return s.clone() }
+    if !html_to_docx.minify.text.matches_ci_at(s, 0, "javascript:") { return s.clone() }
+    let i: u64 = 11
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !html_to_docx.js.is_space(d.c) { break }
+        i += d.len
+    }
+    s[i..s.len()].clone()
+}
+
+fn is_uri_type_attribute(attr_name: str, tag: str) -> bool {
+    if in_list(["a", "area", "link", "base"], tag) && attr_name == "href" { return true }
+    if tag == "img" && in_list(["src", "longdesc", "usemap"], attr_name) { return true }
+    if tag == "object" && in_list(["classid", "codebase", "data", "usemap"], attr_name) { return true }
+    if tag == "q" && attr_name == "cite" { return true }
+    if tag == "blockquote" && attr_name == "cite" { return true }
+    if (tag == "ins" || tag == "del") && attr_name == "cite" { return true }
+    if tag == "form" && attr_name == "action" { return true }
+    if tag == "input" && (attr_name == "src" || attr_name == "usemap") { return true }
+    if tag == "head" && attr_name == "profile" { return true }
+    if tag == "script" && (attr_name == "src" || attr_name == "for") { return true }
+    false
+}
+
+fn is_number_type_attribute(attr_name: str, tag: str) -> bool {
+    if in_list(["a", "area", "object", "button"], tag) && attr_name == "tabindex" { return true }
+    if tag == "input" && in_list(["maxlength", "tabindex"], attr_name) { return true }
+    if tag == "select" && in_list(["size", "tabindex"], attr_name) { return true }
+    if tag == "textarea" && in_list(["rows", "cols", "tabindex"], attr_name) { return true }
+    if tag == "colgroup" && attr_name == "span" { return true }
+    if tag == "col" && attr_name == "span" { return true }
+    if (tag == "th" || tag == "td") && in_list(["rowspan", "colspan"], attr_name) { return true }
+    false
+}
+
+fn attr_value_is(value: Option<str>, wanted: str) -> bool {
+    match value {
+        .Some(v) => v == wanted,
+        .None => false,
+    }
+}
+
+fn is_link_type(tag: str, attrs: Vec<html_to_docx.minify.parser.Attr>, value: str) -> bool {
+    if tag != "link" { return false }
+    for a in attrs {
+        if a.name == "rel" && attr_value_is(a.value.clone(), value.clone()) { return true }
+    }
+    false
+}
+
+fn is_style_link_type_attr(value: Option<str>) -> bool {
+    let s = match value { .Some(v) => v, .None => "" }
+    let t = html_to_docx.minify.text.trim_whitespace(s).lower()
+    t == "" || t == "text/css"
+}
+
+fn is_style_sheet(tag: str, attrs: Vec<html_to_docx.minify.parser.Attr>) -> bool {
+    if tag != "style" { return false }
+    for a in attrs {
+        if a.name.lower() == "type" { return is_style_link_type_attr(a.value.clone()) }
+    }
+    true
+}
+
+fn is_media_query(tag: str, attrs: Vec<html_to_docx.minify.parser.Attr>, attr_name: str) -> bool {
+    if attr_name != "media" { return false }
+    is_link_type(tag.clone(), attrs.clone(), "stylesheet") || is_style_sheet(tag, attrs)
+}
+
+fn is_script_type_attr(value: Option<str>) -> bool {
+    let s = match value { .Some(v) => v, .None => "".clone() }
+    let head = match html_to_docx.minify.text.find_opt(s.clone(), ";", 0) {
+        .Some(at) => s[0..at].clone(),
+        .None => s.clone(),
+    }
+    let t = html_to_docx.minify.text.trim_whitespace(head).lower()
+    t.is_empty() || in_list(["text/javascript", "text/ecmascript", "text/jscript", "application/javascript", "application/x-javascript", "application/ecmascript", "module"], t)
+}
+
+fn is_executable_script(tag: str, attrs: Vec<html_to_docx.minify.parser.Attr>) -> bool {
+    if tag != "script" { return false }
+    for a in attrs {
+        if a.name.lower() == "type" { return is_script_type_attr(a.value.clone()) }
+    }
+    true
+}
+
+fn is_meta_viewport(tag: str, attrs: Vec<html_to_docx.minify.parser.Attr>) -> bool {
+    if tag != "meta" { return false }
+    for a in attrs {
+        if a.name == "name" && attr_value_is(a.value.clone(), "viewport") { return true }
+    }
+    false
+}
+
+fn is_content_security_policy(tag: str, attrs: Vec<html_to_docx.minify.parser.Attr>) -> bool fails { Failure } {
+    if tag != "meta" { return false }
+    for a in attrs {
+        if a.name.clone().lower() == "http-equiv" {
+            match a.value {
+                .Some(v) => if v.clone().lower() == "content-security-policy" { return true },
+                .None => fail .Failed,
+            }
+        }
+    }
+    false
+}
+
+fn ends_with_entity_semicolon(val: str) -> bool {
+    let n = val.len()
+    if n == 0 || val.byte(n - 1) != 59 { return false }
+    let i = n - 1
+    let count: u64 = 0
+    while i > 0 {
+        let b = val.byte(i - 1)
+        let alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !alnum { break }
+        i -= 1
+        count += 1
+    }
+    if count == 0 { return false }
+    if i > 0 && val.byte(i - 1) == 35 { i -= 1 }
+    i > 0 && val.byte(i - 1) == 38
+}
+
+fn strip_space_before_final_semicolon(val: str) -> str {
+    let n = val.len()
+    let start = n - 1
+    while start > 0 {
+        let at = val.floor_char_boundary(start - 1)
+        let d = std.text.decode_char(val, at)
+        if !html_to_docx.js.is_space(d.c) { break }
+        start = at
+    }
+    "${val[0..start]};"
+}
+
+fn is_ascii_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+fn meta_viewport_value(raw: str) -> str {
+    let cleaned = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let d = std.text.decode_char(raw, i)
+        if !html_to_docx.js.is_space(d.c) { cleaned.push(raw[i..i + d.len].clone()) }
+        i += d.len
+    }
+    let out = ""
+    let n = cleaned.len()
+    i = 0
+    while i < n {
+        if is_ascii_digit(cleaned.byte(i)) {
+            let j = i
+            while j < n && is_ascii_digit(cleaned.byte(j)) { j += 1 }
+            if j < n && cleaned.byte(j) == 46 {
+                let k = j + 1
+                while k < n && is_ascii_digit(cleaned.byte(k)) { k += 1 }
+                if k > j + 1 {
+                    let num_text = cleaned[i..k].clone()
+                    let num = html_to_docx.js.text_number(num_text)
+                    out.push(html_to_docx.js.number_text(num))
+                    i = k
+                    continue
+                }
+            }
+            out.push(cleaned[i..j].clone())
+            i = j
+            continue
+        }
+        let d = std.text.decode_char(cleaned, i)
+        out.push(cleaned[i..i + d.len].clone())
+        i += d.len
+    }
+    out
+}
+
+fn remove_space_around_semis(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let d = std.text.decode_char(s, i)
+        if d.c == 59 {
+            out.push(";")
+            i += d.len
+            while i < n {
+                let e = std.text.decode_char(s, i)
+                if !html_to_docx.js.is_space(e.c) { break }
+                i += e.len
+            }
+            continue
+        }
+        if html_to_docx.js.is_space(d.c) {
+            let start = i
+            while i < n {
+                let e = std.text.decode_char(s, i)
+                if !html_to_docx.js.is_space(e.c) { break }
+                i += e.len
+            }
+            if i < n && s.byte(i) == 59 { continue }
+            out.push(s[start..i].clone())
+            continue
+        }
+        out.push(s[i..i + d.len].clone())
+        i += d.len
+    }
+    out
+}
+
+fn split_srcset(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = s.len()
+    let prev: u64 = 0
+    let search: u64 = 0
+    while search < n {
+        let comma = match html_to_docx.minify.text.find_opt(s, ",", search) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let before = comma
+        while before > search {
+            let at = s.floor_char_boundary(before - 1)
+            let d = std.text.decode_char(s, at)
+            if !html_to_docx.js.is_space(d.c) { break }
+            before = at
+        }
+        let has_before = before < comma
+        let after = comma + 1
+        while after < n {
+            let d = std.text.decode_char(s, after)
+            if !html_to_docx.js.is_space(d.c) { break }
+            after += d.len
+        }
+        let has_after = after > comma + 1
+        if has_before || has_after {
+            out.push(s[prev..before].clone())
+            prev = after
+            search = after
+        } else {
+            search = comma + 1
+        }
+    }
+    out.push(s[prev..n].clone())
+    out
+}
+
+fn is_js_space_before(s: str, at: u64) -> bool {
+    if at == 0 { return false }
+    let prev = s.floor_char_boundary(at - 1)
+    html_to_docx.js.is_space(std.text.decode_char(s, prev).c)
+}
+
+fn srcset_candidate(cand: str) -> str {
+    let n = cand.len()
+    if n < 2 { return cand.clone() }
+    let last_b = cand.byte(n - 1)
+    let desc_start: u64 = 0
+    let num_str = ""
+    let suffix = ""
+    if last_b == 119 {
+        let start = n - 1
+        while start > 0 && is_ascii_digit(cand.byte(start - 1)) { start -= 1 }
+        if start == n - 1 { return cand.clone() }
+        let first = cand.byte(start)
+        if first < 49 || first > 57 { return cand.clone() }
+        desc_start = start
+        num_str = cand[start..n - 1].clone()
+        suffix = "w".clone()
+    } else if last_b == 120 {
+        let j = n - 1
+        while j > 0 && is_ascii_digit(cand.byte(j - 1)) { j -= 1 }
+        if j == n - 1 { return cand.clone() }
+        let start = j
+        if start > 0 && cand.byte(start - 1) == 46 {
+            let dot = start - 1
+            let k = dot
+            while k > 0 && is_ascii_digit(cand.byte(k - 1)) { k -= 1 }
+            if k < dot { start = k }
+        }
+        desc_start = start
+        num_str = cand[start..n - 1].clone()
+        suffix = "x".clone()
+    } else {
+        return cand.clone()
+    }
+    if desc_start == 0 || !is_js_space_before(cand.clone(), desc_start) { return cand.clone() }
+    let ws_start = desc_start
+    while ws_start > 0 {
+        let at = cand.floor_char_boundary(ws_start - 1)
+        let d = std.text.decode_char(cand, at)
+        if !html_to_docx.js.is_space(d.c) { break }
+        ws_start = at
+    }
+    let url = cand[0..ws_start].clone()
+    let num = html_to_docx.js.text_number(num_str)
+    let descriptor = ""
+    if !(num == 1.0 && suffix == "x") {
+        descriptor = " ${html_to_docx.js.number_text(num)}${suffix}"
+    }
+    "${url}${descriptor}"
+}
+
+fn clean_srcset(raw: str) -> str {
+    let trimmed = html_to_docx.minify.text.trim_whitespace(raw)
+    let pieces = split_srcset(trimmed)
+    let out: Vec<str> = []
+    for piece in pieces { out.push(srcset_candidate(piece)) }
+    std.text.join(out, ", ")
+}
+
+fn clean_attribute_value(st: State, tag: str, attr_name: str, raw_value: str, attrs: Vec<html_to_docx.minify.parser.Attr>) -> str fails { Failure } {
+    if is_event_attribute(attr_name.clone()) {
+        let t = html_to_docx.minify.text.trim_whitespace(raw_value)
+        let stripped = strip_javascript_prefix(t)
+        return apply_minify_js(st, stripped)?
+    }
+    if attr_name == "class" {
+        let t = html_to_docx.minify.text.trim_whitespace(raw_value)
+        return html_to_docx.minify.text.collapse_whitespace_all(t)
+    }
+    if is_uri_type_attribute(attr_name.clone(), tag.clone()) {
+        return html_to_docx.minify.text.trim_whitespace(raw_value)
+    }
+    if is_number_type_attribute(attr_name.clone(), tag.clone()) {
+        return html_to_docx.minify.text.trim_whitespace(raw_value)
+    }
+    if attr_name == "style" {
+        let val = html_to_docx.minify.text.trim_whitespace(raw_value)
+        if !val.is_empty() {
+            if val.ends_with(";") && !ends_with_entity_semicolon(val.clone()) {
+                val = strip_space_before_final_semicolon(val)
+            }
+            val = apply_minify_css(st, val)?
+        }
+        return val
+    }
+    if attr_name == "srcset" && (tag == "img" || tag == "source") {
+        return clean_srcset(raw_value)
+    }
+    if is_meta_viewport(tag.clone(), attrs.clone()) && attr_name == "content" {
+        return meta_viewport_value(raw_value)
+    }
+    let csp = is_content_security_policy(tag.clone(), attrs.clone())?
+    if csp && attr_name.clone().lower() == "content" {
+        return html_to_docx.minify.text.collapse_whitespace_all(raw_value)
+    }
+    if tag == "script" && attr_name == "type" {
+        let stripped = remove_space_around_semis(raw_value)
+        return html_to_docx.minify.text.trim_whitespace(stripped)
+    }
+    if is_media_query(tag.clone(), attrs.clone(), attr_name.clone()) {
+        let val = html_to_docx.minify.text.trim_whitespace(raw_value.clone())
+        return apply_minify_css(st, val)?
+    }
+    raw_value.clone()
+}
+
+struct NormalizedAttr { name: str, value: Option<str> }
+
+fn normalize_attr(st: State, tag: str, raw_name: str, raw_value: Option<str>, attrs: Vec<html_to_docx.minify.parser.Attr>) -> NormalizedAttr fails { Failure } {
+    let name = if st.svg_depth > 0 { raw_name.clone() } else { raw_name.clone().lower() }
+    let value = raw_value.clone()
+    match value.clone() {
+        .Some(v) => {
+            if !v.is_empty() {
+                let cleaned = clean_attribute_value(st, tag, name.clone(), v, attrs)?
+                value = .Some(cleaned)
+            }
+        },
+        .None => {}
+    }
+    NormalizedAttr { name, value }
+}
+
+fn escape_quotes(value: str, quote: u8) -> str {
+    let entity = if quote == 39 { "&#39;" } else { "&#34;" }
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) == quote {
+            out.push(value[start..i].clone())
+            out.push(entity.clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(value[start..value.len()].clone())
+    out
+}
+
+fn count_byte(value: str, b: u8) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) == b { n += 1 }
+        i += 1
+    }
+    n
+}
+
+fn build_attr(norm: NormalizedAttr, is_last: bool) -> str {
+    match norm.value {
+        .Some(raw) => {
+            let apos = count_byte(raw.clone(), 39)
+            let quot = count_byte(raw.clone(), 34)
+            let quote: u8 = if apos < quot { 39 } else { 34 }
+            let escaped = escape_quotes(raw, quote)
+            let q = if quote == 39 { "'" } else { "\"" }
+            let frag = "${norm.name}=${q}${escaped}${q}"
+            if !is_last { frag.push(" ") }
+            frag
+        },
+        .None => {
+            if is_last { norm.name } else { "${norm.name} " }
+        },
+    }
+}
+
+// ---------------------------------------------------------------- parser callbacks
+
+fn on_start(mut st: State, tag: str, attrs: Vec<html_to_docx.minify.parser.Attr>, unary: bool, unary_slash: str) fails { Failure } {
+    if tag.clone().lower() == "svg" { st.svg_depth += 1 }
+    let named = if st.svg_depth > 0 { tag.clone() } else { tag.clone().lower() }
+    st.current_tag = named.clone()
+    st.chars_prev_tag = .Some(named.clone())
+    if !is_inline_text_tag(named.clone()) { st.current_chars_last = .None }
+    st.has_chars = false
+    st.current_attrs = attrs.clone()
+    if st.stack_no_trim.is_empty() {
+        squash_trailing_whitespace(mut st, .Some(named.clone()))
+    }
+    if !unary {
+        if !can_trim_whitespace(named.clone()) || !st.stack_no_trim.is_empty() {
+            st.stack_no_trim.push(named.clone())
+        }
+        if !can_collapse_whitespace(named.clone()) || !st.stack_no_collapse.is_empty() {
+            st.stack_no_collapse.push(named.clone())
+        }
+    }
+    let open_tag = "<${named}"
+    let keep_slash = st.svg_depth > 0
+    let has_unary_slash = unary_slash == "/" && keep_slash
+    st.buffer.push(open_tag)
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < attrs.len() {
+        let is_last = i + 1 == attrs.len()
+        let normalized = normalize_attr(st, named.clone(), attrs[i].name.clone(), attrs[i].value.clone(), attrs.clone())?
+        parts.push(build_attr(normalized, is_last))
+        i += 1
+    }
+    if parts.len() > 0 {
+        st.buffer.push(" ")
+        for p in parts { st.buffer.push(p.clone()) }
+    }
+    let last_idx = st.buffer.len() - 1
+    let ending = st.buffer[last_idx].clone()
+    if has_unary_slash { ending.push("/") }
+    ending.push(">")
+    st.buffer[last_idx] = ending
+}
+
+fn on_end(mut st: State, tag: str, _attrs: Vec<html_to_docx.minify.parser.Attr>) {
+    let raw = tag.clone()
+    if raw.clone().lower() == "svg" {
+        if st.svg_depth > 0 { st.svg_depth -= 1 }
+    }
+    let named = if st.svg_depth > 0 { raw.clone() } else { raw.clone().lower() }
+    if !st.stack_no_trim.is_empty() {
+        let top = st.stack_no_trim[st.stack_no_trim.len() - 1].clone()
+        if named == top { let _ = st.stack_no_trim.pop() catch { _ => "".clone() } }
+    } else {
+        squash_trailing_whitespace(mut st, .Some("/${named}"))
+    }
+    if !st.stack_no_collapse.is_empty() {
+        let top = st.stack_no_collapse[st.stack_no_collapse.len() - 1].clone()
+        if named == top { let _ = st.stack_no_collapse.pop() catch { _ => "".clone() } }
+    }
+    let is_element_empty = false
+    if named == st.current_tag {
+        st.current_tag = "".clone()
+        is_element_empty = !st.has_chars
+    }
+    st.buffer.push("</${named}>")
+    st.chars_prev_tag = .Some("/${named}")
+    if !is_inline_tag(named.clone()) {
+        st.current_chars_last = .None
+    } else if is_element_empty {
+        st.current_chars_last = .Some(124)
+    }
+}
+
+fn on_chars(mut st: State, raw_text: str, prev_in: Option<str>, next_in: Option<str>) fails { Failure } {
+    let prev_tag = prev_in.clone()
+    let next_tag = next_in.clone()
+    match prev_tag.clone() { .Some(p) => if p.is_empty() { prev_tag = .Some("comment".clone()) }, .None => {} }
+    match next_tag.clone() { .Some(n) => if n.is_empty() { next_tag = .Some("comment".clone()) }, .None => {} }
+    let text = raw_text.clone()
+    if st.stack_no_trim.is_empty() {
+        if prev_tag == .Some("comment".clone()) {
+            let prev_comment = if st.buffer.len() > 0 { st.buffer[st.buffer.len() - 1].clone() } else { "".clone() }
+            if !contains_uid_or_undefined(prev_comment.clone(), st.uid_ignore.clone()) {
+                if prev_comment.is_empty() { prev_tag = st.chars_prev_tag.clone() }
+                if st.buffer.len() > 1 && (prev_comment.is_empty() || current_ends_literal_space(st)) {
+                    let ci = st.buffer.len() - 2
+                    let (prefix, trailing) = trim_js_space_end(st.buffer[ci].clone())
+                    if !trailing.is_empty() {
+                        st.buffer[ci] = prefix
+                        text = "${trailing}${text}"
+                    }
+                }
+            }
+        }
+        let prev_nonempty = prev_truthy(prev_tag.clone())
+        if prev_nonempty {
+            let p = match prev_tag.clone() { .Some(v) => v, .None => "".clone() }
+            if p == "/nobr" || p == "wbr" {
+                if html_to_docx.minify.text.starts_with_js_space(text.clone()) {
+                    let len = st.buffer.len()
+                    let tag_index: i64 = if len == 0 { -1 } else { len.to_i64() - 1 }
+                    while tag_index > 0 {
+                        let item = st.buffer[tag_index.to_u64()].clone()
+                        if html_to_docx.minify.text.last_index_is_zero(item, "<${p}") { break }
+                        tag_index -= 1
+                    }
+                    trim_trailing_whitespace(mut st, tag_index - 1, .Some("br".clone()))
+                }
+            } else {
+                let check_tag = if p.starts_with("/") { p[1..p.len()].clone() } else { p.clone() }
+                if is_inline_text_tag(check_tag) {
+                    let trim_left = current_empty_or_js_space(st)
+                    text = html_to_docx.minify.text.collapse_whitespace(text, trim_left, false, false, false)
+                }
+            }
+        }
+        let prev_now = prev_truthy(prev_tag.clone())
+        let next_now = prev_truthy(next_tag.clone())
+        if prev_now || next_now {
+            text = collapse_smart(text, prev_tag.clone(), next_tag.clone())
+        } else {
+            text = html_to_docx.minify.text.collapse_whitespace(text, true, true, false, false)
+        }
+        if text.is_empty() && current_ends_js_space(st) && prev_now {
+            let p = match prev_tag.clone() { .Some(v) => v, .None => "".clone() }
+            if p.starts_with("/") {
+                let len = st.buffer.len()
+                let idx: i64 = if len == 0 { -1 } else { len.to_i64() - 1 }
+                trim_trailing_whitespace(mut st, idx, next_tag.clone())
+            }
+        }
+    }
+    let prev_now2 = prev_truthy(prev_tag.clone())
+    let next_now2 = prev_truthy(next_tag.clone())
+    if st.stack_no_collapse.is_empty() && next_tag != .Some("html".clone()) && !(prev_now2 && next_now2) {
+        text = html_to_docx.minify.text.collapse_whitespace(text, false, false, true, false)
+    }
+    if is_executable_script(st.current_tag.clone(), st.current_attrs.clone()) {
+        text = apply_minify_js(st, text)?
+    }
+    if is_style_sheet(st.current_tag.clone(), st.current_attrs.clone()) {
+        text = apply_minify_css(st, text)?
+    }
+    if html_to_docx.minify.text.all_js_space(text.clone()) {
+        st.chars_prev_tag = prev_tag.clone()
+    } else {
+        st.chars_prev_tag = .Some("comment".clone())
+    }
+    if st.uid_attr is .Some(_) && !st.stack_no_trim.is_empty() {
+        text = replace_uid(st, text, UidReplace.Full)?
+    }
+    if !text.is_empty() {
+        st.current_chars_last = html_to_docx.minify.text.last_char_codepoint(text)
+        st.has_chars = true
+    }
+    st.buffer.push(text)
+}
+
+fn is_conditional_comment(text: str) -> bool {
+    if text.ends_with("[endif]") { return true }
+    if !text.starts_with("[if") { return false }
+    let n = text.len()
+    if n <= 3 { return false }
+    let d = std.text.decode_char(text, 3)
+    if !html_to_docx.js.is_space(d.c) { return false }
+    let j = 3 + d.len
+    match html_to_docx.minify.text.find_opt(text, "]", j) {
+        .Some(q) => q > j,
+        .None => false,
+    }
+}
+
+fn is_ignored_comment(st: State, text: str) -> bool {
+    if text.starts_with("!") { return true }
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if !html_to_docx.js.is_space(d.c) { break }
+        i += d.len
+    }
+    if i < text.len() && starts_with_at(text, i, "#") { return true }
+    match st.uid_ignore {
+        .Some(uid) => {
+            if text.starts_with(uid.clone()) {
+                let ds = uid.len()
+                let j = ds
+                while j < text.len() && text.byte(j) >= 48 && text.byte(j) <= 57 { j += 1 }
+                if j > ds && j == text.len() { return true }
+            }
+            false
+        },
+        .None => false,
+    }
+}
+
+fn on_comment(mut st: State, text: str, non_standard: bool) {
+    let prefix = if non_standard { "<!" } else { "<!--" }
+    let suffix = if non_standard { ">" } else { "-->" }
+    let out = if is_conditional_comment(text.clone()) {
+        "${prefix}${text}${suffix}"
+    } else if is_ignored_comment(st, text.clone()) {
+        "<!--${text}-->"
+    } else {
+        "".clone()
+    }
+    st.buffer.push(out)
+}
+
+fn on_doctype(mut st: State, text: str) {
+    st.buffer.push(html_to_docx.minify.text.collapse_whitespace_all(text))
+}
+
+// ---------------------------------------------------------------- ignored blocks and fragments
+
+fn starts_with_at(text: str, at: u64, lit: str) -> bool {
+    if at + lit.len() > text.len() { return false }
+    let k: u64 = 0
+    while k < lit.len() {
+        if text.byte(at + k) != lit.byte(k) { return false }
+        k += 1
+    }
+    true
+}
+
+fn replace_ignore_blocks(mut st: State, value: str) -> str {
+    let marker = "<!-- htmlmin:ignore -->"
+    let out = ""
+    let copied: u64 = 0
+    let search: u64 = 0
+    let n = value.len()
+    while search < n {
+        let start = match html_to_docx.minify.text.find_opt(value, marker.clone(), search) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let after = start + marker.len()
+        let end = match html_to_docx.minify.text.find_opt(value, marker.clone(), after) {
+            .Some(v) => v,
+            .None => break,
+        }
+        if st.uid_ignore is .None {
+            st.uid_ignore = .Some(html_to_docx.minify.text.fresh_id_not_in(value.clone(), "h2dminign"))
+        }
+        let uid = match st.uid_ignore.clone() { .Some(u) => u, .None => "".clone() }
+        let idx = st.ignored_markup.len()
+        st.ignored_markup.push(value[after..end].clone())
+        out.push(value[copied..start].clone())
+        out.push("<!--${uid}${idx}-->")
+        copied = end + marker.len()
+        search = copied
+    }
+    out.push(value[copied..n].clone())
+    out
+}
+
+struct ScanFlags { no_pct: bool, no_q: bool }
+
+fn fragment_end(source: str, at: u64, mut flags: ScanFlags) -> Option<u64> {
+    let n = source.len()
+    if at + 1 >= n || source.byte(at) != 60 { return .None }
+    let b = source.byte(at + 1)
+    if b == 37 {
+        if flags.no_pct { return .None }
+        match html_to_docx.minify.text.find_opt(source, "%>", at + 2) {
+            .Some(q) => .Some(q + 2),
+            .None => { flags.no_pct = true; .None },
+        }
+    } else if b == 63 {
+        if flags.no_q { return .None }
+        match html_to_docx.minify.text.find_opt(source, "?>", at + 2) {
+            .Some(q) => .Some(q + 2),
+            .None => { flags.no_q = true; .None },
+        }
+    } else {
+        .None
+    }
+}
+
+fn replace_custom_fragments(mut st: State, value: str) -> str {
+    let out = ""
+    let n = value.len()
+    let copied: u64 = 0
+    let search: u64 = 0
+    while search < n {
+        let flags = ScanFlags { no_pct: false, no_q: false }
+        let scan = search
+        let found_start: Option<u64> = .None
+        let found_first_end: Option<u64> = .None
+        while scan < n {
+            let d = std.text.decode_char(value, scan)
+            if html_to_docx.js.is_space(d.c) {
+                let j = scan
+                while j < n {
+                    let e = std.text.decode_char(value, j)
+                    if !html_to_docx.js.is_space(e.c) { break }
+                    j += e.len
+                }
+                match fragment_end(value, j, mut flags) {
+                    .Some(end) => {
+                        found_start = .Some(scan)
+                        found_first_end = .Some(end)
+                        break
+                    },
+                    .None => { scan = j; continue }
+                }
+            }
+            match fragment_end(value, scan, mut flags) {
+                .Some(end) => {
+                    found_start = .Some(scan)
+                    found_first_end = .Some(end)
+                    break
+                },
+                .None => { scan += d.len }
+            }
+        }
+        let match_start = match found_start { .Some(v) => v, .None => break }
+        let match_end = match found_first_end { .Some(v) => v, .None => break }
+        while true {
+            match fragment_end(value, match_end, mut flags) {
+                .Some(end) => match_end = end,
+                .None => break,
+            }
+        }
+        while match_end < n {
+            let e = std.text.decode_char(value, match_end)
+            if !html_to_docx.js.is_space(e.c) { break }
+            match_end += e.len
+        }
+        if st.uid_attr is .None {
+            st.uid_attr = .Some(html_to_docx.minify.text.fresh_id_not_in(value.clone(), "h2dminfrag"))
+        }
+        let uid = match st.uid_attr.clone() { .Some(u) => u, .None => "".clone() }
+        let full = value[match_start..match_end].clone()
+        let lead_end: u64 = 0
+        while lead_end < full.len() {
+            let d = std.text.decode_char(full, lead_end)
+            if !html_to_docx.js.is_space(d.c) { break }
+            lead_end += d.len
+        }
+        let lead = full[0..lead_end].clone()
+        let trail_start = full.len()
+        while trail_start > 0 {
+            let at = full.floor_char_boundary(trail_start - 1)
+            let d = std.text.decode_char(full, at)
+            if !html_to_docx.js.is_space(d.c) { break }
+            trail_start = at
+        }
+        let trail = full[trail_start..full.len()].clone()
+        let idx = st.ignored_custom.len()
+        st.ignored_custom.push(CustomChunk { full, lead, trail })
+        out.push(value[copied..match_start].clone())
+        out.push("\t${uid}${idx}${uid}\t")
+        copied = match_end
+        search = match_end
+    }
+    out.push(value[copied..n].clone())
+    out
+}
+
+// ---------------------------------------------------------------- pass
+
+fn join_buffer(buffer: Vec<str>) -> str {
+    let out = ""
+    for item in buffer { out.push(item.clone()) }
+    out
+}
+
+fn process_events(mut st: State, events: Vec<html_to_docx.minify.parser.Event>) -> str fails { Failure } {
+    for event in events {
+        match event {
+            .Start { tag, attrs, unary, unary_slash } => on_start(mut st, tag.clone(), attrs.clone(), unary, unary_slash.clone())?,
+            .End { tag, attrs } => on_end(mut st, tag.clone(), attrs.clone()),
+            .Chars { text, prev_tag, next_tag } => on_chars(mut st, text.clone(), prev_tag.clone(), next_tag.clone())?,
+            .Comment { text, non_standard } => on_comment(mut st, text.clone(), non_standard),
+            .Doctype { text } => on_doctype(mut st, text.clone()),
+        }
+    }
+    squash_trailing_whitespace(mut st, .Some("br".clone()))
+    let joined = join_buffer(st.buffer.clone())
+    let result = joined
+    if st.uid_attr is .Some(_) {
+        result = replace_uid(st, result, UidReplace.Restore)?
+    }
+    if st.uid_ignore is .Some(_) {
+        result = restore_ignore_tokens(st, result)
+    }
+    result = html_to_docx.minify.text.collapse_whitespace(result, true, true, false, false)
+    result
+}
+
+pub fn minify_once(html: str) -> str fails { Failure } {
+    let st = new_state()
+    let collapsed = html_to_docx.minify.text.collapse_whitespace(html, true, true, false, false)
+    let after_ignore = replace_ignore_blocks(mut st, collapsed)
+    let after_custom = replace_custom_fragments(mut st, after_ignore)
+    let events = html_to_docx.minify.parser.parse(after_custom) catch { _ => fail .Failed }
+    process_events(mut st, events)?
+}

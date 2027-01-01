@@ -1,0 +1,1180 @@
+/// A port of probe-image-size 7.5.0's sync parsers (sync.js, lib/parsers_sync.js and every format
+/// parser). probe-image-size is MIT licensed, Copyright (c) 2015 Vitaly Puzrin.
+namespace html_to_docx.probe_image_size
+
+@derive(Copy, Eq, Show)
+pub struct Variant { pub width: f64, pub height: f64 }
+
+@derive(Eq, Show)
+pub struct Measurement {
+    pub width: f64,
+    pub height: f64,
+    pub kind: str,
+    pub mime: str,
+    pub w_units: str,
+    pub h_units: str,
+    pub orientation: Option<u64>,
+    pub variants: Vec<Variant>,
+    pub include_variants: bool,
+}
+
+priv fn pixel_measure(width: f64, height: f64, kind: str, mime: str) -> Measurement {
+    Measurement { width: width, height: height, kind: kind.clone(), mime: mime.clone(), w_units: "px", h_units: "px", orientation: .None, variants: [], include_variants: false }
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+priv fn byte_at(d: [u8], off: u64) -> u64 {
+    if off < d.len() { d[off].to_u64() } else { 0 }
+}
+
+priv fn read_u16_le(d: [u8], off: u64) -> u64 {
+    byte_at(d, off) | (byte_at(d, off + 1) << 8)
+}
+
+priv fn read_u16_be(d: [u8], off: u64) -> u64 {
+    (byte_at(d, off) << 8) | byte_at(d, off + 1)
+}
+
+priv fn read_u16_e(d: [u8], off: u64, big: bool) -> u64 {
+    if big { read_u16_be(d, off) } else { read_u16_le(d, off) }
+}
+
+priv fn read_u32_le(d: [u8], off: u64) -> u64 {
+    byte_at(d, off) | (byte_at(d, off + 1) << 8) | (byte_at(d, off + 2) << 16) | (byte_at(d, off + 3) << 24)
+}
+
+priv fn read_u32_be(d: [u8], off: u64) -> u64 {
+    (byte_at(d, off) << 24) | (byte_at(d, off + 1) << 16) | (byte_at(d, off + 2) << 8) | byte_at(d, off + 3)
+}
+
+priv fn read_u32_e(d: [u8], off: u64, big: bool) -> u64 {
+    if big { read_u32_be(d, off) } else { read_u32_le(d, off) }
+}
+
+priv fn read_i16_le(d: [u8], off: u64) -> i64 {
+    let n = read_u16_le(d, off).to_i64()
+    if n >= 32768 { n - 65536 } else { n }
+}
+
+priv fn read_i32_le(d: [u8], off: u64) -> i64 {
+    let n = read_u32_le(d, off)
+    if n >= 2147483648 { n.to_i64() - 4294967296 } else { n.to_i64() }
+}
+
+priv fn eq_str(d: [u8], off: u64, sig: str) -> bool {
+    if off > d.len() || d.len() - off < sig.len() { return false }
+    for i in 0..sig.len() {
+        if d[off + i] != sig.byte(i) { return false }
+    }
+    true
+}
+
+priv fn eq_bytes(d: [u8], off: u64, sig: [u8]) -> bool {
+    if off > d.len() || d.len() - off < sig.len() { return false }
+    for i in 0..sig.len() {
+        if d[off + i] != sig[i] { return false }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- fixed-size formats
+
+pub fn parse_png(data: [u8]) -> Option<Measurement> {
+    if data.len() < 24 { return .None }
+    if !eq_bytes(data, 0, [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { return .None }
+    if !eq_str(data, 12, "IHDR") { return .None }
+    .Some(pixel_measure(read_u32_be(data, 16).to_f64(), read_u32_be(data, 20).to_f64(), "png", "image/png"))
+}
+
+pub fn parse_gif(data: [u8]) -> Option<Measurement> {
+    if data.len() < 10 { return .None }
+    if !eq_str(data, 0, "GIF87a") && !eq_str(data, 0, "GIF89a") { return .None }
+    .Some(pixel_measure(read_u16_le(data, 6).to_f64(), read_u16_le(data, 8).to_f64(), "gif", "image/gif"))
+}
+
+pub fn parse_psd(data: [u8]) -> Option<Measurement> {
+    if data.len() < 22 { return .None }
+    if !eq_str(data, 0, "8BPS") || data[4] != 0u8 || data[5] != 1u8 { return .None }
+    .Some(pixel_measure(read_u32_be(data, 18).to_f64(), read_u32_be(data, 14).to_f64(), "psd", "image/vnd.adobe.photoshop"))
+}
+
+pub fn parse_bmp(data: [u8]) -> Option<Measurement> {
+    if data.len() < 26 { return .None }
+    if !eq_str(data, 0, "BM") { return .None }
+    let header_size = read_u32_le(data, 14)
+    let width: f64 = 0.0
+    let raw_height: f64 = 0.0
+    if header_size == 12 {
+        width = read_i16_le(data, 18).to_f64()
+        raw_height = read_i16_le(data, 20).to_f64()
+    } else if header_size > 12 {
+        width = read_i32_le(data, 18).to_f64()
+        raw_height = read_i32_le(data, 22).to_f64()
+    } else {
+        return .None
+    }
+    let height = if raw_height < 0.0 { 0.0 - raw_height } else { raw_height }
+    .Some(pixel_measure(width, height, "bmp", "image/bmp"))
+}
+
+// ---------------------------------------------------------------- tiff
+
+priv fn read_ifd_value(data: [u8], off: u64, big: bool) -> Option<f64> {
+    let kind = read_u16_e(data, off + 2, big)
+    let count = read_u32_e(data, off + 4, big)
+    if count != 1 || (kind != 3 && kind != 4) { return .None }
+    if kind == 3 {
+        .Some(read_u16_e(data, off + 8, big).to_f64())
+    } else {
+        .Some(read_u32_e(data, off + 8, big).to_f64())
+    }
+}
+
+pub fn parse_tiff(data: [u8]) -> Option<Measurement> {
+    if data.len() < 8 { return .None }
+    let big: bool = false
+    if eq_bytes(data, 0, [0x49u8, 0x49, 0x2a, 0x00]) { big = false }
+    else if eq_bytes(data, 0, [0x4d, 0x4d, 0x00, 0x2a]) { big = true }
+    else { return .None }
+    let ifd_offset = read_u32_e(data, 4, big)
+    if ifd_offset < 8 { return .None }
+    if ifd_offset > data.len() || data.len() - ifd_offset < 2 { return .None }
+    let off = ifd_offset
+    let entries = read_u16_e(data, off, big)
+    off += 2
+    if entries == 0 { return .None }
+    let width: Option<f64> = .None
+    let height: Option<f64> = .None
+    let left = entries
+    while left > 0 {
+        if off > data.len() || data.len() - off < 12 { return .None }
+        let tag = read_u16_e(data, off, big)
+        if tag == 256 { width = read_ifd_value(data, off, big) }
+        else if tag == 257 { height = read_ifd_value(data, off, big) }
+        off += 12
+        left -= 1
+    }
+    let .Some(w) = width else { return .None }
+    let .Some(h) = height else { return .None }
+    if w == 0.0 || h == 0.0 { return .None }
+    .Some(pixel_measure(w, h, "tiff", "image/tiff"))
+}
+
+// ---------------------------------------------------------------- exif orientation
+
+const NEED_MORE: u8 = 0
+const DONE: u8 = 1
+const FAIL: u8 = 2
+
+/// ExifOrientationParser on a single chunk; returns (status, orientation).
+priv fn exif_orientation(data: [u8]) -> (u8, u64) {
+    let status: u8 = NEED_MORE
+    let off: u64 = 0
+    let skip: u64 = 0
+    let entries_left: u64 = 0
+    let big = false
+    let state: u64 = 0
+    let orientation: u64 = 0
+    while status == NEED_MORE && off < data.len() {
+        if skip > 0 {
+            let n = min_u64(skip, data.len() - off)
+            skip -= n
+            off += n
+            continue
+        }
+        let read_size: u64 = if state == 0 { 8 } else if state == 1 { 2 } else { 12 }
+        if data.len() - off < read_size { return (NEED_MORE, orientation) }
+        if state == 0 {
+            if eq_bytes(data, off, [0x49u8, 0x49, 0x2a, 0x00]) { big = false }
+            else if eq_bytes(data, off, [0x4du8, 0x4d, 0x00, 0x2a]) { big = true }
+            else { return (FAIL, orientation) }
+            let ifd0 = read_u32_e(data, off + 4, big)
+            off += 8
+            if ifd0 == 0 { status = DONE }
+            else if ifd0 < 8 { status = FAIL }
+            else {
+                skip = ifd0 - 8
+                state = 1
+            }
+        } else if state == 1 {
+            entries_left = read_u16_e(data, off, big)
+            off += 2
+            state = 2
+            if entries_left == 0 { status = DONE }
+        } else {
+            if read_u16_e(data, off, big) == 0x0112 && read_u16_e(data, off + 2, big) == 3 && read_u32_e(data, off + 4, big) == 1 {
+                let found = read_u16_e(data, off + 8, big)
+                if found >= 1 && found <= 8 {
+                    orientation = found
+                    status = DONE
+                }
+            }
+            off += 12
+            if entries_left > 0 { entries_left -= 1 }
+            if entries_left == 0 { status = DONE }
+        }
+    }
+    (status, orientation)
+}
+
+priv fn with_orientation(m: Measurement, orientation: u64) -> Measurement {
+    Measurement {
+        width: m.width,
+        height: m.height,
+        kind: m.kind.clone(),
+        mime: m.mime.clone(),
+        w_units: m.w_units.clone(),
+        h_units: m.h_units.clone(),
+        orientation: .Some(orientation),
+        variants: m.variants.clone(),
+        include_variants: m.include_variants,
+    }
+}
+
+// ---------------------------------------------------------------- jpeg
+
+const J_SIGNATURE: u64 = 0
+const J_MARKER_START: u64 = 1
+const J_MARKER_CODE: u64 = 2
+const J_SEGMENT_LENGTH: u64 = 3
+const J_EXIF_SIGNATURE: u64 = 4
+const J_EXIF_DATA: u64 = 5
+const J_SOF: u64 = 6
+
+pub fn parse_jpeg(data: [u8]) -> Option<Measurement> {
+    let off: u64 = 0
+    let status: u8 = NEED_MORE
+    let skip: u64 = 0
+    let seg_left: u64 = 0
+    let marker: u64 = 0
+    let orientation: u64 = 0
+    let state: u64 = J_SIGNATURE
+    let read_size: u64 = 3
+    while status == NEED_MORE && off < data.len() {
+        if skip > 0 {
+            let n = min_u64(skip, data.len() - off)
+            skip -= n
+            off += n
+            continue
+        }
+        if state == J_EXIF_DATA {
+            let take = min_u64(seg_left, data.len() - off)
+            let (ex_status, ex_orientation) = exif_orientation(data[off..off + take])
+            seg_left -= take
+            off += take
+            if ex_status == NEED_MORE && seg_left > 0 { continue }
+            orientation = ex_orientation
+            skip = seg_left
+            state = J_MARKER_START
+            read_size = 1
+            continue
+        }
+        if data.len() - off < read_size { return .None }
+        let at = off
+        off += read_size
+        if state == J_SIGNATURE {
+            if !eq_bytes(data, at, [0xffu8, 0xd8, 0xff]) { return .None }
+            state = J_MARKER_CODE
+            read_size = 1
+        } else if state == J_MARKER_START {
+            if data[at] == 0xffu8 { state = J_MARKER_CODE }
+        } else if state == J_MARKER_CODE {
+            let code = data[at].to_u64()
+            if code == 0xff {
+                // padding
+            } else if code == 0xd9 || code == 0xda {
+                return .None
+            } else if (code >= 0xd0 && code <= 0xd8) || code == 0x01 {
+                state = J_MARKER_START
+            } else if code < 0xc0 || code > 0xfe {
+                return .None
+            } else {
+                marker = code
+                state = J_SEGMENT_LENGTH
+                read_size = 2
+            }
+        } else if state == J_SEGMENT_LENGTH {
+            let len = read_u16_be(data, at)
+            if len < 2 { return .None }
+            seg_left = len - 2
+            if marker == 0xe1 && seg_left >= 10 {
+                state = J_EXIF_SIGNATURE
+                read_size = 6
+            } else if seg_left >= 5 && marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc {
+                state = J_SOF
+                read_size = 5
+            } else {
+                skip = seg_left
+                state = J_MARKER_START
+                read_size = 1
+            }
+        } else if state == J_EXIF_SIGNATURE {
+            seg_left -= 6
+            if eq_bytes(data, at, [0x45u8, 0x78, 0x69, 0x66, 0x00, 0x00]) {
+                state = J_EXIF_DATA
+            } else {
+                skip = seg_left
+                state = J_MARKER_START
+                read_size = 1
+            }
+        } else if state == J_SOF {
+            let width = read_u16_be(data, at + 3).to_f64()
+            let height = read_u16_be(data, at + 1).to_f64()
+            let m = pixel_measure(width, height, "jpg", "image/jpeg")
+            if orientation > 0 { m = with_orientation(m, orientation) }
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- webp
+
+const W_RIFF: u64 = 0
+const W_CHUNK: u64 = 1
+const W_VP8: u64 = 2
+const W_VP8L: u64 = 3
+const W_VP8X: u64 = 4
+const W_EXIF: u64 = 5
+
+priv fn parse_vp8(data: [u8], at: u64) -> Option<Measurement> {
+    if byte_at(data, at + 3) != 0x9d || byte_at(data, at + 4) != 0x01 || byte_at(data, at + 5) != 0x2a { return .None }
+    let width = (read_u16_le(data, at + 6) & 0x3fff).to_f64()
+    let height = (read_u16_le(data, at + 8) & 0x3fff).to_f64()
+    .Some(pixel_measure(width, height, "webp", "image/webp"))
+}
+
+priv fn parse_vp8l(data: [u8], at: u64) -> Option<Measurement> {
+    if byte_at(data, at) != 0x2f { return .None }
+    let bits = read_u32_le(data, at + 1)
+    let width = ((bits & 0x3fff) + 1).to_f64()
+    let height = (((bits >> 14) & 0x3fff) + 1).to_f64()
+    .Some(pixel_measure(width, height, "webp", "image/webp"))
+}
+
+priv fn parse_vp8x(data: [u8], at: u64) -> Measurement {
+    let width = (((byte_at(data, at + 6) << 16) | (byte_at(data, at + 5) << 8) | byte_at(data, at + 4)) + 1).to_f64()
+    let height = (((byte_at(data, at + 9) << 16) | (byte_at(data, at + 8) << 8) | byte_at(data, at + 7)) + 1).to_f64()
+    pixel_measure(width, height, "webp", "image/webp")
+}
+
+pub fn parse_webp(data: [u8]) -> Option<Measurement> {
+    let off: u64 = 0
+    let status: u8 = NEED_MORE
+    let skip: u64 = 0
+    let chunk_left: u64 = 0
+    let file_end: u64 = 0
+    let state: u64 = W_RIFF
+    let read_size: u64 = 12
+    let result: Option<Measurement> = .None
+    while status == NEED_MORE {
+        if skip > 0 {
+            if off == data.len() { return .None }
+            let n = min_u64(skip, data.len() - off)
+            skip -= n
+            off += n
+            continue
+        }
+        if state == W_CHUNK {
+            while off < data.len() && data[off] == 0u8 && off + 8 < file_end { off += 1 }
+            if off + 8 >= file_end {
+                status = if result is .Some(_) { DONE } else { FAIL }
+                break
+            }
+        }
+        if off == data.len() { return .None }
+        if state == W_EXIF {
+            let take = min_u64(chunk_left, data.len() - off)
+            let (ex_status, ex_orientation) = exif_orientation(data[off..off + take])
+            chunk_left -= take
+            off += take
+            if ex_status == NEED_MORE && chunk_left > 0 { continue }
+            if ex_orientation > 0 {
+                result = match result {
+                    .Some(m) => .Some(with_orientation(m, ex_orientation)),
+                    .None => .None,
+                }
+            }
+            status = if result is .Some(_) { DONE } else { FAIL }
+            break
+        }
+        if data.len() - off < read_size { break }
+        let at = off
+        off += read_size
+        if state == W_RIFF {
+            if !eq_str(data, at, "RIFF") || !eq_str(data, at + 8, "WEBP") {
+                status = FAIL
+                break
+            }
+            file_end = read_u32_le(data, at + 4) + 8
+            state = W_CHUNK
+            read_size = 8
+            continue
+        } else if state == W_CHUNK {
+            chunk_left = read_u32_le(data, at + 4)
+            if eq_str(data, at, "VP8 ") && chunk_left >= 10 {
+                state = W_VP8
+                read_size = 10
+            } else if eq_str(data, at, "VP8L") && chunk_left >= 5 {
+                state = W_VP8L
+                read_size = 5
+            } else if eq_str(data, at, "VP8X") && chunk_left >= 10 {
+                state = W_VP8X
+                read_size = 10
+            } else if eq_str(data, at, "EXIF") && chunk_left >= 4 {
+                state = W_EXIF
+            } else {
+                skip = chunk_left
+            }
+            continue
+        } else if state == W_VP8 {
+            if result.is_none() { result = parse_vp8(data, at) }
+        } else if state == W_VP8L {
+            if result.is_none() { result = parse_vp8l(data, at) }
+        } else if state == W_VP8X {
+            if result.is_none() { result = .Some(parse_vp8x(data, at)) }
+        }
+        skip = chunk_left - read_size
+        state = W_CHUNK
+        read_size = 8
+    }
+    if status == DONE { return result }
+    .None
+}
+
+// ---------------------------------------------------------------- svg header
+
+const SVG_MAX_DATA_LENGTH: u64 = 10240
+
+const S_TOP: u64 = 0
+const S_BOM1: u64 = 1
+const S_BOM2: u64 = 2
+const S_TOP_LT: u64 = 3
+const S_TOP_LT_BANG: u64 = 4
+const S_TOP_LT_BANG_DASH: u64 = 5
+const S_PI: u64 = 6
+const S_PI_END: u64 = 7
+const S_COMMENT: u64 = 8
+const S_COMMENT_DASH: u64 = 9
+const S_COMMENT_DASH2: u64 = 10
+const S_DOCTYPE: u64 = 11
+const S_SUBSET: u64 = 12
+const S_SUBSET_LT: u64 = 13
+const S_SUBSET_LT_BANG: u64 = 14
+const S_SUBSET_LT_BANG_DASH: u64 = 15
+const S_DECL: u64 = 16
+const S_DQUOTE: u64 = 17
+const S_SQUOTE: u64 = 18
+const S_TAG_NAME: u64 = 19
+const S_TAG: u64 = 20
+const S_TAG_SLASH: u64 = 21
+const S_ATTR_NAME: u64 = 22
+const S_ATTR_EQ: u64 = 23
+const S_ATTR_VALUE: u64 = 24
+const S_VALUE_DQUOTE: u64 = 25
+const S_VALUE_SQUOTE: u64 = 26
+const S_VALUE_UNQUOTED: u64 = 27
+const S_VALUE_END: u64 = 28
+
+priv fn svg_space(c: u64) -> bool { c == 0x20 || c == 0x09 || c == 0x0a || c == 0x0d }
+priv fn svg_letter(c: u64) -> bool { (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) }
+priv fn svg_name_start(c: u64) -> bool { svg_letter(c) || c == 0x5f || c == 0x3a }
+priv fn svg_name_char(c: u64) -> bool { svg_name_start(c) || (c >= 0x30 && c <= 0x39) || c == 0x2e || c == 0x2d }
+priv fn svg_unquoted(c: u64) -> bool { c > 0x20 && c != 0x22 && c != 0x27 && c != 0x3d && c != 0x3c && c != 0x3e && c != 0x60 }
+
+priv fn latin1(d: [u8], start: u64, end: u64) -> str {
+    let out = ""
+    let i = start
+    while i < end && i < d.len() {
+        out.push_char(std.text.Char(d[i].to_u32()))
+        i += 1
+    }
+    out
+}
+
+priv fn svg_units(s: str) -> str {
+    if s.ends_with("in") { return "in" }
+    if s.ends_with("mm") { return "mm" }
+    if s.ends_with("cm") { return "cm" }
+    if s.ends_with("pt") { return "pt" }
+    if s.ends_with("pc") { return "pc" }
+    if s.ends_with("px") { return "px" }
+    if s.ends_with("em") { return "em" }
+    if s.ends_with("ex") { return "ex" }
+    "px"
+}
+
+priv fn finite_positive(v: f64) -> bool { std.f64.is_finite(v) && v > 0.0 }
+
+priv fn svg_measure(width: f64, height: f64, w_units: str, h_units: str) -> Measurement {
+    Measurement { width: width, height: height, kind: "svg", mime: "image/svg+xml", w_units: w_units.clone(), h_units: h_units.clone(), orientation: .None, variants: [], include_variants: false }
+}
+
+priv fn split_viewbox(s: str) -> Vec<str> {
+    let trimmed = html_to_docx.js.trim(s)
+    let out: Vec<str> = []
+    if trimmed.is_empty() {
+        out.push("")
+        return out
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < trimmed.len() {
+        let d = std.text.decode_char(trimmed, i)
+        let u: u32 = d.c
+        if u == 44 || html_to_docx.js.is_space(u) {
+            out.push(trimmed[start..i].clone())
+            let j = i
+            let done = false
+            while !done && j < trimmed.len() {
+                let e = std.text.decode_char(trimmed, j)
+                let v: u32 = e.c
+                if v == 44 || html_to_docx.js.is_space(v) { j += e.len } else { done = true }
+            }
+            i = j
+            start = i
+        } else {
+            i += d.len
+        }
+    }
+    out.push(trimmed[start..trimmed.len()].clone())
+    out
+}
+
+pub fn parse_svg(data: [u8]) -> Option<Measurement> {
+    let len = min_u64(data.len(), SVG_MAX_DATA_LENGTH)
+    let pos: u64 = 0
+    let start: u64 = 0
+    let state: u64 = S_TOP
+    let status: u8 = NEED_MORE
+    let stack: Vec<u64> = []
+    let attr_name = ""
+    let attrs: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    while status == NEED_MORE && pos < len {
+        let c = data[pos].to_u64()
+        if state == S_TOP {
+            if c == 0x3c { stack.push(state); state = S_TOP_LT }
+            else if c == 0xef && pos == 0 { stack.push(state); state = S_BOM1 }
+            else if !svg_space(c) { status = FAIL }
+        } else if state == S_BOM1 {
+            if c == 0xbb { state = S_BOM2 } else { status = FAIL }
+        } else if state == S_BOM2 {
+            if c == 0xbf { state = stack.pop() catch { _ => S_TOP } } else { status = FAIL }
+        } else if state == S_TOP_LT {
+            if c == 0x3f { state = S_PI }
+            else if c == 0x21 { state = S_TOP_LT_BANG }
+            else if svg_name_start(c) { state = S_TAG_NAME; start = pos }
+            else { status = FAIL }
+        } else if state == S_TOP_LT_BANG {
+            if c == 0x2d { state = S_TOP_LT_BANG_DASH }
+            else if svg_letter(c) { state = S_DOCTYPE }
+            else { status = FAIL }
+        } else if state == S_TOP_LT_BANG_DASH {
+            if c == 0x2d { state = S_COMMENT } else { status = FAIL }
+        } else if state == S_PI {
+            if c == 0x3f { state = S_PI_END }
+        } else if state == S_PI_END {
+            if c == 0x3e { state = stack.pop() catch { _ => S_TOP } }
+            else if c != 0x3f { state = S_PI }
+        } else if state == S_COMMENT {
+            if c == 0x2d { state = S_COMMENT_DASH }
+        } else if state == S_COMMENT_DASH {
+            state = if c == 0x2d { S_COMMENT_DASH2 } else { S_COMMENT }
+        } else if state == S_COMMENT_DASH2 {
+            if c == 0x3e { state = stack.pop() catch { _ => S_TOP } }
+            else if c != 0x2d { state = S_COMMENT }
+        } else if state == S_DOCTYPE {
+            if c == 0x22 { stack.push(state); state = S_DQUOTE }
+            else if c == 0x27 { stack.push(state); state = S_SQUOTE }
+            else if c == 0x5b { stack.push(state); state = S_SUBSET }
+            else if c == 0x3e { state = stack.pop() catch { _ => S_TOP } }
+        } else if state == S_SUBSET {
+            if c == 0x5d { state = stack.pop() catch { _ => S_TOP } }
+            else if c == 0x3c { stack.push(state); state = S_SUBSET_LT }
+        } else if state == S_SUBSET_LT {
+            if c == 0x3f { state = S_PI }
+            else if c == 0x21 { state = S_SUBSET_LT_BANG }
+            else { status = FAIL }
+        } else if state == S_SUBSET_LT_BANG {
+            if c == 0x2d { state = S_SUBSET_LT_BANG_DASH }
+            else if svg_letter(c) { state = S_DECL }
+            else { status = FAIL }
+        } else if state == S_SUBSET_LT_BANG_DASH {
+            if c == 0x2d { state = S_COMMENT } else { status = FAIL }
+        } else if state == S_DECL {
+            if c == 0x22 { stack.push(state); state = S_DQUOTE }
+            else if c == 0x27 { stack.push(state); state = S_SQUOTE }
+            else if c == 0x3e { state = stack.pop() catch { _ => S_TOP } }
+        } else if state == S_DQUOTE {
+            if c == 0x22 { state = stack.pop() catch { _ => S_TOP } }
+        } else if state == S_SQUOTE {
+            if c == 0x27 { state = stack.pop() catch { _ => S_TOP } }
+        } else if state == S_TAG_NAME {
+            if !svg_name_char(c) {
+                let name = latin1(data, start, pos)
+                if name != "svg" && !name.ends_with(":svg") {
+                    status = FAIL
+                } else {
+                    state = S_TAG
+                    continue
+                }
+            }
+        } else if state == S_TAG {
+            if c == 0x3e { status = DONE }
+            else if c == 0x2f { state = S_TAG_SLASH }
+            else if svg_name_start(c) { state = S_ATTR_NAME; start = pos }
+            else if !svg_space(c) { status = FAIL }
+        } else if state == S_TAG_SLASH {
+            status = if c == 0x3e { DONE } else { FAIL }
+        } else if state == S_ATTR_NAME {
+            if !svg_name_char(c) {
+                attr_name = latin1(data, start, pos)
+                state = S_ATTR_EQ
+                continue
+            }
+        } else if state == S_ATTR_EQ {
+            if svg_space(c) {
+                // skip
+            } else if c == 0x3d {
+                state = S_ATTR_VALUE
+            } else {
+                attrs.insert(attr_name.clone(), "")
+                state = S_TAG
+                continue
+            }
+        } else if state == S_ATTR_VALUE {
+            if c == 0x22 { state = S_VALUE_DQUOTE; start = pos + 1 }
+            else if c == 0x27 { state = S_VALUE_SQUOTE; start = pos + 1 }
+            else if svg_unquoted(c) { state = S_VALUE_UNQUOTED; start = pos }
+            else if !svg_space(c) { status = FAIL }
+        } else if state == S_VALUE_DQUOTE {
+            if c == 0x22 {
+                attrs.insert(attr_name.clone(), latin1(data, start, pos))
+                state = S_VALUE_END
+            }
+        } else if state == S_VALUE_SQUOTE {
+            if c == 0x27 {
+                attrs.insert(attr_name.clone(), latin1(data, start, pos))
+                state = S_VALUE_END
+            }
+        } else if state == S_VALUE_END {
+            if svg_space(c) || c == 0x3e || c == 0x2f {
+                state = S_TAG
+                continue
+            }
+            status = FAIL
+        } else if state == S_VALUE_UNQUOTED {
+            if !svg_unquoted(c) {
+                attrs.insert(attr_name.clone(), latin1(data, start, pos))
+                state = S_TAG
+                continue
+            }
+        }
+        pos += 1
+    }
+    if status == NEED_MORE && len == SVG_MAX_DATA_LENGTH { status = FAIL }
+    if status != DONE { return .None }
+
+    let w_attr = attrs.get_cloned("width") ?? ""
+    let h_attr = attrs.get_cloned("height") ?? ""
+    let vb_attr = attrs.get_cloned("viewBox") ?? ""
+    if vb_attr.is_empty() { vb_attr = attrs.get_cloned("viewbox") ?? "" }
+    if w_attr.contains("%") { w_attr = "" }
+    if h_attr.contains("%") { h_attr = "" }
+    let width = html_to_docx.js.parse_float(w_attr)
+    let height = html_to_docx.js.parse_float(h_attr)
+
+    if !w_attr.is_empty() && !h_attr.is_empty() {
+        if !finite_positive(width) || !finite_positive(height) { return .None }
+        return .Some(svg_measure(width, height, svg_units(w_attr), svg_units(h_attr)))
+    }
+
+    let parts = split_viewbox(vb_attr)
+    let vb_width = if parts.len() > 2 { html_to_docx.js.parse_float(parts[2]) } else { std.f64.NAN }
+    let vb_height = if parts.len() > 3 { html_to_docx.js.parse_float(parts[3]) } else { std.f64.NAN }
+    if !finite_positive(vb_width) || !finite_positive(vb_height) { return .None }
+    if svg_units(parts[2]) != svg_units(parts[3]) { return .None }
+    let ratio = vb_width / vb_height
+
+    if !w_attr.is_empty() {
+        if !finite_positive(width) { return .None }
+        return .Some(svg_measure(width, width / ratio, svg_units(w_attr), svg_units(w_attr)))
+    }
+    if !h_attr.is_empty() {
+        if !finite_positive(height) { return .None }
+        return .Some(svg_measure(height * ratio, height, svg_units(h_attr), svg_units(h_attr)))
+    }
+    .Some(svg_measure(vb_width, vb_height, svg_units(parts[2]), svg_units(parts[3])))
+}
+
+// ---------------------------------------------------------------- avif / heif
+
+priv const MAX_SAFE_INT: u64 = 9007199254740991
+priv const MAX_SAFE_PLUS: u64 = 9007199254740992
+
+priv fn read_uint_be_big(d: [u8], off: u64, size: u64) -> u64 {
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < size {
+        if value > 35184372088831 { return MAX_SAFE_PLUS }
+        value = value * 256 + byte_at(d, off + i)
+        if value > MAX_SAFE_INT { return MAX_SAFE_PLUS }
+        i += 1
+    }
+    value
+}
+
+priv fn sat_add(a: u64, b: u64) -> u64 {
+    if a > MAX_SAFE_INT || b > MAX_SAFE_INT || a > MAX_SAFE_INT - b { MAX_SAFE_PLUS } else { a + b }
+}
+
+priv fn has_brand(brands: Vec<str>, name: str) -> bool {
+    for b in brands { if b == name { return true } }
+    false
+}
+
+priv fn is_compatible_brand(name: str) -> bool {
+    name == "mif1" || name == "msf1" || name == "miaf" || name == "avif" || name == "avis" || name == "heic" || name == "heix" || name == "hevc" || name == "hevx" || name == "heis"
+}
+
+priv struct FtypInfo { kind: str, mime: str }
+
+priv fn parse_ftyp(data: [u8], ftyp_size: u64) -> Option<FtypInfo> {
+    if ftyp_size < 8 || ftyp_size % 4 != 0 || data.len() < ftyp_size { return .None }
+    let groups = ftyp_size / 4
+    let major = ""
+    let brands: Vec<str> = []
+    let g: u64 = 0
+    while g < groups {
+        let brand = latin1(data, g * 4, g * 4 + 4)
+        if g == 0 {
+            major = brand.clone()
+            if is_compatible_brand(brand.clone()) && !has_brand(brands.clone(), brand.clone()) { brands.push(brand.clone()) }
+        } else if g >= 2 {
+            if is_compatible_brand(brand.clone()) && !has_brand(brands.clone(), brand.clone()) { brands.push(brand.clone()) }
+        }
+        g += 1
+    }
+    if !has_brand(brands.clone(), "mif1") && !has_brand(brands.clone(), "msf1") && !has_brand(brands.clone(), "miaf") { return .None }
+    if major == "avif" || major == "avis" || major == "avio" {
+        return .Some(FtypInfo { kind: "avif", mime: "image/avif" })
+    }
+    if major == "heic" || major == "heix" {
+        return .Some(FtypInfo { kind: "heic", mime: "image/heic" })
+    }
+    if major == "hevc" || major == "hevx" {
+        return .Some(FtypInfo { kind: "heic", mime: "image/heic-sequence" })
+    }
+    if has_brand(brands.clone(), "avif") || has_brand(brands.clone(), "avis") {
+        return .Some(FtypInfo { kind: "avif", mime: "image/avif" })
+    }
+    if has_brand(brands.clone(), "heic") || has_brand(brands.clone(), "heix") || has_brand(brands.clone(), "hevc") || has_brand(brands.clone(), "hevx") || has_brand(brands.clone(), "heis") {
+        if has_brand(brands, "msf1") {
+            return .Some(FtypInfo { kind: "heif", mime: "image/heif-sequence" })
+        }
+        return .Some(FtypInfo { kind: "heif", mime: "image/heif" })
+    }
+    .Some(FtypInfo { kind: "avif", mime: "image/avif" })
+}
+
+@derive(Copy, Eq, Show)
+priv struct Location { offset: u64, length: u64 }
+
+@derive(Eq, Show)
+priv struct MetaResult { width: f64, height: f64, orientation: Option<u64>, variants: Vec<Variant>, exif: Option<Location> }
+
+priv struct Container { kind: str, end: u64, entries_left: Option<u64> }
+
+const M_META_HEADER: u64 = 0
+const M_BOX_HEADER: u64 = 1
+const M_ISPE: u64 = 2
+const M_IROT: u64 = 3
+const M_IMIR: u64 = 4
+const M_IINF_HEADER: u64 = 5
+const M_INFE: u64 = 6
+const M_ILOC_HEADER: u64 = 7
+const M_ILOC_ITEM: u64 = 8
+const M_ILOC_EXTENT: u64 = 9
+
+const ROTATE_CCW: [u64; 9] = [0, 6, 5, 8, 7, 4, 3, 2, 1]
+const MIRROR_VERT: [u64; 9] = [0, 4, 3, 2, 1, 6, 5, 8, 7]
+
+priv fn parse_meta(data: [u8], meta_size: u64) -> Option<MetaResult> {
+    if meta_size < 4 || meta_size > MAX_SAFE_INT { return .None }
+    let off: u64 = 0
+    let position: u64 = 0
+    let skip: u64 = 0
+    let box_end: u64 = meta_size
+    let containers: Vec<Container> = [Container { kind: "meta", end: meta_size, entries_left: .None }]
+    let state: u64 = M_META_HEADER
+    let read_size: u64 = 4
+    let status: u8 = NEED_MORE
+    let variants: Vec<Variant> = []
+    let orientation: Option<u64> = .None
+    let exif_item_id: u64 = 0
+    let item_locations: std.OrderedMap<u64, Location> = std.OrderedMap.new<u64, Location>()
+    let iloc_item_count: u64 = 0
+    let items_left: u64 = 0
+    let item_id: u64 = 0
+    let base_offset: u64 = 0
+    let offset_size: u64 = 0
+    let length_size: u64 = 0
+    let base_offset_size: u64 = 0
+
+    while status == NEED_MORE {
+        if skip > 0 {
+            if off == data.len() { return .None }
+            let n = min_u64(skip, data.len() - off)
+            skip -= n
+            position += n
+            off += n
+            continue
+        }
+        if state == M_BOX_HEADER {
+            let last = containers.len() - 1
+            let c_end = containers[last].end
+            let c_empty = match containers[last].entries_left { .Some(n) => n == 0, .None => false }
+            if position == c_end || c_empty {
+                skip = if c_end >= position { c_end - position } else { 0 }
+                let _ = containers.pop() catch { _ => Container { kind: "", end: 0, entries_left: .None } }
+                if containers.is_empty() { status = DONE; continue }
+                continue
+            }
+            box_end = c_end
+        }
+        if box_end < position || read_size > box_end - position { return .None }
+        if off == data.len() && read_size > 0 { return .None }
+        if off > data.len() || data.len() - off < read_size { return .None }
+        let at = off
+        let rs = read_size
+        off += rs
+        position += rs
+
+        if state == M_META_HEADER {
+            state = M_BOX_HEADER
+            read_size = 8
+            continue
+        } else if state == M_BOX_HEADER {
+            let box_size = read_u32_be(data, at)
+            let box_type = latin1(data, at + 4, at + 8)
+            let last = containers.len() - 1
+            let parent_kind = containers[last].kind.clone()
+            let parent_end = containers[last].end
+            if box_size < 8 || parent_end < position || box_size - 8 > parent_end - position { return .None }
+            box_end = position + box_size - 8
+            if parent_kind == "iinf" {
+                let left = match containers[last].entries_left { .Some(n) => n, .None => 0 }
+                containers[last].entries_left = .Some(if left > 0 { left - 1 } else { 0 })
+            }
+            if (parent_kind == "meta" && box_type == "iprp") || (parent_kind == "iprp" && box_type == "ipco") {
+                containers.push(Container { kind: box_type.clone(), end: box_end, entries_left: .None })
+                continue
+            } else if parent_kind == "ipco" && box_type == "ispe" {
+                state = M_ISPE
+                read_size = 12
+                continue
+            } else if parent_kind == "ipco" && box_type == "irot" {
+                state = M_IROT
+                read_size = 1
+                continue
+            } else if parent_kind == "ipco" && box_type == "imir" {
+                state = M_IMIR
+                read_size = 1
+                continue
+            } else if parent_kind == "meta" && box_type == "iinf" {
+                state = M_IINF_HEADER
+                read_size = 6
+                continue
+            } else if parent_kind == "iinf" && box_type == "infe" {
+                state = M_INFE
+                read_size = min_u64(13, box_size - 8)
+                continue
+            } else if parent_kind == "meta" && box_type == "iloc" {
+                state = M_ILOC_HEADER
+                read_size = 8
+                continue
+            }
+        } else if state == M_ISPE {
+            if variants.len() >= 100 { return .None }
+            let width = read_u32_be(data, at + 4).to_f64()
+            let height = read_u32_be(data, at + 8).to_f64()
+            variants.push(Variant { width: width, height: height })
+        } else if state == M_IROT {
+            let o = orientation ?? 1
+            let turns = byte_at(data, at) & 3
+            let t: u64 = 0
+            while t < turns { o = ROTATE_CCW[o]; t += 1 }
+            orientation = .Some(o)
+        } else if state == M_IMIR {
+            let base = orientation ?? 1
+            let o = MIRROR_VERT[base]
+            if (byte_at(data, at) & 1) != 0 { o = ROTATE_CCW[ROTATE_CCW[o]] }
+            orientation = .Some(o)
+        } else if state == M_IINF_HEADER {
+            let count = read_u16_be(data, at + 4)
+            containers.push(Container { kind: "iinf", end: box_end, entries_left: .Some(count) })
+            state = M_BOX_HEADER
+            read_size = 8
+            continue
+        } else if state == M_INFE {
+            if rs >= 12 && byte_at(data, at + 8) == 0x45 && byte_at(data, at + 9) == 0x78 && byte_at(data, at + 10) == 0x69 && byte_at(data, at + 11) == 0x66 && (rs == 12 || byte_at(data, at + 12) == 0) {
+                exif_item_id = read_u16_be(data, at + 4)
+            }
+        } else if state == M_ILOC_HEADER {
+            offset_size = byte_at(data, at + 4) >> 4
+            length_size = byte_at(data, at + 4) & 15
+            base_offset_size = byte_at(data, at + 5) >> 4
+            items_left = read_u16_be(data, at + 6)
+            iloc_item_count += items_left
+            if iloc_item_count > 1000 { return .None }
+            if items_left > 0 {
+                state = M_ILOC_ITEM
+                read_size = 6 + base_offset_size
+                continue
+            }
+        } else if state == M_ILOC_ITEM {
+            item_id = read_u16_be(data, at)
+            let data_ref = read_u16_be(data, at + 2)
+            base_offset = read_uint_be_big(data, at + 4, base_offset_size)
+            let extent_count = read_u16_be(data, at + 4 + base_offset_size)
+            let extent_bytes = extent_count * (offset_size + length_size)
+            if items_left > 0 { items_left -= 1 }
+            if box_end < position || extent_bytes > box_end - position { return .None }
+            if data_ref == 0 && extent_count == 1 {
+                state = M_ILOC_EXTENT
+                read_size = offset_size + length_size
+                continue
+            }
+            if items_left > 0 {
+                skip = extent_bytes
+                continue
+            }
+        } else if state == M_ILOC_EXTENT {
+            let loc_offset = sat_add(base_offset, read_uint_be_big(data, at, offset_size))
+            let loc_length = read_uint_be_big(data, at + offset_size, length_size)
+            item_locations.insert(item_id, Location { offset: loc_offset, length: loc_length })
+            if items_left > 0 {
+                state = M_ILOC_ITEM
+                read_size = 6 + base_offset_size
+                continue
+            }
+        }
+        skip = if box_end >= position { box_end - position } else { 0 }
+        state = M_BOX_HEADER
+        read_size = 8
+    }
+    if status != DONE || variants.len() == 0 { return .None }
+    let max_w = variants[0]
+    let max_h = variants[0]
+    for v in variants {
+        if v.width > max_w.width || (v.width == max_w.width && v.height > max_w.height) { max_w = v }
+        if v.height > max_h.height || (v.height == max_h.height && v.width > max_h.width) { max_h = v }
+    }
+    let chosen = if max_w.width > max_h.height || (max_w.width == max_h.height && max_w.height > max_h.width) { max_w } else { max_h }
+    let exif: Option<Location> = if exif_item_id != 0 { item_locations.get_cloned(exif_item_id) } else { .None }
+    .Some(MetaResult { width: chosen.width, height: chosen.height, orientation: orientation, variants: variants.clone(), exif: exif })
+}
+
+const T_BOX_HEADER: u64 = 0
+const T_FTYP: u64 = 1
+const T_META: u64 = 2
+const T_EXIF_OFFSET: u64 = 3
+const T_EXIF_DATA: u64 = 4
+
+pub fn parse_avif(data: [u8]) -> Option<Measurement> {
+    let off: u64 = 0
+    let position: u64 = 0
+    let skip: u64 = 0
+    let bytes_left: u64 = 0
+    let state: u64 = T_BOX_HEADER
+    let status: u8 = NEED_MORE
+    let file_type: Option<FtypInfo> = .None
+    let result: Option<Measurement> = .None
+    while status == NEED_MORE && off < data.len() {
+        if skip > 0 {
+            let n = min_u64(skip, data.len() - off)
+            skip -= n
+            position += n
+            off += n
+            continue
+        }
+        if state == T_FTYP {
+            let ftyp_size = bytes_left
+            let take = min_u64(bytes_left, data.len() - off)
+            let payload = data[off..off + take]
+            bytes_left -= take
+            position += take
+            off += take
+            match parse_ftyp(payload, ftyp_size) {
+                .Some(info) => {
+                    file_type = .Some(info)
+                    state = T_BOX_HEADER
+                    continue
+                },
+                .None => {
+                    if take < ftyp_size { continue }
+                    return .None
+                },
+            }
+        } else if state == T_META {
+            let meta_size = bytes_left
+            let take = min_u64(bytes_left, data.len() - off)
+            let payload = data[off..off + take]
+            bytes_left -= take
+            position += take
+            off += take
+            let .Some(info) = file_type else { return .None }
+            match parse_meta(payload, meta_size) {
+                .Some(image) => {
+                    let include = image.variants.len() > 1
+                    let made = Measurement {
+                        width: image.width,
+                        height: image.height,
+                        kind: info.kind.clone(),
+                        mime: info.mime.clone(),
+                        w_units: "px",
+                        h_units: "px",
+                        orientation: image.orientation,
+                        variants: image.variants.clone(),
+                        include_variants: include,
+                    }
+                    result = .Some(made)
+                    match image.exif {
+                        .Some(loc) => {
+                            let safe = loc.offset <= MAX_SAFE_INT && loc.length <= MAX_SAFE_INT && loc.offset <= MAX_SAFE_INT - loc.length
+                            if !safe || loc.offset <= position || loc.length < 4 { return result }
+                            skip = loc.offset - position
+                            bytes_left = loc.length
+                            state = T_EXIF_OFFSET
+                            continue
+                        },
+                        .None => return result,
+                    }
+                },
+                .None => {
+                    if take < meta_size { continue }
+                    return .None
+                },
+            }
+        } else if state == T_EXIF_DATA {
+            let take = min_u64(bytes_left, data.len() - off)
+            let payload = data[off..off + take]
+            bytes_left -= take
+            position += take
+            off += take
+            let (ex_status, ex_orientation) = exif_orientation(payload)
+            if ex_status == NEED_MORE && bytes_left > 0 { continue }
+            if ex_orientation > 0 {
+                result = match result {
+                    .Some(m) => .Some(with_orientation(m, ex_orientation)),
+                    .None => .None,
+                }
+            }
+            return result
+        }
+        let read_size = if state == T_EXIF_OFFSET { 4 } else { 8 }
+        if data.len() - off < read_size { return result }
+        let at = off
+        off += read_size
+        position += read_size
+        if state == T_BOX_HEADER {
+            let box_size = read_u32_be(data, at)
+            let box_type = latin1(data, at + 4, at + 8)
+            if box_size < 8 || box_type == "mdat" { return .None }
+            bytes_left = box_size - 8
+            if file_type.is_none() {
+                if box_type != "ftyp" { return .None }
+                if bytes_left < 8 || bytes_left % 4 != 0 { return .None }
+                state = T_FTYP
+            } else if box_type == "meta" && bytes_left > 0 {
+                if bytes_left < 4 { return .None }
+                state = T_META
+            } else {
+                skip = bytes_left
+                continue
+            }
+            continue
+        } else if state == T_EXIF_OFFSET {
+            let tiff_offset = read_u32_be(data, at)
+            if bytes_left < 4 { return result }
+            bytes_left -= 4
+            if tiff_offset >= bytes_left { return result }
+            skip = tiff_offset
+            bytes_left -= tiff_offset
+            state = T_EXIF_DATA
+            continue
+        }
+    }
+    if result is .Some(_) { return result }
+    .None
+}
+
+// ---------------------------------------------------------------- ico
+
+pub fn parse_ico(data: [u8]) -> Option<Measurement> {
+    let off: u64 = 0
+    let state: u64 = 0
+    let status: u8 = NEED_MORE
+    let entries_left: u64 = 0
+    let variants: Vec<Variant> = []
+    let max_w: f64 = 0.0
+    let max_h: f64 = 0.0
+    while status == NEED_MORE && off < data.len() {
+        let read_size: u64 = if state == 0 { 6 } else { 16 }
+        if data.len() - off < read_size { return .None }
+        let at = off
+        off += read_size
+        if state == 0 {
+            let reserved = read_u16_le(data, at)
+            let kind = read_u16_le(data, at + 2)
+            entries_left = read_u16_le(data, at + 4)
+            if reserved != 0 || kind != 1 || entries_left == 0 { return .None }
+            state = 1
+        } else {
+            let b0 = byte_at(data, at)
+            let b1 = byte_at(data, at + 1)
+            let width = if b0 == 0 { 256.0 } else { b0.to_f64() }
+            let height = if b1 == 0 { 256.0 } else { b1.to_f64() }
+            variants.push(Variant { width: width, height: height })
+            if width > max_w || height > max_h {
+                max_w = width
+                max_h = height
+            }
+            entries_left -= 1
+            if entries_left == 0 {
+                return .Some(Measurement {
+                    width: max_w,
+                    height: max_h,
+                    kind: "ico",
+                    mime: "image/x-icon",
+                    w_units: "px",
+                    h_units: "px",
+                    orientation: .None,
+                    variants: variants.clone(),
+                    include_variants: true,
+                })
+            }
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- entry point
+
+pub fn probe_buffer(data: [u8]) -> Option<Measurement> {
+    let found: Option<Measurement> = parse_avif(data)
+    if found.is_none() { found = parse_bmp(data) }
+    if found.is_none() { found = parse_gif(data) }
+    if found.is_none() { found = parse_ico(data) }
+    if found.is_none() { found = parse_jpeg(data) }
+    if found.is_none() { found = parse_png(data) }
+    if found.is_none() { found = parse_psd(data) }
+    if found.is_none() { found = parse_svg(data) }
+    if found.is_none() { found = parse_tiff(data) }
+    if found.is_none() { found = parse_webp(data) }
+    match found {
+        .Some(m) => if m.width > 0.0 && m.height > 0.0 { .Some(m) } else { .None },
+        .None => .None,
+    }
+}

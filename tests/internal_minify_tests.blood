@@ -4,6 +4,15 @@ namespace html_to_docx.support
 pub fn call_minify(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
     let _ = html_to_docx.Host.now_ms()
     match name {
+        "index.minifyHTMLString" => {
+            let h = html_to_docx.js.Heap.new()
+            let options = arg(mut h, args, 0)
+            let given = h.get(options, "htmlString")
+            let .Str(html) = given else { return Called { out: .Null } }
+            let keep_math = h.get(options, "keepMath").truthy()
+            let out = html_to_docx.minify.minify_html_string(html, keep_math)
+            Called { out: .Str { value: out } }
+        }
         _ => fail .NotImplemented
     }
 }

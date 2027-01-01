@@ -1,0 +1,17 @@
+/// A port of reference/src/schemas/web-settings.js.
+namespace html_to_docx.schemas
+
+pub fn web_settings_xml() -> str {
+    let out = ""
+    out.push(r#"
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+
+    <w:webSettings xmlns:w=""#)
+    out.push(html_to_docx.namespaces.W)
+    out.push(r#"" xmlns:r=""#)
+    out.push(html_to_docx.namespaces.R)
+    out.push(r#"">
+    </w:webSettings>
+"#)
+    out
+}
