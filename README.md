@@ -52,7 +52,8 @@ connects to, on every redirect too. `Host` and `Request` in
 
 ## What differs
 
-- HTML nested more than 256 levels deep is refused with an error, where the original runs out of stack.
+- HTML nested more than 256 levels deep is refused with an error. The original still converts 1,000 levels, and runs
+  out of stack before 2,000.
 - The missing-`sharp` notice is logged once per document, not once per process.
 
 ## How the port stays faithful
