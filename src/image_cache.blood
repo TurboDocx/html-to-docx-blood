@@ -4,5 +4,5 @@ namespace html_to_docx.image
 /// `downloadAndCacheImage(docxDocumentInstance, imageSource, options)`: a data URL, or nothing.
 pub fn download_and_cache_image(mut d: html_to_docx.docx_document.Docx, image_source: str, options: html_to_docx.js.Val) -> Option<str> needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
 
-/// `buildImage(docxDocumentInstance, vNode, maximumWidth, options)`: the picture's properties, or `null`.
-pub fn build_image(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.js.Val needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+/// `buildImage(docxDocumentInstance, vNode, maximumWidth, options)`: the paragraph with the picture, or nothing.
+pub fn build_image(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }

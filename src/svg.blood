@@ -2,4 +2,4 @@
 namespace html_to_docx.svg
 
 /// `buildSVGElement(...)`
-pub fn build_svg_element(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.js.Val needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+pub fn build_svg_element(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, maximum_width: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
