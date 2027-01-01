@@ -484,13 +484,13 @@ pub struct AssertNode {
     parent_local: str,
 }
 
-priv fn element_namespace(mut x: html_to_docx.xml.Xml, node: html_to_docx.xml.Node, tag: str) -> Option<str> {
+priv fn element_namespace(x: html_to_docx.xml.Xml, node: html_to_docx.xml.Node, tag: str) -> Option<str> {
     let colon = tag.find(":") catch { _ => tag.len() }
     if colon < tag.len() {
         let prefix = tag[0..colon].clone()
-        html_to_docx.xml.lookup_namespace_uri(mut x, node.id, .Some(prefix))
+        html_to_docx.xml.lookup_namespace_uri(x, node.id, .Some(prefix))
     } else {
-        html_to_docx.xml.lookup_namespace_uri(mut x, node.id, .None)
+        html_to_docx.xml.lookup_namespace_uri(x, node.id, .None)
     }
 }
 
@@ -533,7 +533,7 @@ priv fn assert_only_math(mut d: html_to_docx.docx_document.Docx, root: html_to_d
         }
         let child_tag = d.xml.tag_name(child)
         let child_local = d.xml.local_name(child)
-        let child_ns = element_namespace(mut d.xml, child, child_tag.clone())
+        let child_ns = element_namespace(d.xml, child, child_tag.clone())
         let node_is_w = task.parent_ns == .Some(w_ns.clone())
         let child_is_w = child_ns == .Some(w_ns.clone())
         let allowed = if node_is_w {

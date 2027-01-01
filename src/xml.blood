@@ -267,7 +267,7 @@ priv fn find_document_element(x: Xml, doc_node: u64) -> Option<u64> {
 }
 
 /// `node.lookupNamespaceURI(prefix)`
-priv fn lookup_namespace_uri(x: Xml, at: u64, prefix: Option<str>) -> Option<str> {
+pub fn lookup_namespace_uri(x: Xml, at: u64, prefix: Option<str>) -> Option<str> {
     if !x.has_namespaces { return .None }
     let cur: Option<u64> = if x.of(at).kind is .Document { find_document_element(x, at) } else { .Some(at) }
     while cur is .Some(id) {
@@ -1370,6 +1370,7 @@ pub fn Xml.children(x: Xml, at: Node) -> Vec<Node> {
 }
 
 pub fn Xml.is_element(x: Xml, at: Node) -> bool { x.of(at.id).kind is .Element }
+pub fn Xml.is_text(x: Xml, at: Node) -> bool { x.of(at.id).kind is .Text }
 
 pub fn Xml.local_name(x: Xml, at: Node) -> str { if x.is_element(at) { x.of(at.id).local.clone() } else { "" } }
 
