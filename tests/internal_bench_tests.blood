@@ -45,3 +45,9 @@ pub fn Bench.xml_list(b: Bench, nodes: Vec<html_to_docx.xml.Node>, args: std.jso
 priv fn Bench.fragment(b: Bench, at: html_to_docx.xml.Node) -> std.json.Value fails { html_to_docx.Error } {
     marked("$$xml", .Str { value: b.d.xml.to_string(at)? })
 }
+
+/// Shows in the arguments what a function wrote in the fragment that it was given.
+pub fn Bench.written(mut b: Bench, given: html_to_docx.js.Val, at: html_to_docx.xml.Node) fails { html_to_docx.Error } {
+    let text = b.d.xml.to_string(at)?
+    b.d.heap.set(given, "$$xml", .Str(text))
+}

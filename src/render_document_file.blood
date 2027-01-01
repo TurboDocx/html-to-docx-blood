@@ -1,11 +1,653 @@
-/// A port of src/helpers/render-document-file.js.
+/// A port of src/helpers/render-document-file.js: the document's elements, one after the other, and its lists.
 namespace html_to_docx.render_document_file
 
+const LIST_ITEM_BLOCK_TAGS: [str; 12] = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "table", "dl"]
+
+/// The styles of a list that describe its box. Its items have them only when they declare them themselves.
+const LIST_CONTAINER_STYLE_KEYS: [str; 6] = ["margin-top", "border", "border-top", "border-right", "border-bottom", "border-left"]
+
+// ---------------------------------------------------------------- small helpers
+
+/// `node.tagName`, or "" when it is no text
+priv fn tag_of(h: html_to_docx.js.Heap, node: html_to_docx.js.Val) -> str {
+    match h.get(node, "tagName") { .Str(tag) => tag.clone(), _ => "" }
+}
+
+priv fn style_of(h: html_to_docx.js.Heap, node: html_to_docx.js.Val) -> html_to_docx.js.Val { h.get(h.get(node, "properties"), "style") }
+
+priv fn is_list(h: html_to_docx.js.Heap, node: html_to_docx.js.Val) -> bool {
+    let tag = tag_of(h, node)
+    tag == "ul" || tag == "ol"
+}
+
+/// `{ ...a, ...b }`
+priv fn merged(mut h: html_to_docx.js.Heap, a: html_to_docx.js.Val, b: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.spread(a)
+    h.assign(out, b)
+    out
+}
+
+/// `{ attributes: { ...a.attributes, ...b.attributes }, style: { ...style, ...b.style } }`
+priv fn merged_properties(mut h: html_to_docx.js.Heap, attributes: html_to_docx.js.Val, style: html_to_docx.js.Val, own: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let own_attributes = h.get(own, "attributes")
+    let own_style = h.get(own, "style")
+    let all_attributes = merged(mut h, attributes, own_attributes)
+    let all_styles = merged(mut h, style, own_style)
+    let out = h.object()
+    h.set(out, "attributes", all_attributes)
+    h.set(out, "style", all_styles)
+    out
+}
+
+/// The image's paragraph starts with `<w:spacing>` somewhere in its properties: that gets a line rule.
+priv fn add_line_rule_to_image_fragment(mut d: html_to_docx.docx_document.Docx, image_fragment: html_to_docx.xml.Node) fails { html_to_docx.Error } {
+    let properties = d.xml.first(image_fragment)?
+    for child in d.xml.children(properties) {
+        if d.xml.local_name(child) != "spacing" { continue }
+        let _ = d.xml.att_ns(child, html_to_docx.namespaces.W, "lineRule", .Str("auto"))?
+        return
+    }
+}
+
+pub fn get_image_cache_stats(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.js.Val {
+    let out = d.heap.object()
+    let urls: Vec<html_to_docx.js.Val> = []
+    let failed: f64 = 0.0
+    for url in d.image_cache.keys() {
+        if (d.image_cache.get_cloned(url) ?? "") == "FAILED" { failed += 1.0 }
+        urls.push(.Str(url.clone()))
+    }
+    let size = urls.len().to_f64()
+    let list = d.heap.list(move urls)
+    let stats = d.get("_retryStats")
+    if !stats.truthy() {
+        stats = d.heap.object()
+        for key in ["totalAttempts", "successAfterRetry", "finalFailures"] { d.heap.set(stats, key, .Num(0.0)) }
+    }
+    d.heap.set(out, "size", .Num(size))
+    d.heap.set(out, "urls", list)
+    d.heap.set(out, "successCount", .Num(size - failed))
+    d.heap.set(out, "failureCount", .Num(failed))
+    d.heap.set(out, "retryStats", stats)
+    out
+}
+
+// ---------------------------------------------------------------- lists
+
+pub fn without_list_container_styles(mut h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if !style.truthy() { return style.clone() }
+    let item_style = h.spread(style)
+    for key in LIST_CONTAINER_STYLE_KEYS { h.delete(item_style, key) }
+    item_style
+}
+
+pub fn list_attribute(h: html_to_docx.js.Heap, list_node: html_to_docx.js.Val, name: str) -> html_to_docx.js.Val {
+    h.get(h.get(h.get(list_node, "properties"), "attributes"), name)
+}
+
+pub fn is_true_attribute(value: html_to_docx.js.Val) -> bool {
+    match value { .Str(text) => html_to_docx.js.trim(text).lower() == "true", _ => false }
+}
+
+/// `<ul data-checklist="true">`: its items get a checkbox.
+pub fn is_checklist(h: html_to_docx.js.Heap, list_node: html_to_docx.js.Val) -> bool {
+    html_to_docx.vdom.is_vnode(h, list_node) && tag_of(h, list_node) == "ul" && is_true_attribute(list_attribute(h, list_node, "data-checklist"))
+}
+
+/// `<li data-checked data-strike>`: text is struck only when the item is checked too.
+pub fn get_checklist_item_state(mut h: html_to_docx.js.Heap, li_node: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let checked = is_true_attribute(list_attribute(h, li_node, "data-checked"))
+    let strike = checked && is_true_attribute(list_attribute(h, li_node, "data-strike"))
+    let out = h.object()
+    h.set(out, "checked", .Bool(checked))
+    h.set(out, "strike", .Bool(strike))
+    out
+}
+
+/// `<ol data-numbering="outline">`: 1., 1.1., 1.1.1.
+pub fn is_outline_list(h: html_to_docx.js.Heap, list_node: html_to_docx.js.Val) -> bool {
+    html_to_docx.vdom.is_vnode(h, list_node) && tag_of(h, list_node) == "ol" && list_attribute(h, list_node, "data-numbering") == html_to_docx.js.str_val("outline")
+}
+
+/// A list in an outline continues it when it asks for that, or declares no numbering of its own.
+pub fn joins_outline_list(h: html_to_docx.js.Heap, list_node: html_to_docx.js.Val) -> bool {
+    if !html_to_docx.vdom.is_vnode(h, list_node) || tag_of(h, list_node) != "ol" { return false }
+    let numbering = list_attribute(h, list_node, "data-numbering")
+    if !(numbering is .Undefined) { return numbering == html_to_docx.js.str_val("outline") }
+    let kind = h.get(style_of(h, list_node), "list-style-type")
+    !kind.truthy() || html_to_docx.js.trim(h.text(kind)).lower() == "decimal"
+}
+
+/// The numbering of a list at `level`, set on `to`: `numberingId`, `outline` and `checklist`. The lists of one outline share a
+/// definition, as "%1.%2." reads the counter above only then.
+pub fn allocate_list_numbering(mut d: html_to_docx.docx_document.Docx, to: html_to_docx.js.Val, list_node: html_to_docx.js.Val, level: f64, parent_outline: html_to_docx.js.Val) {
+    let kind = d.heap.get(list_node, "tagName")
+    let properties = d.heap.get(list_node, "properties")
+    if d.is("browserLayout") {
+        if is_checklist(d.heap, list_node) {
+            d.heap.set(to, "numberingId", .Null)
+            d.heap.set(to, "outline", .Null)
+            d.heap.set(to, "checklist", .Bool(true))
+            return
+        }
+        if parent_outline.truthy() && joins_outline_list(d.heap, list_node) {
+            let id = d.heap.get(parent_outline, "numberingId")
+            d.heap.set(to, "numberingId", id)
+            d.heap.set(to, "outline", parent_outline.clone())
+            return
+        }
+        if is_outline_list(d.heap, list_node) {
+            let id = d.create_numbering(.Str("ol"), properties, true, .Num(level))
+            let outline = d.heap.object()
+            d.heap.set(outline, "numberingId", id.clone())
+            d.heap.set(to, "numberingId", id)
+            d.heap.set(to, "outline", outline)
+            return
+        }
+    }
+    let id = d.create_numbering(kind, properties)
+    d.heap.set(to, "numberingId", id)
+    d.heap.set(to, "outline", .Null)
+}
+
+/// A child of an `<li>`: a block gets a paragraph of its own, lists go a level down, and what is inline shares one.
+pub enum Role { Block, Sublist, Inline }
+pub struct ItemPart { pub role: Role, pub node: html_to_docx.js.Val }
+
+/// The children of an `<li>` in order; those of a `<div>` count as its own.
+pub fn classify_list_item_children(h: html_to_docx.js.Heap, li_node: html_to_docx.js.Val) -> Vec<ItemPart> {
+    let ordered: Vec<ItemPart> = []
+    if html_to_docx.vdom.is_vnode(h, li_node) { classify(h, h.get(li_node, "children"), mut ordered) }
+    ordered
+}
+
+priv fn classify(h: html_to_docx.js.Heap, children: html_to_docx.js.Val, mut ordered: Vec<ItemPart>) {
+    for node in h.items(children) {
+        if !html_to_docx.vdom.is_vnode(h, node) {
+            if h.get(node, "text").truthy() { ordered.push(ItemPart { role: .Inline, node: node.clone() }) }
+            continue
+        }
+        let tag = tag_of(h, node).lower()
+        if is_block(tag) { ordered.push(ItemPart { role: .Block, node: node.clone() }) }
+        else if tag == "ul" || tag == "ol" { ordered.push(ItemPart { role: .Sublist, node: node.clone() }) }
+        else if tag == "div" { classify(h, h.get(node, "children"), mut ordered) }
+        else { ordered.push(ItemPart { role: .Inline, node: node.clone() }) }
+    }
+}
+
+priv fn is_block(tag: str) -> bool {
+    for t in LIST_ITEM_BLOCK_TAGS { if t == tag { return true } }
+    false
+}
+
+/// `buildList` copies a list's styles onto its items' text; this carries them on to the lists inside.
+pub fn cascade_to_sublists(mut h: html_to_docx.js.Heap, list_node: html_to_docx.js.Val, document: html_to_docx.js.Val) {
+    let children = h.get(list_node, "children")
+    let items: Vec<html_to_docx.js.Val> = []
+    let plain_items: Vec<html_to_docx.js.Val> = []
+    for child in h.items(children) {
+        if tag_of(h, child) != "li" { continue }
+        if !style_of(h, child).truthy() { plain_items.push(child.clone()) }
+        items.push(child.clone())
+    }
+    html_to_docx.xml_builder.cascade_styles(mut h, list_node, children, document)
+    // An item's own style replaces the list's in `build_list`. A style it only inherited must not.
+    for item in plain_items {
+        let style = style_of(h, item)
+        if !style.truthy() { continue }
+        let list_style = style_of(h, list_node)
+        let base = without_list_container_styles(mut h, list_style)
+        let all = merged(mut h, base, style)
+        h.set(h.get(item, "properties"), "style", all)
+    }
+    for item in items {
+        let sublists: Vec<html_to_docx.js.Val> = []
+        for part in classify_list_item_children(h, item) { if part.role is .Sublist { sublists.push(part.node.clone()) } }
+        let list = h.list(move sublists)
+        html_to_docx.xml_builder.cascade_styles(mut h, item, list, document)
+    }
+}
+
+/// An entry of the queue of `build_list`: the heap object `{ node, level, type, numberingId, ... }`.
+priv fn queued(mut h: html_to_docx.js.Heap, node: html_to_docx.js.Val, level: html_to_docx.js.Val, numbering_id: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.object()
+    h.set(out, "node", node.clone())
+    h.set(out, "level", level.clone())
+    h.set(out, "numberingId", numbering_id.clone())
+    out
+}
+
+/// What an `<li>` puts in the queue: its blocks, and a paragraph for each run of inline content, in order. The first has the marker.
+struct Emitter { from: html_to_docx.js.Val, checklist_item: html_to_docx.js.Val, has_first: bool = false }
+
+priv fn Emitter.emit(mut e: Emitter, mut h: html_to_docx.js.Heap, node: html_to_docx.js.Val, mut out: Vec<html_to_docx.js.Val>) {
+    let level = h.get(e.from, "level")
+    let id = if e.has_first { html_to_docx.js.Val.Null } else { h.get(e.from, "numberingId") }
+    let entry = queued(mut h, node, level, id)
+    h.set(entry, "isContinuation", .Bool(e.has_first))
+    h.set(entry, "indentLevel", level)
+    if h.get(e.from, "checklist").truthy() {
+        h.set(entry, "checklist", .Bool(true))
+        h.set(entry, "checklistItem", e.checklist_item.clone())
+    }
+    e.has_first = true
+    out.push(entry)
+}
+
+/// The paragraph after a table.
+priv fn add_empty_paragraph(mut d: html_to_docx.docx_document.Docx, to: html_to_docx.xml.Node) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    // `buildParagraph(null, {})`: without a document
+    let this = d.this.clone()
+    d.this = .Undefined
+    let attributes = d.heap.object()
+    let paragraph = html_to_docx.xml_builder.build_paragraph(mut d, .Null, attributes)?
+    d.this = this
+    d.import(to, paragraph)?
+}
+
+/// `{ maximumWidth, rowCantSplit, tableDepth }` for `buildTable`
+priv fn table_attributes(mut d: html_to_docx.docx_document.Docx, table_depth: Option<f64>) -> html_to_docx.js.Val {
+    let out = d.heap.object()
+    let width = d.get("availableDocumentSpace")
+    let cant_split = d.get("tableRowCantSplit")
+    d.heap.set(out, "maximumWidth", width)
+    d.heap.set(out, "rowCantSplit", cant_split)
+    if table_depth is .Some(depth) { d.heap.set(out, "tableDepth", .Num(depth)) }
+    out
+}
+
 /// `buildList({ vNode, docxDocumentInstance, xmlFragment, tableDepth })`
-pub fn build_list(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node, table_depth: f64 = 0.0) needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+pub fn build_list(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node, table_depth: f64 = 0.0) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let first = queued(mut d.heap, v_node, .Num(0.0), .Null)
+    allocate_list_numbering(mut d, first, v_node, 0.0, .Null)
+    // The next entry is the last one.
+    let stack: Vec<html_to_docx.js.Val> = [first]
+    while true {
+        let entry = stack.pop() catch { _ => break }
+        let node = d.heap.get(entry, "node")
+        let level = d.heap.number(d.heap.get(entry, "level"))
+        let is_vnode = html_to_docx.vdom.is_vnode(d.heap, node)
+        let tag = tag_of(d.heap, node)
+        let parent_is_list = is_vnode && is_list(d.heap, node)
+        // A list in an item gets its number only now, so that numbers follow the order of the document.
+        if parent_is_list && d.heap.get(entry, "numberingId") is .Null {
+            let outline = d.heap.get(entry, "parentOutline")
+            allocate_list_numbering(mut d, entry, node, level, outline)
+        }
+        let properties = d.heap.get(node, "properties")
+        if parent_is_list { let this = d.this.clone(); cascade_to_sublists(mut d.heap, node, this) }
+        let inherited_style = d.heap.get(properties, "style")
+        if parent_is_list { inherited_style = without_list_container_styles(mut d.heap, inherited_style) }
 
-/// `convertVTreeToXML(docxDocumentInstance, vTree, xmlFragment)`
-pub fn convert_vtree_to_xml(mut d: html_to_docx.docx_document.Docx, v_tree: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node) needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+        // No table carries a marker in Word: it goes between the item's paragraphs.
+        if is_vnode && tag.lower() == "table" {
+            let attributes = table_attributes(mut d, .Some(table_depth))
+            let table = html_to_docx.xml_builder.build_table(mut d, node, attributes)?
+            d.import(xml_fragment, table)?
+            if d.is("addSpacingAfterTable") { add_empty_paragraph(mut d, xml_fragment)? }
+            continue
+        }
 
-/// `renderDocumentFile(docxDocumentInstance, properties)`
-pub fn render_document_file(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+        let is_container = tag == "ul" || tag == "ol" || tag == "li"
+        if html_to_docx.vdom.is_vtext(d.heap, node) || (is_vnode && !is_container) {
+            let attributes = d.heap.object()
+            let marker = d.heap.object()
+            if d.heap.get(entry, "checklist").truthy() {
+                d.heap.set(marker, "level", .Num(level))
+                let state = d.heap.get(entry, "checklistItem")
+                if state.truthy() { d.heap.assign(marker, state) } else {
+                    d.heap.set(marker, "checked", .Bool(false))
+                    d.heap.set(marker, "strike", .Bool(false))
+                }
+                d.heap.set(attributes, "checklist", marker)
+            } else {
+                let id = d.heap.get(entry, "numberingId")
+                d.heap.set(marker, "levelId", .Num(level))
+                d.heap.set(marker, "numberingId", id)
+                d.heap.set(attributes, "numbering", marker)
+            }
+            let is_continuation = d.heap.get(entry, "isContinuation").truthy()
+            let indent_level = d.heap.get(entry, "indentLevel")
+            d.heap.set(attributes, "isContinuation", .Bool(is_continuation))
+            d.heap.set(attributes, "indentLevel", indent_level)
+            let paragraph = html_to_docx.xml_builder.build_paragraph(mut d, node, attributes)?
+            d.import(xml_fragment, paragraph)?
+        }
+
+        if !is_container { continue }
+        let found = queue_children(mut d, entry, node, level, inherited_style)
+        while true { stack.push(found.pop() catch { _ => break }) }
+    }
+}
+
+/// The entries for the children of a list or an item, in order.
+priv fn queue_children(mut d: html_to_docx.docx_document.Docx, entry: html_to_docx.js.Val, node: html_to_docx.js.Val, level: f64, inherited_style: html_to_docx.js.Val) -> Vec<html_to_docx.js.Val> {
+    let out: Vec<html_to_docx.js.Val> = []
+    let parent_attributes = d.heap.get(d.heap.get(node, "properties"), "attributes")
+    for child in d.heap.items(d.heap.get(node, "children")) {
+        if is_list(d.heap, child) {
+            let inner = queued(mut d.heap, child, .Num(level + 1.0), .Undefined)
+            let outline = d.heap.get(entry, "outline")
+            allocate_list_numbering(mut d, inner, child, level + 1.0, outline)
+            out.push(inner)
+            continue
+        }
+        let is_vnode = html_to_docx.vdom.is_vnode(d.heap, child)
+        let tag = if is_vnode { tag_of(d.heap, child).lower() } else { "" }
+        if !out.is_empty() && tag != "li" {
+            let last = d.heap.get(out[out.len() - 1], "node")
+            if html_to_docx.vdom.is_vnode(d.heap, last) && tag_of(d.heap, last).lower() == "p" {
+                d.heap.push(d.heap.get(last, "children"), child.clone())
+                continue
+            }
+        }
+        let own = d.heap.get(child, "properties")
+        let properties = merged_properties(mut d.heap, parent_attributes, inherited_style, own)
+        if tag == "li" { queue_item(mut d.heap, entry, child, properties, mut out); continue }
+
+        // Not an item: its own paragraph, with the context of the item it is in.
+        let is_node = is_vnode || html_to_docx.vdom.is_vtext(d.heap, child)
+        let children = d.heap.list(if is_node { [child.clone()] } else { [] })
+        let paragraph = html_to_docx.vdom.vnode(mut d.heap, .Str("p"), properties, children)
+        let all = d.heap.clone_deep(properties)
+        d.heap.assign(all, own)
+        d.heap.set(child, "properties", all)
+        let id = d.heap.get(entry, "numberingId")
+        let inner = queued(mut d.heap, if tag == "p" { child } else { paragraph }, .Num(level), id)
+        let is_continuation = d.heap.get(entry, "isContinuation").truthy()
+        d.heap.set(inner, "isContinuation", .Bool(is_continuation))
+        for key in ["indentLevel", "checklist", "checklistItem"] { let v = d.heap.get(entry, key); d.heap.set(inner, key, v) }
+        out.push(inner)
+    }
+    out
+}
+
+/// The entries for the content of an `<li>`, in the order of the document.
+priv fn queue_item(mut h: html_to_docx.js.Heap, entry: html_to_docx.js.Val, item: html_to_docx.js.Val, properties: html_to_docx.js.Val, mut out: Vec<html_to_docx.js.Val>) {
+    let state = get_checklist_item_state(mut h, item)
+    let emitter = Emitter { from: entry.clone(), checklist_item: state }
+    let shell: Option<html_to_docx.js.Val> = .None
+    for part in classify_list_item_children(h, item) {
+        if part.role is .Inline {
+            let at = match shell { .Some(open) => open.clone(), .None => {
+                // The `<li>` itself, with nothing in it.
+                let made = h.spread(item)
+                let own = h.get(item, "properties")
+                let all = merged(mut h, properties, own)
+                let children = h.list([])
+                h.set(made, "children", children)
+                h.set(made, "properties", all)
+                shell = .Some(made.clone())
+                made
+            } }
+            h.push(h.get(at, "children"), part.node.clone())
+            continue
+        }
+        if shell is .Some(open) { emitter.emit(mut h, open, mut out) }
+        shell = .None
+        if part.role is .Sublist {
+            let level = h.number(h.get(entry, "level")) + 1.0
+            let inner = queued(mut h, part.node, .Num(level), .Null)
+            let outline = h.get(entry, "outline")
+            h.set(inner, "parentOutline", outline)
+            out.push(inner)
+            continue
+        }
+        let own = h.get(part.node, "properties")
+        let attributes = h.get(properties, "attributes")
+        let style = h.get(properties, "style")
+        let all = merged_properties(mut h, attributes, style, own)
+        h.assign(all, own)
+        h.set(part.node, "properties", all)
+        emitter.emit(mut h, part.node, mut out)
+    }
+    if shell is .Some(open) { emitter.emit(mut h, open, mut out) }
+}
+
+// ---------------------------------------------------------------- elements
+
+/// A container's children, with its inheritable styles on them. Bare text has no style, so it goes into a `<p>`.
+pub fn inherit_container_styles(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, document: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let style = style_of(h, v_node)
+    if !h.get(document, "browserLayout").truthy() || !html_to_docx.style.pick_inherited_styles(mut h, style).truthy() { return h.get(v_node, "children") }
+    let children: Vec<html_to_docx.js.Val> = []
+    for child in h.items(h.get(v_node, "children")) {
+        if !html_to_docx.vdom.is_vtext(h, child) { children.push(child.clone()); continue }
+        let properties = h.object()
+        let empty = h.object()
+        h.set(properties, "style", empty)
+        let inside = h.list([child.clone()])
+        children.push(html_to_docx.vdom.vnode(mut h, .Str("p"), properties, inside))
+    }
+    let list = h.list(move children)
+    html_to_docx.xml_builder.cascade_styles(mut h, v_node, list, document)
+    list
+}
+
+/// A layout table can turn off the blank paragraph after it: `data-no-spacing-after`.
+pub fn table_suppresses_spacing_after(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, document: html_to_docx.js.Val) -> bool {
+    if !h.get(document, "browserLayout").truthy() { return false }
+    let suppress = list_attribute(h, v_node, "data-no-spacing-after")
+    !(suppress is .Undefined) && html_to_docx.js.trim(h.text(suppress)).lower() != "false"
+}
+
+/// The paragraph that ends a section: its page, and marks where `generate_document_xml` writes its header and footer.
+pub fn build_section_break(mut d: html_to_docx.docx_document.Docx, section: html_to_docx.js.Val, index: html_to_docx.js.Val, line_number: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let index_text = d.heap.text(index)
+    let paragraph = d.w_fragment()?
+    let p = d.w_ele(paragraph, "p")?
+    let properties = d.w_ele(p, "pPr")?
+    let spacing = d.w_ele(properties, "spacing")?
+    for (name, value) in [("before", "0"), ("after", "0"), ("line", "20"), ("lineRule", "exact")] { d.w_att_str(spacing, name, value)? }
+    let run = d.w_ele(properties, "rPr")?
+    d.w_ele_val(run, "sz", "2")?
+    let section_properties = d.w_ele(properties, "sectPr")?
+    d.w_ele_val(section_properties, "tdxSectionReferences", index_text)?
+    d.w_ele_val(section_properties, "type", "nextPage")?
+    let size = d.w_ele(section_properties, "pgSz")?
+    for (name, key) in [("w", "width"), ("h", "height")] {
+        let value = html_to_docx.js.number_text(html_to_docx.js.round(d.heap.number(d.heap.get(section, key))))
+        d.w_att_str(size, name, value)?
+    }
+    let orientation = d.heap.get(section, "orientation")
+    d.w_att(size, "orient", orientation)?
+    let page_margins = d.w_ele(section_properties, "pgMar")?
+    for side in ["top", "right", "bottom", "left", "header", "footer", "gutter"] {
+        let margin = d.heap.get(d.heap.get(section, "margins"), side)
+        let value = if margin.truthy() { html_to_docx.js.round(d.heap.number(margin)) } else { 0.0 }
+        d.w_att_str(page_margins, side, html_to_docx.js.number_text(value))?
+    }
+    // Line numbers run through the document, so each break has them, as the body does.
+    if line_number.truthy() {
+        let element = d.w_ele(section_properties, "lnNumType")?
+        for key in ["countBy", "start", "restart"] { let value = d.heap.get(line_number, key); d.w_att(element, key, value)? }
+    }
+    d.w_ele_val(section_properties, "tdxSectionTitlePage", index_text)?
+    paragraph
+}
+
+/// The children of a container, one after the other.
+priv fn convert_children(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node, image_options: html_to_docx.js.Val) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    if !html_to_docx.vnode.vnode_has_children(d.heap, v_node) { return }
+    let this = d.this.clone()
+    let children = inherit_container_styles(mut d.heap, v_node, this)
+    for child in d.heap.items(children) { convert_vtree_to_xml(mut d, child, xml_fragment, image_options)? }
+}
+
+priv fn add_paragraph(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, to: html_to_docx.xml.Node) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let attributes = d.heap.object()
+    let paragraph = html_to_docx.xml_builder.build_paragraph(mut d, v_node, attributes)?
+    d.import(to, paragraph)?
+}
+
+/// `<w:p><w:r><w:br w:type="page"/></w:r></w:p>`
+priv fn add_page_break(mut d: html_to_docx.docx_document.Docx, to: html_to_docx.xml.Node) fails { html_to_docx.Error } {
+    let fragment = d.w_fragment()?
+    let p = d.w_ele(fragment, "p")?
+    let r = d.w_ele(p, "r")?
+    let br = d.w_ele(r, "br")?
+    d.w_att_str(br, "type", "page")?
+    d.import(to, fragment)?
+}
+
+priv fn add_table(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, to: html_to_docx.xml.Node) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let attributes = table_attributes(mut d, .None)
+    let table = html_to_docx.xml_builder.build_table(mut d, v_node, attributes)?
+    d.import(to, table)?
+    if d.is("addSpacingAfterTable") && !table_suppresses_spacing_after(d.heap, v_node, d.this) { add_empty_paragraph(mut d, to)? }
+}
+
+/// The paragraph of a picture, or a line in the log when there is none.
+priv fn add_image(mut d: html_to_docx.docx_document.Docx, image: Option<html_to_docx.xml.Node>, to: html_to_docx.xml.Node, missing: str) fails { html_to_docx.Error } {
+    let .Some(fragment) = image else { d.log("log", "[DEBUG] findXMLEquivalent: $missing"); return }
+    add_line_rule_to_image_fragment(mut d, fragment)?
+    d.import(to, fragment)?
+}
+
+/// The section a `<div data-docx-section>` of the body is, if it is one.
+priv fn section_of(d: html_to_docx.docx_document.Docx, index: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    if index is .Undefined || d.get("relationshipFilename") != html_to_docx.js.str_val(html_to_docx.constants.DOCUMENT_FILE_NAME) { return .Undefined }
+    let at = d.heap.number(index)
+    let sections = d.get("sections")
+    if at >= 0.0 && at < d.heap.len(sections).to_f64() && html_to_docx.js.round(at) == at { d.heap.at(sections, at.to_u64()) } else { .Undefined }
+}
+
+pub fn find_xml_equivalent(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node, image_options: html_to_docx.js.Val) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    // A `<math>` outside of any paragraph gets its own.
+    if html_to_docx.math.is_equation(d.heap, v_node, d.this) { add_paragraph(mut d, v_node, xml_fragment)?; return }
+    let tag = tag_of(d.heap, v_node)
+    if tag == "div" {
+        let index = list_attribute(d.heap, v_node, "data-docx-section")
+        let section = section_of(d, index)
+        if section.truthy() {
+            let space = d.get("availableDocumentSpace")
+            let height = d.get("availableDocumentHeight")
+            let own_space = d.heap.get(section, "availableDocumentSpace")
+            let own_height = d.heap.get(section, "availableDocumentHeight")
+            d.set("availableDocumentSpace", own_space)
+            d.set("availableDocumentHeight", own_height)
+            convert_children(mut d, v_node, xml_fragment, image_options)?
+            d.set("availableDocumentSpace", space)
+            d.set("availableDocumentHeight", height)
+            let line_number = d.get("lineNumber")
+            let number: html_to_docx.js.Val = .Num(d.heap.number(index))
+            let section_break = build_section_break(mut d, section, number, line_number)?
+            d.import(xml_fragment, section_break)?
+            return
+        }
+        if list_attribute(d.heap, v_node, "class") == html_to_docx.js.str_val("page-break") { add_page_break(mut d, xml_fragment)?; return }
+        let style = style_of(d.heap, v_node)
+        if d.heap.get(style, "page-break-before") == html_to_docx.js.str_val("always") {
+            let fragment = d.w_fragment()?
+            let p = d.w_ele(fragment, "p")?
+            let properties = d.w_ele(p, "pPr")?
+            let _ = d.w_ele(properties, "pageBreakBefore")?
+            d.import(xml_fragment, fragment)?
+        }
+        let has_break_after = d.heap.get(style, "page-break-after").truthy()
+        convert_children(mut d, v_node, xml_fragment, image_options)?
+        if has_break_after { add_page_break(mut d, xml_fragment)? }
+        return
+    }
+    match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let attributes = d.heap.object()
+            d.heap.set(attributes, "paragraphStyle", .Str("Heading${tag[1..2]}"))
+            let heading = html_to_docx.xml_builder.build_paragraph(mut d, v_node, attributes)?
+            d.import(xml_fragment, heading)?
+        }
+        "span" | "strong" | "b" | "em" | "i" | "u" | "ins" | "strike" | "del" | "s" | "sub" | "sup" | "mark" | "p" | "a" | "blockquote" | "code" | "pre" => {
+            add_paragraph(mut d, v_node, xml_fragment)?
+        }
+        "figure" => {
+            if !html_to_docx.vnode.vnode_has_children(d.heap, v_node) { return }
+            let this = d.this.clone()
+            let children = inherit_container_styles(mut d.heap, v_node, this)
+            for child in d.heap.items(children) {
+                let inner = tag_of(d.heap, child)
+                if html_to_docx.math.is_equation(d.heap, child, d.this) { add_paragraph(mut d, child, xml_fragment)? }
+                else if inner == "table" { add_table(mut d, child, xml_fragment)? }
+                else if inner == "img" {
+                    let image = html_to_docx.image.build_image(mut d, child, .Null, image_options)?
+                    add_image(mut d, image, xml_fragment, "buildImage returned null/undefined in figure")?
+                }
+            }
+        }
+        "table" => add_table(mut d, v_node, xml_fragment)?,
+        "ol" | "ul" => build_list(mut d, v_node, xml_fragment)?,
+        "img" => {
+            let image = html_to_docx.image.build_image(mut d, v_node, .Null, image_options)?
+            add_image(mut d, image, xml_fragment, "buildImage returned null/undefined")?
+        }
+        "svg" => {
+            let image = html_to_docx.svg.build_svg_element(mut d, v_node, .Null, image_options)?
+            add_image(mut d, image, xml_fragment, "buildSVGElement returned null/undefined")?
+        }
+        "br" => add_empty_paragraph(mut d, xml_fragment)?,
+        "hr" => {
+            // Without browserLayout an `<hr>` draws nothing.
+            if d.is("browserLayout") && d.heap.get(style_of(d.heap, v_node), "display") != html_to_docx.js.str_val("none") { add_paragraph(mut d, v_node, xml_fragment)? }
+        }
+        "head" => {}
+        _ => convert_children(mut d, v_node, xml_fragment, image_options)?,
+    }
+}
+
+/// `docxDocumentInstance.imageProcessing || defaultDocumentOptions.imageProcessing`
+priv fn image_options_of(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.js.Val {
+    let own = d.get("imageProcessing")
+    if own.truthy() { return own }
+    let now = d.now.clone()
+    let defaults = html_to_docx.constants.default_document_options(mut d.heap, now)
+    d.heap.get(defaults, "imageProcessing")
+}
+
+/// `convertVTreeToXML(docxDocumentInstance, vTree, xmlFragment, imageOptions)`
+pub fn convert_vtree_to_xml(mut d: html_to_docx.docx_document.Docx, v_tree: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node, image_options: html_to_docx.js.Val = .Null) needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let options = if image_options.truthy() { image_options.clone() } else { image_options_of(mut d) }
+    if v_tree is .List(_) { for node in d.heap.items(v_tree) { convert_vtree_to_xml(mut d, node, xml_fragment, options)? } }
+    else if html_to_docx.vdom.is_vnode(d.heap, v_tree) { find_xml_equivalent(mut d, v_tree, xml_fragment, options)? }
+    else if html_to_docx.vdom.is_vtext(d.heap, v_tree) { add_paragraph(mut d, v_tree, xml_fragment)? }
+}
+
+/// `renderDocumentFile(docxDocumentInstance)`
+pub fn render_document_file(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let options = image_options_of(mut d)
+    let is_verbose = d.heap.get(options, "verboseLogging").truthy()
+    let stats = d.heap.object()
+    for key in ["totalAttempts", "successAfterRetry", "finalFailures"] { d.heap.set(stats, key, .Num(0.0)) }
+    d.set("_retryStats", stats)
+    if is_verbose {
+        let entries = d.heap.text(d.heap.get(options, "maxCacheEntries"))
+        let megabytes = html_to_docx.js.number_text(html_to_docx.js.round(d.heap.number(d.heap.get(options, "maxCacheSize")) / 1024.0 / 1024.0))
+        d.log("log", "[CACHE] Initialized LRU cache: $entries entries, ${megabytes}MB max")
+    }
+
+    let this = d.this.clone()
+    html_to_docx.xml_builder.reset_span_allowance(mut d.heap, this)
+    let parser_options = d.get("parserOptions")
+    let html = d.get("htmlString")
+    let tree = if html is .Str(text) { html_to_docx.html_parser.convert_html(mut d.heap, parser_options, text)? } else { html_to_docx.js.Val.Null }
+    if !tree.truthy() { fail .Failed { message: "Failed to convert HTML to VDOM tree. No VTree generated." } }
+    // Every element at the top has a style object.
+    let top: Vec<html_to_docx.js.Val> = if tree is .List(_) { d.heap.items(tree) } else { [tree.clone()] }
+    for node in top {
+        let properties = d.heap.get(node, "properties")
+        if !properties.truthy() { continue }
+        let own = d.heap.get(properties, "style")
+        let style = d.heap.spread(own)
+        d.heap.set(properties, "style", style)
+    }
+    let fragment = d.w_fragment()?
+    convert_vtree_to_xml(mut d, tree, fragment, options)?
+    if is_verbose { log_cache_statistics(mut d) }
+    fragment
+}
+
+/// As `console.log` shows the object.
+priv fn log_cache_statistics(mut d: html_to_docx.docx_document.Docx) {
+    let stats = get_image_cache_stats(mut d)
+    let retries = d.heap.get(stats, "retryStats")
+    if d.heap.number(d.heap.get(stats, "size")) == 0.0 && d.heap.number(d.heap.get(retries, "totalAttempts")) == 0.0 { return }
+    d.log("log", "[CACHE] Image processing statistics: [object Object]")
+}
