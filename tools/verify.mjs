@@ -93,7 +93,7 @@ if (faults.length === 0) {
       const skipped = (notPorted[suite] ?? []).map((e) => e.name);
       const r = recordings(suite);
       for (const c of r ? [...r.cases, ...r.calls] : []) {
-        if (c.fn?.startsWith('constants.') || /Regex$|\.default$/.test(c.fn ?? '') && c.args.length === 0) continue;
+        if (c.fn?.startsWith('constants.') || c.fn === 'utils/svg-sanitizer.default' || c.out?.$regexp) continue;
         if (c.tests && c.tests.every((t) => skipped.some((s) => s === t))) continue;
         if (!used.has(`${c.key} ${c.variant}`)) fault(suite, `recorded input never used: ${c.fn ?? c.tests.join(' | ')} (node tools/cases.mjs ${suite} ${c.key})`);
       }

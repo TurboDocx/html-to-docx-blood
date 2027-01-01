@@ -292,7 +292,8 @@ pub fn recorded_call(c: std.json.Value) -> Called fails { Problem } {
 /// A constant the JavaScript exports, recorded like a call without arguments.
 pub fn is_constant(c: std.json.Value) -> bool fails { Problem } {
     let name = str_field(c, "fn")?
-    name.starts_with("constants.") || (field(c, "args")?.len() == 0 && (name.ends_with("Regex") || name.ends_with(".default")))
+    let pattern = match c.get_view("out") { .Some(out) => out.get_view("$$regexp").is_some(), .None => false }
+    name.starts_with("constants.") || name == "utils/svg-sanitizer.default" || pattern
 }
 
 /// Runs the port's internal function with a recording's answers.

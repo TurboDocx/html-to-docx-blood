@@ -1,5 +1,14 @@
 --- a/index.js
 +++ b/index.js
+@@ -40,7 +40,7 @@
+   }
+ };
+ 
+-const minifyHTMLString = async ({ htmlString, keepMath }) => {
++export const minifyHTMLString = async ({ htmlString, keepMath }) => {
+   if (typeof htmlString !== 'string' && !(htmlString instanceof String)) {
+     return null;
+   }
 @@ -135,4 +135,45 @@
    );
  }
@@ -284,7 +293,7 @@
 +
 +const fs = require('fs'); const path = require('path'); const B = require('buffer').Buffer;
 +let seq = 0;
-+const enc = (v, seen = []) => {
++export const enc = (v, seen = []) => {
 +  if (v === undefined) return { $undefined: true };
 +  if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
 +  if (typeof v === 'number') return Number.isFinite(v) ? v : { $number: String(v) };

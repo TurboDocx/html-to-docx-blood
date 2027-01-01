@@ -1,6 +1,6 @@
 /// The fidelity gate: the port must write every document v1.25.0 wrote, byte for byte, part by part, in
 /// the same order, log and request the same things, and answer every recorded call of an internal function
-/// the same. Always runs the port, whatever `mode` says.
+/// the same. The `stage-` recordings hold one stage of the converter each. Always runs the port, whatever `mode` says.
 namespace html_to_docx.golden
 
 /// Where two parts first differ, with what surrounds it.
@@ -202,6 +202,20 @@ test "rpr-child-order" { provide { std.sys.Host } { assert same("rpr-child-order
 test "run-fonts-east-asia" { provide { std.sys.Host } { assert same("run-fonts-east-asia")? } }
 
 test "section-options-fixes" { provide { std.sys.Host } { assert same("section-options-fixes")? } }
+
+test "stage-css" { provide { std.sys.Host } { assert same("stage-css")? } }
+
+test "stage-math" { provide { std.sys.Host } { assert same("stage-math")? } }
+
+test "stage-minify" { provide { std.sys.Host } { assert same("stage-minify")? } }
+
+test "stage-parse" { provide { std.sys.Host } { assert same("stage-parse")? } }
+
+test "stage-svg" { provide { std.sys.Host } { assert same("stage-svg")? } }
+
+test "stage-values" { provide { std.sys.Host } { assert same("stage-values")? } }
+
+test "stage-xml" { provide { std.sys.Host } { assert same("stage-xml")? } }
 
 test "stock-parity" { provide { std.sys.Host } { assert same("stock-parity")? } }
 
