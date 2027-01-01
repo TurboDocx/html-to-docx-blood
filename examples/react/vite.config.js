@@ -1,1 +1,1 @@
-export default { esbuild: { jsx: 'automatic' }, server: { fs: { allow: ['..'] } } };
+export default { esbuild: { jsx: 'automatic' }, server: { fs: { allow: ['../..'] } } };

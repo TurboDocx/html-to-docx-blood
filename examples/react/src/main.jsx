@@ -1,7 +1,7 @@
 /** Converts in the browser: the HTML never leaves the page. */
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import wasm from '../../binding/html-to-docx.wasm?url';
+import wasm from '../../../binding/html-to-docx.wasm?url';
 import { load } from '../../node/html-to-docx.mjs';
 
 const loading = fetch(wasm).then((file) => file.arrayBuffer()).then(load);

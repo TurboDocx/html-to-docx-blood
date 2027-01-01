@@ -50,7 +50,17 @@ Give `package.blood` the capabilities `caps: [.Fs, .Stdio, .Clock]`, and run it 
 connects to, on every redirect too. `Host` and `Request` in
 [`src/html_to_docx.blood`](src/html_to_docx.blood) say what else is expected.
 
-From Node.js, React, Python and others: see [`examples/`](examples).
+## Other languages
+
+| For | Where |
+|---|---|
+| Node.js, browsers and React, as WebAssembly | [`packages/npm`](packages/npm) |
+| Python | [`packages/python`](packages/python) |
+| .NET | [`packages/dotnet`](packages/dotnet) |
+| The command line | [`cli`](cli) |
+| Anything else that runs WebAssembly or calls C | [`binding`](binding) |
+
+[`examples/`](examples) has small programs for Blood, Node.js, React and Python.
 
 ## Speed
 

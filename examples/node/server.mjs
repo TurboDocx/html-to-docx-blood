@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
 import { load } from './html-to-docx.mjs';
 
-const htmlToDocx = await load(await readFile(new URL('../binding/html-to-docx.wasm', import.meta.url)));
+const htmlToDocx = await load(await readFile(new URL('../../binding/html-to-docx.wasm', import.meta.url)));
 
 createServer(async (request, response) => {
   try {

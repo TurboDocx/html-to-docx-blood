@@ -20,6 +20,12 @@ html-to-docx and this port change together. Tests say what a change is; how the 
 **Random documents differ:** run `node tools/mirror/random.mjs <seed>` with the seed of the failed job. Then add a test
 for the difference to `tests/shared/`, and fix the side that is wrong.
 
+## Releasing
+
+The version is in `package.blood`, `binding/`, `cli/` (also in `cli.blood`) and the three of `packages/`; the tag that `binding/`, `cli/`
+and `examples/blood/` depend on is the same. After the merge, push the tag `vX.Y.Z`: `packages.yml` makes the release. Then start
+`publish.yml` once for each registry, and give the formula in `TurboDocx/homebrew-tap` the new version and checksums.
+
 ## Order of work
 
 1. Port every test. 2. Then write the code until they pass. No converter code lands before its tests do.

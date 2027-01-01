@@ -1,31 +1,22 @@
 /** Builds and runs the examples on this checkout: `node examples/check.mjs`. */
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { build, useCheckout } from '../tools/build.mjs';
 
-const here = import.meta.dirname;
-const root = path.dirname(here);
-const dir = mkdtempSync(path.join(tmpdir(), 'examples-'));
+const work = mkdtempSync(path.join(tmpdir(), 'examples-'));
+const dir = path.join(work, 'examples');
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, stdio: 'inherit' });
 const isDocx = (bytes) => { if (bytes.toString('latin1', 0, 2) !== 'PK') throw new Error('not a Word document'); };
 try {
-  cpSync(here, dir, { recursive: true });
-  const head = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  for (const name of ['blood', 'binding']) {
-    const file = path.join(dir, name, 'package.blood');
-    const text = readFileSync(file, 'utf8');
-    const here = text.replace(/url: "[^"]+", tag: "[^"]+"/, `url: "file://${root}", rev: "${head}"`);
-    if (here === text) throw new Error(`${name}: no dependency on the port`);
-    writeFileSync(file, here);
-    run('blood', ['pkg', 'lock'], path.join(dir, name));
-  }
+  cpSync(import.meta.dirname, dir, { recursive: true });
+  useCheckout(path.join(dir, 'blood'));
   run('blood', ['run', 'demo.main'], path.join(dir, 'blood'));
   isDocx(readFileSync(path.join(dir, 'blood/hello.docx')));
 
-  const binding = path.join(dir, 'binding');
-  run('blood', ['build', '.', '--release', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', 'html-to-docx.wasm'], binding);
-  run('blood', ['build', '.', '--release', '--emit', 'cdylib', '-o', 'libhtml_to_docx.so'], binding);
+  build('wasm', path.join(work, 'binding/html-to-docx.wasm'));
+  build('library', path.join(work, 'binding/libhtml_to_docx.so'));
   run('python3', ['html_to_docx.py'], path.join(dir, 'python'));
   isDocx(readFileSync(path.join(dir, 'python/hello.docx')));
 
@@ -41,4 +32,4 @@ try {
   run('npm', ['install', '--no-audit', '--no-fund', '--silent'], path.join(dir, 'react'));
   run('npm', ['run', 'build'], path.join(dir, 'react'));
   console.log('The examples work');
-} finally { rmSync(dir, { recursive: true, force: true }); }
+} finally { rmSync(work, { recursive: true, force: true }); }
