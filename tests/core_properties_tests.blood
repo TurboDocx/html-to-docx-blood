@@ -1,0 +1,78 @@
+/// Ported from reference/tests/core-properties.test.js.
+namespace html_to_docx.core_properties
+
+priv const SUITE: str = "core-properties"
+
+/// `generateCoreXML(...args)` through the recorded call.
+priv fn core_xml(args: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.text_of(html_to_docx.support.call(SUITE, "schemas/core.default", args)?.out)?
+}
+
+/// `readCoreXml(options)`.
+priv fn read_core_xml(options: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with("<p>body</p>", options)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.text("docProps/core.xml")?
+}
+
+test "core-properties:19 escapes XML special characters in every text property" {
+    provide { std.sys.Host } {
+        let xml = core_xml(r#"["A & B <Draft>","Subject <1>","Me & \"You\"",["one<1>","two & three"],"Description <d> 'q'","Last <editor>"]"#)?
+        assert xml.contains("<dc:title>A &amp; B &lt;Draft&gt;</dc:title>")
+        assert xml.contains("<dc:subject>Subject &lt;1&gt;</dc:subject>")
+        assert xml.contains("<dc:creator>Me &amp; \"You\"</dc:creator>")
+        assert xml.contains("<cp:keywords>one&lt;1&gt;, two &amp; three</cp:keywords>")
+        assert xml.contains("<dc:description>Description &lt;d&gt; 'q'</dc:description>")
+        assert xml.contains("<cp:lastModifiedBy>Last &lt;editor&gt;</cp:lastModifiedBy>")
+        html_to_docx.support.ran(SUITE, 19)
+    }
+}
+
+test "core-properties:37 does not let a property inject elements into the metadata" {
+    provide { std.sys.Host } {
+        let xml = core_xml(r#"["</dc:title><dc:creator>Someone Else</dc:creator><dc:title>"]"#)?
+        assert html_to_docx.support.count(xml.clone(), r"<dc:creator>")? == 1
+        assert !xml.contains("Someone Else</dc:creator>")
+        assert xml.contains("&lt;/dc:title&gt;&lt;dc:creator&gt;Someone Else")
+        html_to_docx.support.ran(SUITE, 37)
+    }
+}
+
+test "core-properties:45 leaves out characters XML does not allow, which Word refuses to open" {
+    provide { std.sys.Host } {
+        let xml = core_xml(r#"["a\u0000\u0001b\u001f\ufffec \ud83d\ude00\td","","",["x\by"]]"#)?
+        assert xml.contains("<dc:title>abc 😀\td</dc:title>")
+        assert xml.contains("<cp:keywords>xy</cp:keywords>")
+        html_to_docx.support.ran(SUITE, 45)
+    }
+}
+
+test "core-properties:54 leaves plain values and the defaults unchanged" {
+    provide { std.sys.Host } {
+        let xml = core_xml(r#"["My Title","About things","Jane Doe",["alpha","beta"]]"#)?
+        assert xml.contains("<dc:title>My Title</dc:title>")
+        assert xml.contains("<dc:subject>About things</dc:subject>")
+        assert xml.contains("<dc:creator>Jane Doe</dc:creator>")
+        assert xml.contains("<cp:keywords>alpha, beta</cp:keywords>")
+        let defaults = core_xml("[]")?
+        let app = html_to_docx.support.text_of(html_to_docx.support.call(SUITE, "constants.applicationName", "[]")?.out)?
+        assert defaults.contains("<dc:creator>$app</dc:creator>")
+        html_to_docx.support.ran(SUITE, 54)
+    }
+}
+
+test "core-properties:66 exports a document whose title contains < and >" {
+    provide { std.sys.Host } {
+        let core = read_core_xml(r#"{"title":"Contract <Draft>"}"#)?
+        assert core.contains("<dc:title>Contract &lt;Draft&gt;</dc:title>")
+        html_to_docx.support.ran(SUITE, 66)
+    }
+}
+
+test "core-properties:72 keeps an ampersand in the title a single entity" {
+    provide { std.sys.Host } {
+        let core = read_core_xml(r#"{"title":"A & B"}"#)?
+        assert core.contains("<dc:title>A &amp; B</dc:title>")
+        html_to_docx.support.ran(SUITE, 72)
+    }
+}

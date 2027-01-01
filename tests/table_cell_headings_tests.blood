@@ -1,0 +1,62 @@
+/// Ported from reference/tests/table-cell-headings.test.js.
+namespace html_to_docx.table_cell_headings
+
+priv const SUITE: str = "table-cell-headings"
+priv const CELL_HEADINGS: str = r#"{"browserLayout":true,"table":{"cellHeadings":true}}"#
+
+priv fn convert(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `paragraphWith(parsed, text)`.
+priv fn paragraph_with(d: html_to_docx.support.Docx, text: str) -> html_to_docx.support.Paragraph needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let paragraphs = d.paragraphs()?
+    for i in 0..paragraphs.len() {
+        if paragraphs[i].text()? == text { return paragraphs[i].clone() }
+    }
+    fail html_to_docx.support.Problem { message: "no paragraph with text $text" }
+}
+
+test "table-cell-headings:22 gives an <h%i> in a cell its heading style" {
+    provide { std.sys.Host } {
+        let levels: Vec<i64> = [1, 2, 3, 4, 5, 6]
+        for level in levels {
+            let parsed = convert("<table><tr><td><h${level}>Title</h${level}></td></tr></table>", CELL_HEADINGS)?
+            let p = paragraph_with(parsed, "Title")?
+            assert p.xml.contains("<w:pStyle w:val=\"Heading${level}\"")
+        }
+        html_to_docx.support.ran(SUITE, 22, 6)
+    }
+}
+
+test "table-cell-headings:28 keeps a cell heading's own zero margins over its style's spacing" {
+    provide { std.sys.Host } {
+        let parsed = convert(r#"<table><tr><td><h1 style="margin-top: 0px; margin-bottom: 0px">Title</h1></td></tr></table>"#, CELL_HEADINGS)?
+        let p = paragraph_with(parsed, "Title")?
+        let spacing = match html_to_docx.support.capture(p.xml, r"<w:spacing\b[^>]*/>", 0)? {
+            .Some(s) => s,
+            .None => fail html_to_docx.support.Problem { message: "no spacing" },
+        }
+        assert spacing.contains("w:before=\"0\"")
+        assert spacing.contains("w:after=\"0\"")
+        html_to_docx.support.ran(SUITE, 28)
+    }
+}
+
+test "table-cell-headings:38 leaves a cell heading plain where the document does not ask" {
+    provide { std.sys.Host } {
+        let parsed = convert(r#"<table><tr><td><h2>Title</h2></td></tr></table>"#, r#"{"browserLayout":true}"#)?
+        let p = paragraph_with(parsed, "Title")?
+        assert !p.xml.contains("<w:pStyle")
+        html_to_docx.support.ran(SUITE, 38)
+    }
+}
+
+test "table-cell-headings:44 leaves a plain paragraph in a cell as it was" {
+    provide { std.sys.Host } {
+        let parsed = convert(r#"<table><tr><td><p>Plain</p></td></tr></table>"#, CELL_HEADINGS)?
+        let p = paragraph_with(parsed, "Plain")?
+        assert !p.xml.contains("<w:pStyle")
+        html_to_docx.support.ran(SUITE, 44)
+    }
+}

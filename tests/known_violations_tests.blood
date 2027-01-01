@@ -1,0 +1,45 @@
+/// Ported from reference/tests/known-violations.test.js and its fixture known-violations.js: the
+/// structural faults v1.25.0 writes. The port writes them too.
+namespace html_to_docx.known_violations
+
+priv const SUITE: str = "known-violations"
+
+/// The rule, the smallest document that shows the fault, and its options.
+priv const KNOWN: [(str, str, str); 26] = [
+    ("no content type for .gif", r#"<p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></p>"#, "{}"),
+    ("no content type for .jpg", r#"<p><img src="data:image/jpg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/wAARCAABAAEDASIAAhEBAxEB/9k="></p>"#, "{}"),
+    ("order w:sectPr > w:lnNumType", "<p>a</p>", r#"{"header":true,"skipFirstHeaderFooter":true,"lineNumber":true}"#),
+    ("value w:tcBorders@w:color", r#"<table><tr><td>a</td><td>b</td></tr><tr><td style="border: 1px solid; border-color: red">c</td><td>d</td></tr></table>"#, "{}"),
+    ("order w:sectPr > w:headerReference", "<p>a</p>", r#"{"header":true}"#),
+    ("order w:sectPr > w:footerReference", "<p>a</p>", r#"{"footer":true}"#),
+    ("order w:tblPr > w:jc", "<table ><tr><td >a</td></tr></table>", "{}"),
+    ("order w:tblPr > w:tblW", r#"<table border="1" style="width: 200px"><tr><td >a</td></tr></table>"#, "{}"),
+    ("order w:tblCellMar > w:left", "<table ><tr><td >a</td></tr></table>", "{}"),
+    ("order w:tblBorders > w:left", r#"<table border="1"><tr><td >a</td></tr></table>"#, "{}"),
+    ("order w:tblBorders > w:insideH", r#"<table border="1" style="border-collapse: collapse"><tr><td >a</td></tr></table>"#, "{}"),
+    ("order w:tblBorders > w:top", r#"<table style="border-left: 1px solid red; border-top: 1px solid red"><tr><td >a</td></tr></table>"#, "{}"),
+    ("order w:tblBorders > w:bottom", r#"<table style="border-right: 1px solid red; border-bottom: 1px solid red"><tr><td >a</td></tr></table>"#, "{}"),
+    ("order w:tcBorders > w:left", r#"<table border="1"><tr><td >a</td></tr></table>"#, "{}"),
+    ("order w:tcBorders > w:top", r#"<table><tr><td>a</td></tr><tr><td style="border-right: 1px solid red; border-top: 1px solid red">b</td><td>c</td></tr></table>"#, "{}"),
+    ("order w:tcBorders > w:bottom", r#"<table><tr><td style="border-right: 1px solid red; border-bottom: 1px solid red">a</td><td>b</td></tr><tr><td>c</td></tr></table>"#, "{}"),
+    ("value w:gridSpan@w:val", r#"<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>"#, "{}"),
+    ("value w:sz@w:val", r#"<table><tr style="font-size: 110%"><td>a</td></tr></table>"#, "{}"),
+    ("unexpected w:pPr > w:u", r#"<p style="text-decoration: underline">a</p>"#, "{}"),
+    ("unexpected w:pPr > w:strike", r#"<p style="text-decoration: line-through">a</p>"#, "{}"),
+    ("unexpected w:pPr > w:rtl", "<p>a</p>", r#"{"direction":"rtl"}"#),
+    ("order w:pPr > w:bidi", "<p>a</p>", r#"{"direction":"rtl"}"#),
+    ("repeated w:pPr > w:ind", "<ul><li><p>a</p><blockquote>b</blockquote></li></ul>", "{}"),
+    ("repeated w:rPr > w:u", r#"<p><u style="text-decoration: underline">a</u></p>"#, "{}"),
+    ("missing w:tbl > w:tblGrid", "<table></table>", "{}"),
+    ("missing w:tbl > w:tr", "<table><colgroup><col></colgroup></table>", "{}"),
+]
+
+test "known-violations:6 still writes each known fault" {
+    provide { std.sys.Host } {
+        for known in KNOWN {
+            let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(known.1, known.2)?)?
+            assert d.violations()?.map { v => v.rule.clone() }.contains(known.0)
+        }
+        html_to_docx.support.ran(SUITE, 6, 26)
+    }
+}

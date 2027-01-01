@@ -1,0 +1,21 @@
+// Ported from reference/tests/embedded-renderer.test.js.
+namespace html_to_docx.embedded_renderer
+
+priv const SUITE: str = "embedded-renderer"
+
+test "embedded-renderer:15 rendering with a document object that has no parserOptions parses HTML with options undefined" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            r#"[{"$undefined":true},"<p>kept</p>"]"#,
+            r#"[null,"<p>kept</p>"]"#,
+            r#"[{},"<p>kept</p>"]"#,
+        ]
+        for args in rows {
+            let result = html_to_docx.support.call(SUITE, "helpers/html-parser.default()", args)?
+            assert result.throws.is_none()
+            // `$vnode` is written only for an object whose `type` is 'VirtualNode'.
+            assert result.out.get_view("$$vnode").is_some()
+        }
+        html_to_docx.support.ran(SUITE, 15, rows.len())
+    }
+}

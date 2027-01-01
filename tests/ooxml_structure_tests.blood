@@ -1,0 +1,120 @@
+/// Ported from reference/tests/ooxml-structure.test.js: every rule of the structural checker finds the
+/// fault it is there for, and a sound package has none.
+namespace html_to_docx.ooxml_structure
+
+priv const SUITE: str = "ooxml-structure"
+priv const W: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+priv const TABLE: str = "<w:tbl><w:tblPr/><w:tblGrid/><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+priv const DOCUMENT: str = "word/document.xml"
+priv const RELS: str = "word/_rels/document.xml.rels"
+priv const TYPES: str = "[Content_Types].xml"
+
+priv fn plain() -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html("<p>a</p><p>b</p>"))?
+}
+
+/// The rules the plain package breaks once `part` reads `after`.
+priv fn rules_after(d: html_to_docx.support.Docx, part: str, after: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    assert after != d.text(part)?
+    d.with_part(part, after)?.violations()?.map { v => v.rule.clone() }
+}
+
+/// JavaScript's `text.replace(from, to)`: the first match only.
+priv fn once(text: str, from: str, to: str) -> str {
+    let at = text.find(from) catch { _ => return text.clone() }
+    "${text[0..at]}$to${text[at + from.len()..text.len()]}"
+}
+
+priv fn body_start(document: str, x: str) -> str { once(document, "<w:body>", "<w:body>$x") }
+
+/// JavaScript's `text.replace(/pattern/, '')`.
+priv fn without(text: str, pattern: str) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(text, pattern, 0)? { .Some(found) => once(text, found, ""), .None => text.clone() }
+}
+
+test "ooxml-structure:29 finds nothing wrong with a plain document" {
+    provide { std.sys.Host } {
+        let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html("<p>a</p><ul><li>b</li></ul>"))?
+        assert d.violations()? == []
+        html_to_docx.support.ran(SUITE, 29)
+    }
+}
+
+test "ooxml-structure:58 finds: rule" {
+    provide { std.sys.Host } {
+        let d = plain()?
+        let rows: Vec<(str, str)> = [
+            ("unexpected w:p > w:t", "<w:p><w:t>a</w:t></w:p>"),
+            ("unexpected w:p > w:br", "<w:p><w:br/></w:p>"),
+            ("order w:p > w:pPr", "<w:p><w:r/><w:pPr/></w:p>"),
+            ("repeated w:p > w:pPr", "<w:p><w:pPr/><w:pPr/></w:p>"),
+            ("order w:rPr > w:b", "<w:p><w:r><w:rPr><w:i/><w:b/></w:rPr></w:r></w:p>"),
+            ("repeated w:tbl > w:tblGrid", once(TABLE, "<w:tr>", "<w:tblGrid/><w:tr>")),
+            ("missing w:tbl > w:tblGrid", once(TABLE, "<w:tblGrid/>", "")),
+            ("missing w:tbl > w:tr", "<w:tbl><w:tblPr/><w:tblGrid/></w:tbl>"),
+            ("missing w:tr > w:tc", without(TABLE, "<w:tc>.*</w:tc>")?),
+            ("w:tc does not end in w:p", once(TABLE, "<w:p/>", "<w:p/>$TABLE")),
+            ("value w:sz@w:val", r#"<w:p><w:r><w:rPr><w:sz w:val="24.5"/></w:rPr></w:r></w:p>"#),
+            ("value w:pBdr@w:sz", r#"<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="1.5" w:space="0" w:color="auto"/></w:pBdr></w:pPr></w:p>"#),
+            ("unresolved relationship", r#"<w:p><w:hyperlink xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId99"/></w:p>"#),
+        ]
+        for row in rows { assert rules_after(d, DOCUMENT, body_start(d.document()?, row.1))? == [row.0.clone()] }
+        html_to_docx.support.ran(SUITE, 58, rows.len())
+    }
+}
+
+test "ooxml-structure:62 finds a drawing id used twice" {
+    provide { std.sys.Host } {
+        let d = plain()?
+        let drawing = r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:docPr id="1"/></wp:inline></w:drawing></w:r></w:p>"#
+        assert rules_after(d, DOCUMENT, body_start(d.document()?, "$drawing$drawing"))? == ["repeated wp:docPr@id"]
+        html_to_docx.support.ran(SUITE, 62)
+    }
+}
+
+test "ooxml-structure:74 finds XML that is not well formed: what" {
+    provide { std.sys.Host } {
+        let d = plain()?
+        let x = d.document()?
+        let changed: Vec<str> = [
+            once(x, "</w:body>", "&</w:body>"),
+            once(x, "</w:body>", ""),
+            body_start(x, "<q:p/>"),
+        ]
+        for after in changed { assert rules_after(d, DOCUMENT, after)? == ["not well-formed XML"] }
+        html_to_docx.support.ran(SUITE, 74, changed.len())
+    }
+}
+
+test "ooxml-structure:101 finds: rule" {
+    provide { std.sys.Host } {
+        let d = plain()?
+        let rels = d.text(RELS)?
+        let types = d.text(TYPES)?
+        let rows: Vec<(str, str, str)> = [
+            ("relationship to a missing part", RELS, once(rels, "numbering.xml", "nowhere.xml")),
+            ("repeated relationship id", RELS, once(rels, "\"rId2\"", "\"rId1\"")),
+            ("content type for a missing part", TYPES, once(types, "</Types>", r#"<Override PartName="/word/none.xml" ContentType="a/b"/></Types>"#)),
+            ("no content type for .xml", TYPES, without(without(types, "<Override[^>]*numbering[^>]*>")?, "<Default[^>]*\"xml\"[^>]*>")?),
+        ]
+        for row in rows { assert rules_after(d, row.1, row.2)?.contains(row.0) }
+        html_to_docx.support.ran(SUITE, 101, rows.len())
+    }
+}
+
+test "ooxml-structure:107 names elements by namespace, whatever prefix the document uses" {
+    provide { std.sys.Host } {
+        let root = html_to_docx.support.parse_strict("<x:p xmlns:x=\"$W\" x:a=\"1\" b=\"2\"><x:t>a &amp; b</x:t></x:p>")?
+        assert root.name == "w:p"
+        assert root.attributes.len() == 2
+        assert root.attr("w:a") == .Some("1")
+        assert root.attr("b") == .Some("2")
+        assert root.children.len() == 1
+        assert root.children[0].name == "w:t"
+        assert root.children[0].attributes.len() == 0
+        assert root.children[0].children.len() == 0
+        assert root.children[0].text == "a & b"
+        assert root.text == ""
+        html_to_docx.support.ran(SUITE, 107)
+    }
+}

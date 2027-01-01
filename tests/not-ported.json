@@ -1,0 +1,341 @@
+{
+ "oxlint-config": [
+  {
+   "line": 87,
+   "name": "oxlint config reports `= undefined` through the vendored no-undef-init, not no-useless-undefined",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 93,
+   "name": "oxlint config does not ask for for..of, which eslint-js/no-restricted-syntax bans",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 97,
+   "name": "oxlint config flags `while (true)` as ESLint 7 did",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 101,
+   "name": "oxlint config does not flag an unused catch parameter, as ESLint 7 did not",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 105,
+   "name": "oxlint config honours a disable comment that names a vendored rule",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 110,
+   "name": "oxlint config gives the same answer for an optional dependency whether or not it is installed",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 116,
+   "name": "oxlint config does not treat top-level declarations in a CommonJS file as globals",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 120,
+   "name": "oxlint config requires the extension on a relative import in an .mjs file, as Node ESM does",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 199,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) records the exact count per rule and file, and the unformatted files",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 204,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) passes the full and the fast check while nothing grows",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 209,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) rejects unknown flags and a regenerate from a partial run",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 215,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) fails, marking the new line, when a baselined file gains a violation, in the fast check too",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 226,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) fails on a newly unformatted file",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 234,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) keeps a renamed file's allowance once the rename is locked in, for the counts and the Prettier list",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 247,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) does not hand a deleted file's allowance to an unrelated file",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 259,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) fails when .oxlint-baseline.json is edited by hand",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 271,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) only warns about a lower count in a file the change did not touch",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 283,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) fails until fixes in a touched file are locked in, for the counts and the Prettier list",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 295,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) fails a pull request whose baseline grew against the base branch, unless labeled",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 310,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) fails a pull request that changes the lint config or the lint scripts, unless labeled",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  },
+  {
+   "line": 329,
+   "name": "baseline ratchet (scripts/oxlint-baseline.mjs) fails loudly on a --base ref the checkout does not have",
+   "reason": "Tests the JavaScript linter setup, which this repository does not have."
+  }
+ ],
+ "zero-regression": [
+  {
+   "line": 138,
+   "name": "zero regressions against 1.23.3 with no new options example/comprehensive-svg-test.js#0",
+   "reason": "Compares two npm releases. tests/golden_tests.blood replaces it: every recorded document, byte for byte."
+  }
+ ],
+ "canonical-docx": [
+  {
+   "line": 16,
+   "name": "the canonical form and a table grid keeps a second grid in this branch's output, so the suite sees it",
+   "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  },
+  {
+   "line": 22,
+   "name": "the canonical form and a table grid drops 1.23.3's second grid between the rows",
+   "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  },
+  {
+   "line": 28,
+   "name": "the canonical form and a table grid keeps a table's only grid, even when it follows a row",
+   "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  }
+ ],
+ "libreoffice-container-styles": [
+  {
+   "line": 109,
+   "name": "container styles in LibreOffice \"bare text\" looks as it does in a browser",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  }
+ ],
+ "libreoffice-east-asian-fonts": [
+  {
+   "line": 117,
+   "name": "East Asian fonts in LibreOffice browserLayout: a heading sets the font of 标题",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  },
+  {
+   "line": 124,
+   "name": "East Asian fonts in LibreOffice default options: a heading leaves the East Asian font of 标题 alone",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  },
+  {
+   "line": 134,
+   "name": "East Asian fonts in LibreOffice text without a font of its own keeps the document font",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  }
+ ],
+ "libreoffice-math": [
+  {
+   "line": 91,
+   "name": "equations in LibreOffice the header equation is a real equation with a fraction",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  },
+  {
+   "line": 98,
+   "name": "equations in LibreOffice the text around an equation stays in its paragraph",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  },
+  {
+   "line": 105,
+   "name": "equations in LibreOffice there are no equations without a converter",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  }
+ ],
+ "libreoffice-render": [
+  {
+   "line": 94,
+   "name": "LibreOffice render should convert a document using all four features to a PDF with a red header band",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  }
+ ],
+ "libreoffice-wrap-render": [
+  {
+   "line": 171,
+   "name": "LibreOffice render: pictures and tables against their text draws the wrapped picture at the column edge, the text beside it",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  },
+  {
+   "line": 186,
+   "name": "LibreOffice render: pictures and tables against their text draws the picture behind the text at its spot on the page",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  },
+  {
+   "line": 196,
+   "name": "LibreOffice render: pictures and tables against their text draws the wrapped table at the right margin",
+   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+  }
+ ],
+ "page-options": [
+  {
+   "line": 212,
+   "name": "what the package comes in is a Blob of a Word document where there is no Buffer",
+   "reason": "Browser Blob output: a JavaScript runtime detail."
+  },
+  {
+   "line": 222,
+   "name": "what the package comes in is an error that says so where there is neither",
+   "reason": "Checks a JavaScript runtime without Buffer and Blob. The port always returns bytes."
+  }
+ ],
+ "htmlparser2-compatibility": [
+  {
+   "line": 175,
+   "name": "Regression tests for CVE-2025-57352 fix should NOT use virtual-dom package",
+   "reason": "Reads the JavaScript source for npm package names."
+  },
+  {
+   "line": 186,
+   "name": "Regression tests for CVE-2025-57352 fix should NOT use html-to-vdom package",
+   "reason": "Reads the JavaScript source for npm package names."
+  },
+  {
+   "line": 195,
+   "name": "Regression tests for CVE-2025-57352 fix should use our custom VNode implementation",
+   "reason": "Reads the JavaScript source for npm package names."
+  },
+  {
+   "line": 204,
+   "name": "Regression tests for CVE-2025-57352 fix should create VNode instances from our implementation",
+   "only": "constructor.name and version",
+   "reason": "The name and version of a JavaScript class, which Blood does not have."
+  }
+ ],
+ "embedded-renderer": [
+  {
+   "line": 7,
+   "name": "rendering with a document object that has no parserOptions renders the HTML",
+   "reason": "Passes a partial JavaScript document object to the renderer. The port has no such entry point."
+  },
+  {
+   "line": 21,
+   "name": "rendering many values with one document object each value keeps its row spans, however many came before",
+   "reason": "Passes a partial JavaScript document object to the renderer. The port has no such entry point."
+  }
+ ],
+ "ooxml-structure": [
+  {
+   "line": 140,
+   "name": "the strict canonical form sees the order of run properties",
+   "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  },
+  {
+   "line": 144,
+   "name": "the strict canonical form forgives the order of attributes",
+   "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  }
+ ],
+ "vdom": [
+  {
+   "line": 62,
+   "name": "VNode class Prototype properties should have version on prototype",
+   "reason": "Checks a constant on a JavaScript prototype, which Blood does not have."
+  },
+  {
+   "line": 169,
+   "name": "VText class Prototype properties should have version on prototype",
+   "reason": "Checks a constant on a JavaScript prototype, which Blood does not have."
+  },
+  {
+   "line": 238,
+   "name": "VNode compatibility with virtual-dom should match virtual-dom VNode structure",
+   "only": "toHaveProperty('version')",
+   "reason": "A constant on a JavaScript prototype, which Blood does not have."
+  },
+  {
+   "line": 255,
+   "name": "VNode compatibility with virtual-dom should match virtual-dom VText structure",
+   "only": "toHaveProperty('version')",
+   "reason": "A constant on a JavaScript prototype, which Blood does not have."
+  }
+ ],
+ "images": [
+  {
+   "line": 303,
+   "name": "downloads asks for bytes, within the limits, and takes only a 200",
+   "only": "responseType, maxBodyLength and validateStatus",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the two in Request."
+  }
+ ],
+ "css-resolver": [
+  {
+   "line": 646,
+   "name": "CSS resolver - what a stylesheet may cost a name from Object.prototype is not a pseudo-class or a property to keep",
+   "only": "({}).x",
+   "reason": "Checks that Object.prototype is not polluted, and Blood has no prototypes."
+  }
+ ],
+ "core-properties": [
+  {
+   "line": 45,
+   "name": "generateCoreXML escaping leaves out characters XML does not allow, which Word refuses to open",
+   "only": "the lone surrogate \\uD800",
+   "reason": "A Blood string is UTF-8, which cannot hold half a surrogate pair."
+  }
+ ],
+ "image-processing": [
+  {
+   "line": 509,
+   "name": "Image Processing downloadImageToBase64 utility should download image and convert to base64",
+   "only": "responseType, validateStatus, adapter, agents, lookup and beforeRedirect",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the ones in Request."
+  },
+  {
+   "line": 536,
+   "name": "Image Processing downloadImageToBase64 utility should handle custom timeout and maxSize",
+   "only": "responseType, validateStatus, adapter, agents, lookup and beforeRedirect",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the ones in Request."
+  }
+ ],
+ "inline-image-caching": [
+  {
+   "line": 14,
+   "name": "Inline Image Caching Cache consistency between buildImage and buildRun should cache inline images from external URLs",
+   "only": "responseType, validateStatus, adapter, agents, lookup and beforeRedirect",
+   "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the ones in Request."
+  }
+ ],
+ "untrusted-input": [
+  {
+   "line": 472,
+   "name": "untrusted HTML image addresses against a server a name that resolves to a private address is refused",
+   "only": "the count of DNS lookups",
+   "reason": "The host resolves names. What is ported: the request forbids private addresses."
+  },
+  {
+   "line": 517,
+   "name": "untrusted HTML image addresses against a server a redirect to a public address is followed, through the configured proxy",
+   "only": "the request for the redirect target",
+   "reason": "The host follows redirects, and the converter sees one request. What is ported: the picture at the end of the redirect is used."
+  }
+ ]
+}

@@ -1,0 +1,264 @@
+/// The fidelity gate: the port must write every document v1.25.0 wrote, byte for byte, part by part, in
+/// the same order, log and request the same things, and answer every recorded call of an internal function
+/// the same. The `stage-` recordings hold one stage of the converter each. Always runs the port, whatever `mode` says.
+namespace html_to_docx.golden
+
+/// Where two parts first differ, with what surrounds it.
+priv fn difference(name: str, got: [u8], want: [u8]) -> str {
+    let at: u64 = 0
+    while at < got.len && at < want.len && got[at] == want[at] { at += 1 }
+    let from = if at > 60 { at - 60 } else { 0 }
+    "$name at byte $at: got ${near(got, from)} want ${near(want, from)}"
+}
+
+priv fn near(b: [u8], from: u64) -> str {
+    let to = if from + 160 < b.len { from + 160 } else { b.len }
+    std.text.from_utf8_lossy(b[from..to])
+}
+
+/// What is wrong with the port's answer to one recorded case, or "" when nothing is.
+priv fn fault(g: html_to_docx.support.Golden, case: std.json.Value) -> str fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.field(case, "input")?
+    let made = html_to_docx.support.live(g, case, html_to_docx.Input {
+        html: html_to_docx.support.field(input, "html")?,
+        header: html_to_docx.support.field(input, "header")?,
+        options: html_to_docx.support.field(input, "options")?,
+        footer: html_to_docx.support.field(input, "footer")?,
+    }) catch { html_to_docx.support.Problem { message } => return message }
+    let got = html_to_docx.support.Docx.open(made.docx)?
+    let want = html_to_docx.support.Docx.open(g.docx(case)?)?
+    let got_names = std.text.join(got.names(), " ")
+    let want_names = std.text.join(want.names(), " ")
+    if got_names != want_names { return "parts: got $got_names want $want_names" }
+    for name in want.names() {
+        if name.ends_with("/") { continue }
+        let a = got.bytes(name)?
+        let b = want.bytes(name)?
+        if a != b { return difference(name, a, b) }
+    }
+    if made.logs != html_to_docx.support.recorded_logs(case)? { return "logs differ" }
+    if made.requests != html_to_docx.support.recorded_requests(case)? { return "image requests differ" }
+    if made.equations != html_to_docx.support.field(case, "math")?.len() { return "equations differ" }
+    ""
+}
+
+/// One form for equal values, whatever the order of their keys.
+priv fn form(v: std.json.Value) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    html_to_docx.support.canonical(v, mut b)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// The same for one recorded call of an internal function.
+priv fn call_fault(g: html_to_docx.support.Golden, call: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    let got = html_to_docx.support.live_call(g, call, name, html_to_docx.support.field(call, "args")?) catch { html_to_docx.support.Problem { message } => return message }
+    let want = html_to_docx.support.recorded_call(call)?
+    if got.throws != want.throws { return "$name: throws ${got.throws ?? "nothing"} want ${want.throws ?? "nothing"}" }
+    if form(got.out) != form(want.out) { return "$name: got ${std.json.encode(got.out)} want ${std.json.encode(want.out)}" }
+    if form(got.after) != form(want.after) { return "$name: changes its arguments differently" }
+    if got.logs != want.logs { return "$name: logs differ" }
+    if got.requests != want.requests { return "$name: image requests differ" }
+    ""
+}
+
+/// Checks every case and call of a suite and prints the first few faults.
+priv fn same(suite: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let g = html_to_docx.support.golden(suite)?
+    let bad: u64 = 0
+    for i in 0..g.cases() {
+        let case = g.case(i)?
+        let why = fault(g, case)?
+        if why.is_empty() { continue }
+        bad += 1
+        if bad <= 3 { std.sys.Stdio.eprintln("${html_to_docx.support.str_field(case, "key")?}: $why") }
+    }
+    let calls = html_to_docx.support.field(g.index, "calls")?
+    for i in 0..calls.len() {
+        let call = calls.at(i) catch { _ => continue }
+        let name = html_to_docx.support.str_field(call, "fn")?
+        if html_to_docx.support.is_constant(call)? { continue }
+        let why = call_fault(g, call, name)?
+        if why.is_empty() { continue }
+        bad += 1
+        if bad <= 3 { std.sys.Stdio.eprintln(why) }
+    }
+    let all = g.cases() + calls.len()
+    std.sys.Stdio.eprintln("@@golden $suite ${all - bad} $all")
+    bad == 0
+}
+
+test "alignment" { provide { std.sys.Host } { assert same("alignment")? } }
+
+test "anchored-shapes" { provide { std.sys.Host } { assert same("anchored-shapes")? } }
+
+test "bare-less-than" { provide { std.sys.Host } { assert same("bare-less-than")? } }
+
+test "checklist" { provide { std.sys.Host } { assert same("checklist")? } }
+
+test "container-style-inheritance" { provide { std.sys.Host } { assert same("container-style-inheritance")? } }
+
+test "content" { provide { std.sys.Host } { assert same("content")? } }
+
+test "core-properties" { provide { std.sys.Host } { assert same("core-properties")? } }
+
+test "css-integration" { provide { std.sys.Host } { assert same("css-integration")? } }
+
+test "css-resolver" { provide { std.sys.Host } { assert same("css-resolver")? } }
+
+test "document-defaults-escaping" { provide { std.sys.Host } { assert same("document-defaults-escaping")? } }
+
+test "document-options" { provide { std.sys.Host } { assert same("document-options")? } }
+
+test "embedded-renderer" { provide { std.sys.Host } { assert same("embedded-renderer")? } }
+
+test "first-page" { provide { std.sys.Host } { assert same("first-page")? } }
+
+test "font-size-units" { provide { std.sys.Host } { assert same("font-size-units")? } }
+
+test "font-style" { provide { std.sys.Host } { assert same("font-style")? } }
+
+test "header-footer-prefixes" { provide { std.sys.Host } { assert same("header-footer-prefixes")? } }
+
+test "heading-integration" { provide { std.sys.Host } { assert same("heading-integration")? } }
+
+test "heading-styles" { provide { std.sys.Host } { assert same("heading-styles")? } }
+
+test "horizontal-rule" { provide { std.sys.Host } { assert same("horizontal-rule")? } }
+
+test "html-parser" { provide { std.sys.Host } { assert same("html-parser")? } }
+
+test "htmlparser2-compatibility" { provide { std.sys.Host } { assert same("htmlparser2-compatibility")? } }
+
+test "image-container-width" { provide { std.sys.Host } { assert same("image-container-width")? } }
+
+test "image-crop-border" { provide { std.sys.Host } { assert same("image-crop-border")? } }
+
+test "image-measurement" { provide { std.sys.Host } { assert same("image-measurement")? } }
+
+test "image-processing" { provide { std.sys.Host } { assert same("image-processing")? } }
+
+test "images" { provide { std.sys.Host } { assert same("images")? } }
+
+test "inline-color-override" { provide { std.sys.Host } { assert same("inline-color-override")? } }
+
+test "inline-image-caching" { provide { std.sys.Host } { assert same("inline-image-caching")? } }
+
+test "inline-run-formatting" { provide { std.sys.Host } { assert same("inline-run-formatting")? } }
+
+test "inline-svg" { provide { std.sys.Host } { assert same("inline-svg")? } }
+
+test "inline-svg-element" { provide { std.sys.Host } { assert same("inline-svg-element")? } }
+
+test "known-violations" { provide { std.sys.Host } { assert same("known-violations")? } }
+
+test "lengths" { provide { std.sys.Host } { assert same("lengths")? } }
+
+test "line-height-and-weight" { provide { std.sys.Host } { assert same("line-height-and-weight")? } }
+
+test "link-text-decoration" { provide { std.sys.Host } { assert same("link-text-decoration")? } }
+
+test "list-container-styles" { provide { std.sys.Host } { assert same("list-container-styles")? } }
+
+test "list-indent-option" { provide { std.sys.Host } { assert same("list-indent-option")? } }
+
+test "list-multiple-paragraphs" { provide { std.sys.Host } { assert same("list-multiple-paragraphs")? } }
+
+test "list-styles" { provide { std.sys.Host } { assert same("list-styles")? } }
+
+test "math" { provide { std.sys.Host } { assert same("math")? } }
+
+test "nested-tables" { provide { std.sys.Host } { assert same("nested-tables")? } }
+
+test "ooxml-structure" { provide { std.sys.Host } { assert same("ooxml-structure")? } }
+
+test "option-and-text-values" { provide { std.sys.Host } { assert same("option-and-text-values")? } }
+
+test "page-break" { provide { std.sys.Host } { assert same("page-break")? } }
+
+test "page-fields" { provide { std.sys.Host } { assert same("page-fields")? } }
+
+test "page-options" { provide { std.sys.Host } { assert same("page-options")? } }
+
+test "page-sections" { provide { std.sys.Host } { assert same("page-sections")? } }
+
+test "paragraph-borders" { provide { std.sys.Host } { assert same("paragraph-borders")? } }
+
+test "paragraph-mark" { provide { std.sys.Host } { assert same("paragraph-mark")? } }
+
+test "paragraph-spacing" { provide { std.sys.Host } { assert same("paragraph-spacing")? } }
+
+test "picture-wrap" { provide { std.sys.Host } { assert same("picture-wrap")? } }
+
+test "ppr-child-order" { provide { std.sys.Host } { assert same("ppr-child-order")? } }
+
+test "pre-br" { provide { std.sys.Host } { assert same("pre-br")? } }
+
+test "pre-line-breaks" { provide { std.sys.Host } { assert same("pre-line-breaks")? } }
+
+test "public-api" { provide { std.sys.Host } { assert same("public-api")? } }
+
+test "rpr-child-order" { provide { std.sys.Host } { assert same("rpr-child-order")? } }
+
+test "run-fonts-east-asia" { provide { std.sys.Host } { assert same("run-fonts-east-asia")? } }
+
+test "section-options-fixes" { provide { std.sys.Host } { assert same("section-options-fixes")? } }
+
+test "stage-css" { provide { std.sys.Host } { assert same("stage-css")? } }
+
+test "stage-math" { provide { std.sys.Host } { assert same("stage-math")? } }
+
+test "stage-minify" { provide { std.sys.Host } { assert same("stage-minify")? } }
+
+test "stage-parse" { provide { std.sys.Host } { assert same("stage-parse")? } }
+
+test "stage-svg" { provide { std.sys.Host } { assert same("stage-svg")? } }
+
+test "stage-values" { provide { std.sys.Host } { assert same("stage-values")? } }
+
+test "stage-xml" { provide { std.sys.Host } { assert same("stage-xml")? } }
+
+test "stock-parity" { provide { std.sys.Host } { assert same("stock-parity")? } }
+
+test "strikethrough" { provide { std.sys.Host } { assert same("strikethrough")? } }
+
+test "svg-handling" { provide { std.sys.Host } { assert same("svg-handling")? } }
+
+test "svg-sanitization" { provide { std.sys.Host } { assert same("svg-sanitization")? } }
+
+test "tab-characters" { provide { std.sys.Host } { assert same("tab-characters")? } }
+
+test "table-border-matrix" { provide { std.sys.Host } { assert same("table-border-matrix")? } }
+
+test "table-cell-border-width" { provide { std.sys.Host } { assert same("table-cell-border-width")? } }
+
+test "table-cell-borders" { provide { std.sys.Host } { assert same("table-cell-borders")? } }
+
+test "table-cell-headings" { provide { std.sys.Host } { assert same("table-cell-headings")? } }
+
+test "table-cell-padding" { provide { std.sys.Host } { assert same("table-cell-padding")? } }
+
+test "table-fixed-layout" { provide { std.sys.Host } { assert same("table-fixed-layout")? } }
+
+test "table-header-rows" { provide { std.sys.Host } { assert same("table-header-rows")? } }
+
+test "table-indent" { provide { std.sys.Host } { assert same("table-indent")? } }
+
+test "table-tfoot" { provide { std.sys.Host } { assert same("table-tfoot")? } }
+
+test "table-wrap" { provide { std.sys.Host } { assert same("table-wrap")? } }
+
+test "text-indent" { provide { std.sys.Host } { assert same("text-indent")? } }
+
+test "underline-color" { provide { std.sys.Host } { assert same("underline-color")? } }
+
+test "untrusted-input" { provide { std.sys.Host } { assert same("untrusted-input")? } }
+
+test "vdom" { provide { std.sys.Host } { assert same("vdom")? } }
+
+test "vdom-node" { provide { std.sys.Host } { assert same("vdom-node")? } }
+
+test "vtree-iteration" { provide { std.sys.Host } { assert same("vtree-iteration")? } }
+
+test "xml-escape" { provide { std.sys.Host } { assert same("xml-escape")? } }
+
+test "zero-regression" { provide { std.sys.Host } { assert same("zero-regression")? } }

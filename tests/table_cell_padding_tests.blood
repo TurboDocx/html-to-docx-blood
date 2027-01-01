@@ -1,0 +1,284 @@
+/// Ported from reference/tests/table-cell-padding.test.js.
+namespace html_to_docx.table_cell_padding
+
+priv const SUITE: str = "table-cell-padding"
+priv const OPTIONS: str = r#"{"browserLayout": true}"#
+
+@derive(Eq, Show)
+priv struct Side { width: i64, kind: str }
+
+@derive(Eq, Show)
+priv struct Margins { top: Option<Side>, left: Option<Side>, bottom: Option<Side>, right: Option<Side> }
+
+/// `findCellProperties(xml)`.
+priv fn find_cell_properties(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(xml, r"<w:tcPr\s*/>|<w:tcPr>[\s\S]*?</w:tcPr>")?
+}
+
+priv fn first_cell_properties(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let props = find_cell_properties(xml)?
+    if props.len() == 0 {
+        let _ = dbg("no w:tcPr found")
+        fail html_to_docx.support.Problem { message: "no w:tcPr found" }
+    }
+    props[0].clone()
+}
+
+priv fn side_of(tc_mar: str, pattern: str) -> Option<Side> fails { html_to_docx.support.Problem } {
+    let all = html_to_docx.support.groups(tc_mar, pattern, 1)?
+    if all.len() == 0 { return .None }
+    let attrs = all[0].clone()
+    let width = html_to_docx.support.capture(attrs, r#"w:w="([^"]+)""#)?
+    let kind = html_to_docx.support.capture(attrs, r#"w:type="([^"]+)""#)?
+    if width.is_none() || kind.is_none() { fail html_to_docx.support.Problem { message: "no w:w or w:type in $attrs" } }
+    let w = std.num.parse_i64(width ?? "") catch { _ => fail html_to_docx.support.Problem { message: "not a number in $attrs" } }
+    .Some(Side { width: w, kind: kind ?? "" })
+}
+
+/// `parseCellMargin(tcPr)`.
+priv fn parse_cell_margin(tc_pr: str) -> Margins fails { html_to_docx.support.Problem } {
+    let tc_mar = match html_to_docx.support.capture(tc_pr, r"<w:tcMar>([\s\S]*?)</w:tcMar>")? {
+        .Some(m) => m,
+        .None => return Margins { top: .None, left: .None, bottom: .None, right: .None },
+    }
+    Margins {
+        top: side_of(tc_mar, r"<w:top\b([^/]*)/>")?,
+        left: side_of(tc_mar, r"<w:left\b([^/]*)/>")?,
+        bottom: side_of(tc_mar, r"<w:bottom\b([^/]*)/>")?,
+        right: side_of(tc_mar, r"<w:right\b([^/]*)/>")?,
+    }
+}
+
+priv fn width(s: Option<Side>) -> i64 {
+    match s {
+        .Some(side) => side.width,
+        .None => -1,
+    }
+}
+
+priv fn convert_xml(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(html, OPTIONS)?)?
+    let xml = d.document()?
+    assert html_to_docx.support.well_formed(xml)
+    xml
+}
+
+priv fn convert_cell(cell_html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    convert_xml("<table><tr>${cell_html}</tr></table>")?
+}
+
+/// `xmlString.search(pattern)`, in bytes: only compared with offsets in the same text.
+priv fn search_of(text: str, pattern: str) -> i64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.index_of(text, pattern)? {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+test "table-cell-padding:46 should write all four sides from a one-value shorthand" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding: 8px\">x</td>")?
+        let expected = Margins {
+            top: .Some(Side { width: 120, kind: "dxa" }),
+            left: .Some(Side { width: 120, kind: "dxa" }),
+            bottom: .Some(Side { width: 120, kind: "dxa" }),
+            right: .Some(Side { width: 120, kind: "dxa" }),
+        }
+        assert parse_cell_margin(first_cell_properties(xml)?)? == expected
+        html_to_docx.support.ran(SUITE, 46)
+    }
+}
+
+test "table-cell-padding:57 should read a two-value shorthand as vertical then horizontal" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding: 4px 8px\">x</td>")?
+        let margins = parse_cell_margin(first_cell_properties(xml)?)?
+        assert width(margins.top) == 60
+        assert width(margins.bottom) == 60
+        assert width(margins.left) == 120
+        assert width(margins.right) == 120
+        html_to_docx.support.ran(SUITE, 57)
+    }
+}
+
+test "table-cell-padding:66 should read a three-value shorthand as top, horizontal, bottom" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding: 2px 4px 8px\">x</td>")?
+        let margins = parse_cell_margin(first_cell_properties(xml)?)?
+        assert width(margins.top) == 30
+        assert width(margins.left) == 60
+        assert width(margins.right) == 60
+        assert width(margins.bottom) == 120
+        html_to_docx.support.ran(SUITE, 66)
+    }
+}
+
+test "table-cell-padding:75 should read a four-value shorthand clockwise from the top" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding: 1px 2px 3px 4px\">x</td>")?
+        let margins = parse_cell_margin(first_cell_properties(xml)?)?
+        assert width(margins.top) == 15
+        assert width(margins.right) == 30
+        assert width(margins.bottom) == 45
+        assert width(margins.left) == 60
+        html_to_docx.support.ran(SUITE, 75)
+    }
+}
+
+test "table-cell-padding:86 should write only the sides that were declared" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding-left: 10px\">x</td>")?
+        let expected = Margins {
+            top: .None,
+            left: .Some(Side { width: 150, kind: "dxa" }),
+            bottom: .None,
+            right: .None,
+        }
+        assert parse_cell_margin(first_cell_properties(xml)?)? == expected
+        html_to_docx.support.ran(SUITE, 86)
+    }
+}
+
+test "table-cell-padding:93 should let a longhand after a shorthand override one side" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding: 8px; padding-left: 0\">x</td>")?
+        let margins = parse_cell_margin(first_cell_properties(xml)?)?
+        assert width(margins.top) == 120
+        assert width(margins.right) == 120
+        assert width(margins.bottom) == 120
+        assert width(margins.left) == 0
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}
+
+test "table-cell-padding:102 should apply padding on a <th> as well as a <td>" {
+    provide { std.sys.Host } {
+        let xml = convert_xml("<table><thead><tr><th style=\"padding: 6px\">h</th></tr></thead></table>")?
+        let margins = parse_cell_margin(first_cell_properties(xml)?)?
+        assert width(margins.top) == 90
+        html_to_docx.support.ran(SUITE, 102)
+    }
+}
+
+test "table-cell-padding:115 should convert pt, cm and in to twips" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding-top: 6pt\">a</td><td style=\"padding-top: 1cm\">b</td><td style=\"padding-top: 0.5in\">c</td>")?
+        let cells = find_cell_properties(xml)?
+        assert width(parse_cell_margin(cells[0])?.top) == 120
+        assert width(parse_cell_margin(cells[1])?.top) == 560
+        assert width(parse_cell_margin(cells[2])?.top) == 720
+        html_to_docx.support.ran(SUITE, 115)
+    }
+}
+
+test "table-cell-padding:131 should accept a unitless zero and write an explicit zero" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding: 0\">x</td>")?
+        let expected = Margins {
+            top: .Some(Side { width: 0, kind: "dxa" }),
+            left: .Some(Side { width: 0, kind: "dxa" }),
+            bottom: .Some(Side { width: 0, kind: "dxa" }),
+            right: .Some(Side { width: 0, kind: "dxa" }),
+        }
+        assert parse_cell_margin(first_cell_properties(xml)?)? == expected
+        html_to_docx.support.ran(SUITE, 131)
+    }
+}
+
+test "table-cell-padding:151 should ignore invalid input" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("a percentage", "<td style=\"padding: 10%\">x</td>"),
+            ("a negative length", "<td style=\"padding: -4px\">x</td>"),
+            ("a relative unit", "<td style=\"padding: 2em\">x</td>"),
+            ("a non-zero unitless number", "<td style=\"padding: 8\">x</td>"),
+            ("a keyword", "<td style=\"padding: auto\">x</td>"),
+            ("more than four values", "<td style=\"padding: 1px 2px 3px 4px 5px\">x</td>"),
+            ("a shorthand with one broken part", "<td style=\"padding: 4px nonsense\">x</td>"),
+        ]
+        for row in rows {
+            let _ = row.0
+            let xml = convert_cell(row.1)?
+            assert !xml.contains("<w:tcMar>")
+        }
+        html_to_docx.support.ran(SUITE, 151, 7)
+    }
+}
+
+test "table-cell-padding:156 should ignore padding on an element that is not a cell" {
+    provide { std.sys.Host } {
+        let xml = convert_xml("<p style=\"padding: 8px\">x</p>")?
+        assert !xml.contains("<w:tcMar>")
+        html_to_docx.support.ran(SUITE, 156)
+    }
+}
+
+test "table-cell-padding:169 should emit no <w:tcMar> and keep the table default" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td>x</td>")?
+        assert !xml.contains("<w:tcMar>")
+        assert xml.contains("<w:tblCellMar>")
+        html_to_docx.support.ran(SUITE, 169)
+    }
+}
+
+test "table-cell-padding:176 should not change a cell that declares other properties" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"background-color: #eeeeee; vertical-align: top\">x</td>")?
+        assert !xml.contains("<w:tcMar>")
+        assert xml.contains("<w:shd w:val=\"clear\" w:fill=\"eeeeee\"/>")
+        assert xml.contains("<w:vAlign w:val=\"top\"/>")
+        html_to_docx.support.ran(SUITE, 176)
+    }
+}
+
+test "table-cell-padding:185 should not leak a cell padding into a nested table" {
+    provide { std.sys.Host } {
+        let xml = convert_xml("<table><tr><td style=\"padding: 8px\"><table><tr><td>inner</td></tr></table></td></tr></table>")?
+        assert html_to_docx.support.count(xml, "<w:tcMar>")? == 1
+        html_to_docx.support.ran(SUITE, 185)
+    }
+}
+
+test "table-cell-padding:201 should place <w:tcMar> after <w:shd> and before <w:vAlign>" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td colspan=\"2\" style=\"padding: 8px; background-color: #eeeeee; vertical-align: top\">x</td>")?
+        let tc_pr = first_cell_properties(xml)?
+        let grid_span = search_of(tc_pr, r"<w:gridSpan\b")?
+        let shd = search_of(tc_pr, r"<w:shd\b")?
+        let tc_mar = search_of(tc_pr, r"<w:tcMar\b")?
+        let v_align = search_of(tc_pr, r"<w:vAlign\b")?
+        assert grid_span >= 0
+        assert grid_span < shd
+        assert shd < tc_mar
+        assert tc_mar < v_align
+        html_to_docx.support.ran(SUITE, 201)
+    }
+}
+
+test "table-cell-padding:216 should place <w:tcW> and <w:tcBorders> around <w:tcMar> in spec order" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"width: 100px; border: 1px solid red; padding: 8px\">x</td>")?
+        let tc_pr = first_cell_properties(xml)?
+        let tc_w = search_of(tc_pr, r"<w:tcW\b")?
+        let tc_borders = search_of(tc_pr, r"<w:tcBorders\b")?
+        let tc_mar = search_of(tc_pr, r"<w:tcMar\b")?
+        assert tc_w >= 0
+        assert tc_w < tc_borders
+        assert tc_borders < tc_mar
+        html_to_docx.support.ran(SUITE, 216)
+    }
+}
+
+test "table-cell-padding:229 should write <w:tcMar> sides in top, left, bottom, right order" {
+    provide { std.sys.Host } {
+        let xml = convert_cell("<td style=\"padding: 1px 2px 3px 4px\">x</td>")?
+        let tc_mar = match html_to_docx.support.capture(first_cell_properties(xml)?, r"<w:tcMar>([\s\S]*?)</w:tcMar>")? {
+            .Some(m) => m,
+            .None => "",
+        }
+        let sides = html_to_docx.support.groups(tc_mar, r"<w:(top|left|bottom|right)\b", 1)?
+        assert sides == ["top", "left", "bottom", "right"]
+        html_to_docx.support.ran(SUITE, 229)
+    }
+}

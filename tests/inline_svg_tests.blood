@@ -1,0 +1,148 @@
+/// Ported from reference/tests/inline-svg.test.js.
+namespace html_to_docx.inline_svg
+
+priv const SUITE: str = "inline-svg"
+priv const NATIVE: str = r#"{"imageProcessing":{"svgHandling":"native"}}"#
+
+/// `convert({ svg, imageProcessing })` with native SVG handling by default.
+priv fn convert(svg: str, options: str = NATIVE) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(svg, options)?)?
+}
+
+/// `briefs(body, 'wp:extent')`.
+priv fn extents(d: html_to_docx.support.Docx) -> Vec<str> fails { html_to_docx.support.Problem } {
+    d.body()?.briefs("wp:extent")
+}
+
+/// The contents of every word/media/*.svg part, without duplicates, in order.
+priv fn svg_files(d: html_to_docx.support.Docx) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let out: Vec<str> = []
+    for name in d.names() {
+        if !html_to_docx.support.is_match(name, r"^word/media/.+\.svg$")? { continue }
+        let content = d.text(name)?
+        if !out.contains(content) { out.push(content) }
+    }
+    out
+}
+
+/// The messages logged at `level`, in order.
+priv fn messages(d: html_to_docx.support.Docx, level: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in d.logs { if line.level == level { out.push(line.message.clone()) } }
+    out
+}
+
+/// `wrapped(content)`: the outer `<svg>` the file is expected to have.
+priv fn wrapped(content: str) -> str {
+    if content.is_empty() {
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\" />".clone()
+    } else {
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">$content</svg>"
+    }
+}
+
+test "inline-svg:47 the file" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("", ""),
+            ("<g></g><title></title><defs></defs>", "<g></g><title></title><defs></defs>"),
+            ("<path d=\"M0 0\"></path>", "<path d=\"M0 0\" />"),
+            ("<text x=\"1\">a &lt; b &amp; c</text>", "<text x=\"1\">a &lt; b &amp; c</text>"),
+            ("<rect style=\"fill: red; stroke: blue\"/>", "<rect style=\"fill:red;stroke:blue\" />"),
+            ("<!-- note --><g><circle r=\"3\"/></g>", "<g><circle r=\"3\" /></g>"),
+            ("<rect fill=\"\" x=\"0\"/>", "<rect x=\"0\" />"),
+            ("<script>1</script><blink>x</blink><g></g>", "<g></g>"),
+        ]
+        for row in rows {
+            let d = convert("<svg width=\"4\" height=\"4\">${row.0}</svg>")?
+            assert svg_files(d)? == [wrapped(row.1)]
+        }
+        html_to_docx.support.ran(SUITE, 47, rows.len())
+    }
+}
+
+test "inline-svg:66 the size" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("width=\"40\" height=\"20\"", "wp:extent[cx=381000 cy=190500]"),
+            ("width=\"40.7px\" height=\"2in\"", "wp:extent[cx=390525 cy=1828800]"),
+            ("width=\"7\" height=\"9\" style=\"width: auto; height: auto\"", "wp:extent[cx=66675 cy=85725]"),
+        ]
+        for row in rows {
+            let d = convert("<svg ${row.0}><rect/></svg>")?
+            assert extents(d)? == [row.1.clone()]
+        }
+        html_to_docx.support.ran(SUITE, 66, rows.len())
+    }
+}
+
+test "inline-svg:83 draws nothing without a width and a height it can read" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "",
+            "width=\"40\"",
+            "width=\"abc\"",
+            "width=\"0\" height=\"0\"",
+            "viewBox=\"0 0 60 30\"",
+            "width=\"30\" viewBox=\"0 0 60 30\"",
+            "viewBox=\"0 0 60\"",
+            "viewBox=\"a b c d\"",
+            "viewBox=\"0 0 0 -3\"",
+            "style=\"width: 80px; height: 40px\"",
+        ]
+        for size in rows {
+            let d = convert("<svg $size><rect/></svg>")?
+            assert extents(d)? == []
+            let warn = messages(d, "warn")
+            assert warn.len() == 1
+            assert html_to_docx.support.is_match(warn[0], r"^\[BUILDRUN\] Invalid image properties for: data:image/svg\+xml")?
+        }
+        html_to_docx.support.ran(SUITE, 83, rows.len())
+    }
+}
+
+test "inline-svg:99 names everything the sanitizer took out" {
+    provide { std.sys.Host } {
+        let d = convert(
+            "<svg width=\"4\" height=\"4\"><script>1</script><blink>x</blink><rect onclick=\"x\" foo=\"1\"/><a xlink:href=\"vbscript:x\"><text>t</text></a></svg>",
+            r#"{"imageProcessing":{"svgHandling":"native","verboseLogging":true}}"#
+        )?
+        assert messages(d, "warn") == [
+            "[SVG SANITIZER] Blocked dangerous element: <script>",
+            "[SVG SANITIZER] Removed non-whitelisted element: <blink>",
+            "[SVG SANITIZER] Removed event handler: onclick=\"x\"",
+            "[SVG SANITIZER] Removed non-whitelisted attribute: foo=\"1\"",
+            "[SVG SANITIZER] Blocked dangerous protocol in xlink:href: vbscript:x",
+        ]
+        assert messages(d, "log") == [
+            "[CACHE] Initialized LRU cache: 100 entries, 20MB max",
+            "[SVG SANITIZER] Removed 2 unsafe attribute(s) from <rect>",
+            "[SVG SANITIZER] Removed 1 unsafe attribute(s) from <a>",
+            "[SVG SANITIZER] Removed 2 child element(s) from <svg>",
+            "[SVG] Sanitization completed successfully",
+            "[DEBUG] Serialized SVG (96 chars): <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><rect /><a><text>t</text></a></svg>...",
+        ]
+        html_to_docx.support.ran(SUITE, 99)
+    }
+}
+
+test "inline-svg:122 warns of text that reads like a script" {
+    provide { std.sys.Host } {
+        let d = convert(
+            "<svg width=\"4\" height=\"4\"><text>javascript: a language</text></svg>",
+            r#"{"imageProcessing":{"svgHandling":"native","verboseLogging":true}}"#
+        )?
+        assert messages(d, "warn") == [r#"[SVG] Validation warnings: ["Contains javascript: protocol"]"#]
+        html_to_docx.support.ran(SUITE, 122)
+    }
+}
+
+test "inline-svg:133 is silent without it" {
+    provide { std.sys.Host } {
+        let d = convert("<svg width=\"4\" height=\"4\"><script>1</script><rect foo=\"1\"/></svg>")?
+        assert messages(d, "log") == []
+        assert messages(d, "warn") == []
+        assert messages(d, "error") == []
+        html_to_docx.support.ran(SUITE, 133)
+    }
+}

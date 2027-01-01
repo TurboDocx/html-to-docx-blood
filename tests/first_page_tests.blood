@@ -1,0 +1,182 @@
+/// Ported from reference/tests/first-page.test.js.
+namespace html_to_docx.first_page
+
+priv const SUITE: str = "first-page"
+priv const PIXEL: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+
+/// `render(html, options, header, footer)`.
+priv fn render(html: str, options: str, header: Option<str> = .None, footer: Option<str> = .None) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_bands(html, header, options, footer)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `sectPrs(xml)`.
+priv fn sect_prs(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(xml, r"<w:sectPr>[\s\S]*?</w:sectPr>")?
+}
+
+/// `read(name)`: a part's string, or '' when the package has no such part.
+priv fn read(d: html_to_docx.support.Docx, name: str) -> str fails { html_to_docx.support.Problem } {
+    if d.has(name.clone()) { d.text(name)? } else { "" }
+}
+
+/// The one section the JavaScript destructuring expects.
+priv fn nth(sections: Vec<str>, index: u64) -> str fails { html_to_docx.support.Problem } {
+    if index >= sections.len() {
+        fail html_to_docx.support.Problem { message: "no section $index" }
+    }
+    sections[index].clone()
+}
+
+/// `referenceOf(sectPr, kind, type)`.
+priv fn reference_of(sect_pr: str, kind: str, type_: str) -> Option<str> fails { html_to_docx.support.Problem } {
+    let pattern = "<w:${kind}Reference r:id=\"(rId\\d+)\" w:type=\"${type_}\"/>"
+    html_to_docx.support.capture(sect_pr, pattern, 1)?
+}
+
+priv fn required(value: Option<str>, what: str) -> str fails { html_to_docx.support.Problem } {
+    match value {
+        .Some(found) => found.clone(),
+        .None => fail html_to_docx.support.Problem { message: what.clone() },
+    }
+}
+
+/// The part a relationship id names, read.
+priv fn part_of(d: html_to_docx.support.Docx, rels: str, id: str) -> str fails { html_to_docx.support.Problem } {
+    let pattern = "Id=\"${id}\"[^>]*Target=\"([^\"]+)\""
+    let target = required(html_to_docx.support.capture(rels, pattern, 1)?, "no relationship $id")?
+    read(d, "word/${target}")?
+}
+
+/// JavaScript's `text.indexOf(needle)`.
+priv fn index_of_str(text: str, needle: str) -> i64 {
+    let at = std.text.find(text, needle) catch { _ => return -1 }
+    at.to_i64()
+}
+
+/// `paragraphsOf({ rendered, kind, type })`.
+priv fn paragraphs_of(d: html_to_docx.support.Docx, kind: str, type_: str) -> u64 fails { html_to_docx.support.Problem } {
+    let sect_pr = nth(sect_prs(d.document()?)?, 0)?
+    let rels = read(d, "word/_rels/document.xml.rels")?
+    let reference = required(reference_of(sect_pr, kind, type_)?, "no ${kind} ${type_} reference")?
+    let part = part_of(d, rels, reference)?
+    html_to_docx.support.count(part, r"<w:p[ >]")?
+}
+
+test "first-page:39 a different first page gives a one-section document page 1's own header and footer" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize": {"width": 12240, "height": 15840}, "margins": {"top": 1440, "right": 1440, "bottom": 1440, "left": 1440, "header": 720, "footer": 720}, "header": true, "footer": true, "firstPage": {"headerHTML": "<p>Cover</p>", "footerHTML": ""}}"#
+        let d = render("<p>Body</p>", options, .Some("<p>Running</p>"), .Some("<p>Running foot</p>"))?
+        let rels = read(d, "word/_rels/document.xml.rels")?
+        let body = nth(sect_prs(d.document()?)?, 0)?
+        assert body.contains("<w:titlePg/>")
+        let first_header = reference_of(body, "header", "first")?
+        let first_footer = reference_of(body, "footer", "first")?
+        assert part_of(d, rels, required(first_header, "no first header")?)?.contains("Cover")
+        // An empty first footer is a part of its own, so page 1 shows none.
+        assert !part_of(d, rels, required(first_footer, "no first footer")?)?.contains("Running foot")
+        let default_header = required(reference_of(body, "header", "default")?, "no default header")?
+        assert part_of(d, rels, default_header)?.contains("Running")
+        // titlePg follows the page's own setup, as the schema has it.
+        assert index_of_str(body, "<w:pgMar") < index_of_str(body, "<w:titlePg/>")
+        html_to_docx.support.ran(SUITE, 39)
+    }
+}
+
+test "first-page:65 a different first page gives the first section, and no other, the first page" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize": {"width": 12240, "height": 15840}, "margins": {"top": 1440, "right": 1440, "bottom": 1440, "left": 1440, "header": 720, "footer": 720}, "header": true, "footer": true, "sections": [{"orientation": "landscape", "pageSize": {"width": 12240, "height": 15840}, "margins": {"top": 1440, "right": 1440, "bottom": 1440, "left": 1440, "header": 720, "footer": 720}}], "firstPage": {"headerHTML": "<p>Cover</p>", "footerHTML": "<p>Cover foot</p>"}}"#
+        let d = render(
+            "<div data-docx-section=\"0\"><p>One</p></div><p>Two</p>",
+            options,
+            .Some("<p>Running</p>"),
+            .Some("<p>Running foot</p>"),
+        )?
+        let rels = read(d, "word/_rels/document.xml.rels")?
+        let sections = sect_prs(d.document()?)?
+        let first = nth(sections.clone(), 0)?
+        let last = nth(sections, 1)?
+        assert first.contains("<w:titlePg/>")
+        assert index_of_str(first, "<w:pgMar") < index_of_str(first, "<w:titlePg/>")
+        let first_header = required(reference_of(first, "header", "first")?, "no first header")?
+        assert part_of(d, rels, first_header)?.contains("Cover")
+        let first_footer = required(reference_of(first, "footer", "first")?, "no first footer")?
+        assert part_of(d, rels, first_footer)?.contains("Cover foot")
+        assert !last.contains("titlePg")
+        assert !last.contains("w:type=\"first\"")
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "first-page:89 a different first page writes nothing of the kind without it" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize": {"width": 12240, "height": 15840}, "margins": {"top": 1440, "right": 1440, "bottom": 1440, "left": 1440, "header": 720, "footer": 720}, "header": true, "footer": true}"#
+        let d = render("<p>Body</p>", options, .Some("<p>Running</p>"), .Some("<p>Running foot</p>"))?
+        let document = d.document()?
+        assert !document.contains("titlePg")
+        assert !document.contains("w:type=\"first\"")
+        html_to_docx.support.ran(SUITE, 89)
+    }
+}
+
+test "first-page:101 a different first page keeps a picture in the first page's header with its own part, so it is drawn" {
+    provide { std.sys.Host } {
+        let options = "{\"pageSize\":{\"width\":12240,\"height\":15840},\"margins\":{\"top\":1440,\"right\":1440,\"bottom\":1440,\"left\":1440,\"header\":720,\"footer\":720},\"header\":true,\"footer\":true,\"firstPage\":{\"headerHTML\":\"<p><img src=\\\"${PIXEL}\\\" width=\\\"40\\\" height=\\\"20\\\">Cover</p>\",\"footerHTML\":\"\"}}"
+        let d = render("<p>Body</p>", options, .Some("<p>Running</p>"), .Some("<p>Running foot</p>"))?
+        let rels = read(d, "word/_rels/document.xml.rels")?
+        let body = nth(sect_prs(d.document()?)?, 0)?
+        let first_header_id = required(reference_of(body, "header", "first")?, "no first header")?
+        let target = required(
+            html_to_docx.support.capture(rels, "Id=\"${first_header_id}\"[^>]*Target=\"([^\"]+)\"", 1)?,
+            "no header target",
+        )?
+        let part = read(d, "word/${target}")?
+        let embed = required(html_to_docx.support.capture(part, r#"r:embed="([^"]+)""#, 1)?, "no r:embed")?
+        // Its picture's relationship is in its OWN part's rels, not the running header's.
+        let part_rels = read(d, "word/_rels/${target}.rels")?
+        assert html_to_docx.support.is_match(part_rels, "Id=\"${embed}\"[^>]*Target=\"media/")?
+        html_to_docx.support.ran(SUITE, 101)
+    }
+}
+
+test "first-page:130 a different first page writes <w:titlePg/> once when skipFirstHeaderFooter and firstPage are both set" {
+    provide { std.sys.Host } {
+        let options = r#"{"header": true, "skipFirstHeaderFooter": true, "firstPage": {"headerHTML": "<p>Cover</p>"}}"#
+        let d = render("<p>Body</p>", options, .Some("<p>Running</p>"))?
+        let body = nth(sect_prs(d.document()?)?, 0)?
+        assert html_to_docx.support.count(body, r"<w:titlePg/>")? == 1
+        html_to_docx.support.ran(SUITE, 130)
+    }
+}
+
+test "first-page:153 a different first page band HTML minification minifies firstPage.headerHTML like headerHTML" {
+    provide { std.sys.Host } {
+        let pretty = "<div>\n  <p>X</p>\n  <p>Y</p>\n</div>"
+        let running = render("<p>B</p>", r#"{"header": true}"#, .Some(pretty))?
+        let first = render(
+            "<p>B</p>",
+            r#"{"header": true, "firstPage": {"headerHTML": "<div>\n  <p>X</p>\n  <p>Y</p>\n</div>"}}"#,
+        )?
+        let running_count = paragraphs_of(running, "header", "default")?
+        let first_count = paragraphs_of(first, "header", "first")?
+        assert first_count == running_count
+        html_to_docx.support.ran(SUITE, 153)
+    }
+}
+
+test "first-page:165 a different first page band HTML minification minifies firstPage.footerHTML unless skipHTMLMinify is set" {
+    provide { std.sys.Host } {
+        let minified = render(
+            "<p>B</p>",
+            r#"{"footer": true, "firstPage": {"footerHTML": "<div>\n  <p>X</p>\n  <p>Y</p>\n</div>"}}"#,
+        )?
+        let raw = render(
+            "<p>B</p>",
+            r#"{"footer": true, "firstPage": {"footerHTML": "<div>\n  <p>X</p>\n  <p>Y</p>\n</div>"}, "preprocessing": {"skipHTMLMinify": true}}"#,
+        )?
+        let minified_count = paragraphs_of(minified, "footer", "first")?
+        let raw_count = paragraphs_of(raw, "footer", "first")?
+        assert minified_count < raw_count
+        html_to_docx.support.ran(SUITE, 165)
+    }
+}

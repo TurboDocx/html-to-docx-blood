@@ -1,0 +1,161 @@
+/// Ported from reference/tests/css-integration.test.js.
+namespace html_to_docx.css_integration
+
+priv const SUITE: str = "css-integration"
+
+/// `HTMLtoDOCX(html, null, options)`.
+priv fn convert_with(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, options)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `HTMLtoDOCX(html, headerHTML, options, footerHTML)`.
+priv fn convert_bands(body: str, header: str, options: str, footer: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_bands(body, .Some(header.clone()), options, .Some(footer.clone()))?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `names.find((n) => /pattern/.test(n))`.
+priv fn find_part_name(names: Vec<str>, pattern: str) -> str fails { html_to_docx.support.Problem } {
+    for n in names {
+        if html_to_docx.support.is_match(n.clone(), pattern)? { return n.clone() }
+    }
+    fail html_to_docx.support.Problem { message: "no part matches $pattern" }
+}
+
+test "css-integration:15 documentOptions.css colors a matching paragraph run" {
+    provide { std.sys.Host } {
+        let d = convert_with("<p class=\"title\">Quarterly Report</p>", r#"{"css":".title { color: #ff0000; }","deterministicIds":true}"#)?
+        assert d.document()?.contains("<w:color w:val=\"ff0000\"")
+        html_to_docx.support.ran(SUITE, 15)
+    }
+}
+
+test "css-integration:25 type selector from stylesheet applies text-align to a paragraph" {
+    provide { std.sys.Host } {
+        let d = convert_with("<p>Centered</p>", r#"{"css":"p { text-align: center; }","deterministicIds":true}"#)?
+        assert d.document()?.contains("<w:jc w:val=\"center\"")
+        html_to_docx.support.ran(SUITE, 25)
+    }
+}
+
+test "css-integration:35 embedded <style> tag styles the body and does not leak as text" {
+    provide { std.sys.Host } {
+        let d = convert_with("<style>p { color: #00aa00; }</style><p>Body text</p>", r#"{"css":"","deterministicIds":true}"#)?
+        let xml = d.document()?
+        assert xml.contains("<w:color w:val=\"00aa00\"")
+        assert !xml.contains("color: #00aa00")
+        html_to_docx.support.ran(SUITE, 35)
+    }
+}
+
+test "css-integration:45 inline style still overrides a matching stylesheet rule end to end" {
+    provide { std.sys.Host } {
+        let d = convert_with("<p style=\"color: #0000ff;\">Inline wins</p>", r#"{"css":"p { color: #ff0000; }","deterministicIds":true}"#)?
+        assert d.document()?.contains("<w:color w:val=\"0000ff\"")
+        html_to_docx.support.ran(SUITE, 45)
+    }
+}
+
+test "css-integration:55 css applies to header and footer fragments" {
+    provide { std.sys.Host } {
+        let d = convert_bands(
+            "<p>Body</p>",
+            "<p class=\"hdr\">Header</p>",
+            r#"{"css":".hdr { text-align: right; } .ftr { text-align: center; }","header":true,"footer":true,"deterministicIds":true}"#,
+            "<p class=\"ftr\">Footer</p>",
+        )?
+        let names = d.names()
+        let header_name = find_part_name(names.clone(), r"word/header\d*\.xml$")?
+        let footer_name = find_part_name(names, r"word/footer\d*\.xml$")?
+        assert d.text(header_name)?.contains("<w:jc w:val=\"right\"")
+        assert d.text(footer_name)?.contains("<w:jc w:val=\"center\"")
+        html_to_docx.support.ran(SUITE, 55)
+    }
+}
+
+test "css-integration:82 richer CSS properties from a stylesheet render (font, size, background)" {
+    provide { std.sys.Host } {
+        let options = r#"{"css":"\n      .hd {\n        font-family: 'Georgia';\n        font-size: 14pt;\n        color: #ffffff;\n        background-color: #1a3c7a;\n      }\n    ","deterministicIds":true}"#
+        let d = convert_with("<table><tr><th class=\"hd\">Region</th></tr></table>", options)?
+        let xml = d.document()?
+        assert xml.contains("Georgia")
+        assert html_to_docx.support.is_match(xml.clone(), r#"<w:sz w:val="28""#)?
+        assert html_to_docx.support.is_match(xml.clone(), r#"<w:shd[^>]*w:fill="1a3c7a""#)?
+        assert xml.contains("<w:color w:val=\"ffffff\"")
+        html_to_docx.support.ran(SUITE, 82)
+    }
+}
+
+test "css-integration:103 embedded <style> tags apply together with the css option" {
+    provide { std.sys.Host } {
+        let d = convert_with("<style>p { text-align: center; }</style><p>Both</p>", r#"{"css":"p { color: #ff0000; }"}"#)?
+        let xml = d.document()?
+        assert xml.contains("<w:color w:val=\"ff0000\"")
+        assert xml.contains("<w:jc w:val=\"center\"")
+        html_to_docx.support.ran(SUITE, 103)
+    }
+}
+
+test "css-integration:112 embedded <style> tags do nothing without css, as before" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "{}",
+            "{\"browserLayout\":true}",
+        ]
+        for options in rows {
+            let d = convert_with("<style>p { color: #00aa00; }</style><p>Body text</p>", options.clone())?
+            assert !d.document()?.contains("<w:color")
+        }
+        html_to_docx.support.ran(SUITE, 112, rows.len())
+    }
+}
+
+test "css-integration:122 css applies to a page section and its own header" {
+    provide { std.sys.Host } {
+        let options = r#"{"css":"p { text-align: center; }","header":true,"sections":[{"headerHTML":"<p>Section header</p>"}]}"#
+        let d = convert_with("<div data-docx-section=\"0\"><p>Body</p></div>", options)?
+        let parts: Vec<str> = []
+        for name in d.names() {
+            if html_to_docx.support.is_match(name.clone(), r"^word/(document|header\d+)\.xml$")? {
+                parts.push(d.text(name)?)
+            }
+        }
+        let styled_parts: Vec<str> = []
+        for i in 0..parts.len() {
+            if html_to_docx.support.is_match(parts[i].clone(), r">(Body|Section header)<")? {
+                styled_parts.push(parts[i].clone())
+            }
+        }
+        assert styled_parts.len() == 2
+        for xml in styled_parts {
+            assert html_to_docx.support.is_match(xml, r#"<w:jc\b[^>]*val="center""#)?
+        }
+        html_to_docx.support.ran(SUITE, 122)
+    }
+}
+
+test "css-integration:138 a stylesheet value the library cannot read does not turn cells or text black" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            r#"{"css":"\n        td { background: #eeeeee; }\n        .plain { background-color: var(--bg); }\n        p { color: inherit; font-size: calc(1rem + 2px); }\n      ","browserLayout":false,"deterministicIds":true}"#,
+            r#"{"css":"\n        td { background: #eeeeee; }\n        .plain { background-color: var(--bg); }\n        p { color: inherit; font-size: calc(1rem + 2px); }\n      ","browserLayout":true,"deterministicIds":true}"#,
+        ]
+        for options in rows {
+            let d = convert_with("<table><tr><td class=\"plain\">Cell</td></tr></table><p>Text</p>", options.clone())?
+            let xml = d.document()?
+            assert html_to_docx.support.is_match(xml.clone(), r#"<w:shd[^>]*w:fill="eeeeee""#)?
+            assert !xml.contains("000000")
+            assert !xml.contains("<w:sz w:val=\"3\"")
+        }
+        html_to_docx.support.ran(SUITE, 138, rows.len())
+    }
+}
+
+test "css-integration:157 no css option leaves output unchanged (backward compatible)" {
+    provide { std.sys.Host } {
+        let d = convert_with("<p>Plain</p>", r#"{"deterministicIds":true}"#)?
+        assert d.document()?.contains("Plain")
+        html_to_docx.support.ran(SUITE, 157)
+    }
+}

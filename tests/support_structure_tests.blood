@@ -1,0 +1,310 @@
+/// What is structurally wrong with a package: tests/helpers/ooxml-structure.js of v1.25.0.
+namespace html_to_docx.support
+
+/// One fault. `rule` is stable, as `order w:tblPr > w:jc`; `detail` says where.
+@derive(Eq, Show)
+pub struct Violation { pub rule: str, pub detail: str }
+
+priv fn violation(rule: str, detail: str) -> Violation { Violation { rule: rule.clone(), detail: detail.clone() } }
+
+/// An element's children in schema order. `a|b` share one place, and a place ending in `*` repeats.
+priv const SEQUENCES: [(str, str); 46] = [
+    ("w:document", "body"),
+    ("w:body", "p|tbl* sectPr"),
+    ("w:hdr", "p|tbl*"),
+    ("w:ftr", "p|tbl*"),
+    ("w:tbl", "tblPr tblGrid tr*"),
+    ("w:tr", "trPr tc*"),
+    ("w:tc", "tcPr p|tbl*"),
+    ("w:p", "pPr r|hyperlink|fldSimple|m:oMath|m:oMathPara*"),
+    ("w:hyperlink", "r|m:oMath|m:oMathPara*"),
+    ("w:fldSimple", "r*"),
+    ("w:r", "rPr t|br|tab|drawing|fldChar|instrText*"),
+    ("w:rPr", "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath"),
+    ("w:pPr", "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange"),
+    ("w:numPr", "ilvl numId"),
+    ("w:tabs", "tab*"),
+    ("w:pBdr", "top left bottom right between bar"),
+    ("w:tblPr", "tblStyle tblpPr tblOverlap bidiVisual tblStyleRowBandSize tblStyleColBandSize tblW jc tblCellSpacing tblInd tblBorders shd tblLayout tblCellMar tblLook"),
+    ("w:tblGrid", "gridCol*"),
+    ("w:tblBorders", "top left|start bottom right|end insideH insideV"),
+    ("w:tblCellMar", "top left|start bottom right|end"),
+    ("w:trPr", "trHeight|cantSplit|tblHeader*"),
+    ("w:tcPr", "cnfStyle tcW gridSpan hMerge vMerge tcBorders shd noWrap tcMar textDirection tcFitText vAlign hideMark"),
+    ("w:tcBorders", "top left|start bottom right|end insideH insideV tl2br tr2bl"),
+    ("w:tcMar", "top left|start bottom right|end"),
+    ("w:sectPr", "headerReference|footerReference* footnotePr endnotePr type pgSz pgMar paperSrc pgBorders lnNumType pgNumType cols formProt vAlign noEndnote titlePg textDirection bidi rtlGutter docGrid"),
+    ("w:numbering", "abstractNum* num*"),
+    ("w:abstractNum", "nsid multiLevelType tmpl name styleLink numStyleLink lvl*"),
+    ("w:lvl", "start numFmt lvlRestart pStyle isLgl suff lvlText lvlPicBulletId legacy lvlJc pPr rPr"),
+    ("w:num", "abstractNumId lvlOverride*"),
+    ("w:styles", "docDefaults latentStyles style*"),
+    ("w:style", "name aliases basedOn next link autoRedefine hidden uiPriority semiHidden unhideWhenUsed qFormat locked personal personalCompose personalReply rsid pPr rPr tblPr trPr tcPr tblStylePr*"),
+    ("w:fonts", "font*"),
+    ("w:font", "altName panose1 charset family notTrueType pitch sig"),
+    ("w:drawing", "wp:inline|wp:anchor"),
+    ("wp:inline", "extent effectExtent docPr cNvGraphicFramePr a:graphic"),
+    ("wp:anchor", "simplePos positionH positionV extent effectExtent wrapNone|wrapSquare|wrapTight|wrapThrough|wrapTopAndBottom docPr cNvGraphicFramePr a:graphic"),
+    ("a:graphic", "graphicData"),
+    ("a:graphicData", "pic:pic|wps:wsp"),
+    ("pic:pic", "nvPicPr blipFill spPr"),
+    ("pic:nvPicPr", "cNvPr cNvPicPr"),
+    ("pic:blipFill", "a:blip a:srcRect a:stretch"),
+    ("pic:spPr", "a:xfrm a:prstGeom a:noFill|a:solidFill a:ln"),
+    ("wps:wsp", "cNvPr cNvSpPr spPr style txbx bodyPr"),
+    ("wps:spPr", "a:xfrm a:prstGeom a:noFill|a:solidFill a:ln"),
+    ("a:xfrm", "off ext"),
+    ("a:ln", "noFill|solidFill|gradFill|pattFill prstDash|custDash round|bevel|miter headEnd tailEnd"),
+]
+
+/// `element@attribute`, and what its value must look like.
+priv const VALUES: [(str, str); 60] = [
+    ("w:sz@w:val", r"^[1-9]\d*$"),
+    ("w:szCs@w:val", r"^[1-9]\d*$"),
+    ("w:gridCol@w:w", r"^\d+$"),
+    ("w:tblW@w:w", r"^\d+$"),
+    ("w:tcW@w:w", r"^\d+$"),
+    ("w:tblInd@w:w", r"^-?\d+$"),
+    ("w:tblCellSpacing@w:w", r"^\d+$"),
+    ("w:gridSpan@w:val", r"^[1-9]\d*$"),
+    ("w:trHeight@w:val", r"^\d+$"),
+    ("w:ind@w:left", r"^-?\d+$"),
+    ("w:ind@w:right", r"^-?\d+$"),
+    ("w:ind@w:hanging", r"^\d+$"),
+    ("w:spacing@w:before", r"^\d+$"),
+    ("w:spacing@w:after", r"^\d+$"),
+    ("w:spacing@w:line", r"^-?\d+$"),
+    ("w:spacing@w:lineRule", r"^(auto|exact|atLeast)$"),
+    ("w:pgSz@w:w", r"^[1-9]\d*$"),
+    ("w:pgSz@w:h", r"^[1-9]\d*$"),
+    ("w:pgSz@w:orient", r"^(portrait|landscape)$"),
+    ("w:pgMar@w:top", r"^-?\d+$"),
+    ("w:pgMar@w:bottom", r"^-?\d+$"),
+    ("w:pgMar@w:left", r"^\d+$"),
+    ("w:pgMar@w:right", r"^\d+$"),
+    ("w:pgMar@w:header", r"^\d+$"),
+    ("w:pgMar@w:footer", r"^\d+$"),
+    ("w:pgMar@w:gutter", r"^\d+$"),
+    ("w:lnNumType@w:countBy", r"^\d+$"),
+    ("w:lnNumType@w:start", r"^\d+$"),
+    ("w:lnNumType@w:restart", r"^(newPage|newSection|continuous)$"),
+    ("w:ilvl@w:val", r"^[0-8]$"),
+    ("w:numId@w:val", r"^\d+$"),
+    ("w:abstractNumId@w:val", r"^\d+$"),
+    ("w:start@w:val", r"^\d+$"),
+    ("w:tab@w:pos", r"^-?\d+$"),
+    ("w:outlineLvl@w:val", r"^\d$"),
+    ("w:numFmt@w:val", r"^(decimal|decimalZero|upperRoman|lowerRoman|upperLetter|lowerLetter|bullet|none)$"),
+    ("w:color@w:val", r"^(auto|[0-9A-Fa-f]{6})$"),
+    ("w:shd@w:fill", r"^(auto|[0-9A-Fa-f]{6})$"),
+    ("w:u@w:color", r"^(auto|[0-9A-Fa-f]{6})$"),
+    ("w:u@w:val", r"^(single|words|double|thick|dotted|dash|dotDash|dotDotDash|wave|none)$"),
+    ("w:highlight@w:val", r"^(black|blue|cyan|green|magenta|red|yellow|white|darkBlue|darkCyan|darkGreen|darkMagenta|darkRed|darkYellow|darkGray|lightGray|none)$"),
+    ("w:vertAlign@w:val", r"^(baseline|superscript|subscript)$"),
+    ("w:jc@w:val", r"^(left|center|right|both|start|end|distribute)$"),
+    ("w:vAlign@w:val", r"^(top|center|both|bottom)$"),
+    ("w:vMerge@w:val", r"^(restart|continue)$"),
+    ("w:br@w:type", r"^(page|column|textWrapping)$"),
+    ("w:headerReference@r:id", r"^rId[1-9]\d*$"),
+    ("w:footerReference@r:id", r"^rId[1-9]\d*$"),
+    ("w:headerReference@w:type", r"^(default|first|even)$"),
+    ("w:footerReference@w:type", r"^(default|first|even)$"),
+    ("w:hyperlink@r:id", r"^rId[1-9]\d*$"),
+    ("a:blip@r:embed", r"^rId[1-9]\d*$"),
+    ("wp:extent@cx", r"^\d+$"),
+    ("wp:extent@cy", r"^\d+$"),
+    ("wp:docPr@id", r"^[1-9]\d*$"),
+    ("pic:cNvPr@id", r"^[1-9]\d*$"),
+    ("a:ext@cx", r"^\d+$"),
+    ("a:ext@cy", r"^\d+$"),
+    ("a:srgbClr@val", r"^[0-9A-Fa-f]{6}$"),
+    ("a:ln@w", r"^\d+$"),
+]
+
+priv const BORDER_VALUES: [(str, str); 4] = [
+    ("w:val", r"^(nil|none|single|thick|double|dotted|dashed|dotDash|dotDotDash|triple|wave|doubleWave|dashSmallGap|threeDEmboss|threeDEngrave|outset|inset)$"),
+    ("w:sz", r"^\d+$"),
+    ("w:space", r"^\d+$"),
+    ("w:color", r"^(auto|[0-9A-Fa-f]{6})$"),
+]
+
+priv fn is_border(name: str) -> bool {
+    for side in ["top", "left", "start", "bottom", "right", "end", "insideH", "insideV"] { if name == "w:$side" { return true } }
+    false
+}
+
+/// Whether `name` stands at this place of `element`'s sequence.
+priv fn stands_at(element: str, place: str, name: str) -> bool {
+    let prefix = element.split(":")[0].clone()
+    let bare = if place.ends_with("*") { place[0..place.len() - 1].clone() } else { place.clone() }
+    for option in bare.split("|") {
+        let full = if option.contains(":") { option.clone() } else { "$prefix:$option" }
+        if full == name { return true }
+    }
+    false
+}
+
+priv fn order_faults(n: Node, mut out: Vec<str>) {
+    for s in SEQUENCES {
+        if s.0 != n.name { continue }
+        let places = s.1.split(" ")
+        let last: i64 = -1
+        for child in n.children {
+            let at: i64 = -1
+            for i in 0..places.len() {
+                if stands_at(n.name, places[i], child.name) { at = i.to_i64(); break }
+            }
+            if at == -1 { out.push("unexpected ${n.name} > ${child.name}") }
+            else if at < last { out.push("order ${n.name} > ${child.name}") }
+            else if at == last && !places[at.to_u64()].ends_with("*") { out.push("repeated ${n.name} > ${child.name}") }
+            else { last = at }
+        }
+        return
+    }
+}
+
+priv fn has_child(n: Node, name: str) -> bool {
+    for c in n.children { if c.name == name { return true } }
+    false
+}
+
+priv fn content_faults(n: Node, mut out: Vec<str>) {
+    if n.name == "w:tbl" && !has_child(n, "w:tblGrid") { out.push("missing w:tbl > w:tblGrid") }
+    else if n.name == "w:tbl" && !has_child(n, "w:tr") { out.push("missing w:tbl > w:tr") }
+    else if n.name == "w:tr" && !has_child(n, "w:tc") { out.push("missing w:tr > w:tc") }
+    else if n.name == "w:tc" && (n.children.len() == 0 || n.children[n.children.len() - 1].name != "w:p") {
+        out.push("w:tc does not end in w:p")
+    }
+}
+
+priv fn value_faults(n: Node, parent: str, here: str, mut out: Vec<Violation>) fails { Problem } {
+    let owner = if is_border(n.name) { parent } else { n.name }
+    if is_border(n.name) && (parent == "w:pBdr" || parent == "w:tblBorders" || parent == "w:tcBorders") {
+        for rule in BORDER_VALUES {
+            if is_match(n.attr(rule.0) ?? "missing", rule.1)? { continue }
+            let found = match n.attr(rule.0) { .Some(v) => std.json.encode(v), .None => "undefined" }
+            out.push(violation("value $owner@${rule.0}", "$here: $found"))
+        }
+        return
+    }
+    for a in n.attributes {
+        for rule in VALUES {
+            if rule.0 != "${n.name}@${a.name}" || is_match(a.value, rule.1)? { continue }
+            out.push(violation("value $owner@${a.name}", "$here: ${std.json.encode(a.value)}"))
+        }
+    }
+}
+
+priv fn node_faults(n: Node, parent: str, path: str, mut out: Vec<Violation>) fails { Problem } {
+    let here = "$path/${n.name}"
+    let rules: Vec<str> = []
+    order_faults(n, mut rules)
+    content_faults(n, mut rules)
+    for r in rules { out.push(violation(r, here)) }
+    value_faults(n, parent, here, mut out)?
+    for c in n.children { node_faults(c, n.name, here, mut out)? }
+}
+
+/// The values that are not the first of their kind.
+priv fn repeated(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..values.len() {
+        for j in 0..i { if values[j] == values[i] { out.push(values[i].clone()); break } }
+    }
+    out
+}
+
+priv fn relationship_ids(n: Node, mut out: Vec<str>) {
+    for a in n.attributes { if a.name.starts_with("r:") { out.push(a.value.clone()) } }
+    for c in n.children { relationship_ids(c, mut out) }
+}
+
+priv fn part_faults(name: str, root: Node, relationships: Vec<Node>, mut out: Vec<Violation>) fails { Problem } {
+    node_faults(root, "", name, mut out)?
+    for section in root.descendants("w:sectPr") {
+        let kinds: Vec<str> = []
+        for c in section.children {
+            if c.name == "w:headerReference" || c.name == "w:footerReference" { kinds.push("${c.name} ${c.attr("w:type") ?? "undefined"}") }
+        }
+        for k in repeated(kinds) { out.push(violation("repeated w:sectPr reference", k)) }
+    }
+    for id in repeated(root.descendants("wp:docPr").map { d => d.attr("id") ?? "undefined" }) {
+        out.push(violation("repeated wp:docPr@id", "$name: $id"))
+    }
+    let ids: Vec<str> = []
+    relationship_ids(root, mut ids)
+    for id in ids {
+        let known = false
+        for r in relationships { if (r.attr("Id") ?? "") == id { known = true } }
+        if !known { out.push(violation("unresolved relationship", "$name: $id")) }
+    }
+}
+
+priv fn relationship_faults(name: str, root: Node, names: Vec<str>, mut out: Vec<Violation>) fails { Problem } {
+    let folder = capture(name, r"^(.*?)_rels/[^/]+$")? ?? name.clone()
+    for id in repeated(root.children.map { c => c.attr("Id") ?? "undefined" }) {
+        out.push(violation("repeated relationship id", "$name: $id"))
+    }
+    for c in root.children {
+        if (c.attr("TargetMode") ?? "") == "External" { continue }
+        let target = c.attr("Target") ?? "undefined"
+        if !names.contains("$folder$target") { out.push(violation("relationship to a missing part", "$name: $target")) }
+    }
+}
+
+priv fn extension(name: str) -> str {
+    let parts = name.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn content_type_faults(root: Node, names: Vec<str>, mut out: Vec<Violation>) {
+    let extensions = root.descendants("ct:Default").map { d => (d.attr("Extension") ?? "").lower() }
+    let overrides = root.descendants("ct:Override").map { d => d.attr("PartName") ?? "" }
+    for name in names {
+        if name == "[Content_Types].xml" { continue }
+        if overrides.contains("/$name") || extensions.contains(extension(name).lower()) { continue }
+        out.push(violation("no content type for .${extension(name)}", name))
+    }
+    for o in overrides {
+        if o == "/[Content_Types].xml" || !names.contains(o[1..o.len()]) { out.push(violation("content type for a missing part", o)) }
+    }
+}
+
+/// `structuralViolations(buffer)`: everything structurally wrong with the package; empty when sound.
+pub fn Docx.violations(d: Docx) -> Vec<Violation> fails { Problem } {
+    let out: Vec<Violation> = []
+    let names: Vec<str> = []
+    for n in d.names() { if !n.ends_with("/") { names.push(n.clone()) } }
+    let read: Vec<(str, Node)> = []
+    for name in names {
+        if !name.ends_with(".xml") && !name.ends_with(".rels") { continue }
+        let root = d.part(name) catch {
+            Problem { message } => {
+                out.push(violation("not well-formed XML", "$name: $message"))
+                continue
+            }
+        }
+        read.push((name.clone(), move root))
+    }
+    for p in read {
+        if p.0 == "[Content_Types].xml" { content_type_faults(p.1, names, mut out); continue }
+        if p.0.ends_with(".rels") { relationship_faults(p.0, p.1, names, mut out)?; continue }
+        let base = capture(p.0, "([^/]+)$")? ?? ""
+        let rels = "${p.0[0..p.0.len() - base.len()]}_rels/$base.rels"
+        let relationships: Vec<Node> = []
+        for q in read { if q.0 == rels { relationships = q.1.children.clone() } }
+        part_faults(p.0, p.1, relationships, mut out)?
+    }
+    out
+}
+
+/// `assertWellFormedXML(xml, label)`, as a condition: it parses, and no prefix in it is unbound.
+pub fn well_formed(text: str) -> bool {
+    let _ = parse_strict(text) catch { _ => return false }
+    !text.contains("xmlns=\"\"")
+}
+
+/// The regexes of tests/helpers/constants.js.
+pub const PAGE_BREAK_BEFORE: str = r"<w:pageBreakBefore\s*/>"
+pub const PAGE_BREAK_RUN: str = r#"<w:br[^>]*w:type="page"[^>]*/>"#
+pub const PAGE_BREAK_RUN_IN_R: str = r#"<w:r>\s*<w:br[^>]*w:type="page"[^>]*/>\s*</w:r>"#

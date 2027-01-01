@@ -1,0 +1,401 @@
+/// Ported from reference/tests/link-text-decoration.test.js.
+namespace html_to_docx.link_text_decoration
+
+priv const SUITE: str = "link-text-decoration"
+priv const NO_UNDERLINE: str = "<w:u w:val=\"none\"/>"
+priv const LINK_PATTERN: str = r"<w:hyperlink[\s\S]*?</w:hyperlink>"
+priv const RUN_PATTERN: str = r"<w:r>[\s\S]*?</w:r>"
+priv const BLOCK_STYLE: str = "text-decoration:none;color:#ff0000;background-color:#00ff00;font-size:20pt;font-weight:bold;font-style:italic"
+priv const PLAIN_STYLE: str = "text-decoration:none;text-decoration-line:none;background:#00ff00;font-size:20pt;font-weight:bold;font-style:italic"
+
+/// `link(style, content = 'x')`.
+priv fn link(style: str, content: str = "x") -> str {
+    if style.is_empty() {
+        "<a href=\"https://a.co\">${content}</a>"
+    } else {
+        "<a href=\"https://a.co\" style=\"${style}\">${content}</a>"
+    }
+}
+
+/// `places[name](a)`.
+priv fn place(index: u64, a: str) -> str fails { html_to_docx.support.Problem } {
+    match index {
+        0 => "<p>before ${a} after</p>",
+        1 => "<ol><li>before ${a}<ul><li>in ${a}</li></ul></li></ol>",
+        2 => "<table><tr><th><p>${a}</p></th><td><p>before ${a}</p></td></tr></table>",
+        3 => "<h2>before ${a}</h2>",
+        4 => "<div style=\"color:#333333;font-size:2em;font-weight:bold;text-decoration:none\"><p>p ${a}</p></div>",
+        _ => fail html_to_docx.support.Problem { message: "no place $index" },
+    }
+}
+
+/// `blockPlaces[name](a)`.
+priv fn block_place(index: u64, a: str) -> str fails { html_to_docx.support.Problem } {
+    match index {
+        0 => a.clone(),
+        1 => "<ul><li>${a}</li></ul>",
+        2 => "<table><tr><td>before ${a}</td></tr></table>",
+        3 => "<div style=\"font-size:2em\">text ${a}</div>",
+        _ => fail html_to_docx.support.Problem { message: "no block place $index" },
+    }
+}
+
+/// `the background of %s` wrapper of line 135.
+priv fn readable_place(index: u64, a: str) -> str fails { html_to_docx.support.Problem } {
+    match index {
+        0 => "<table><tr><td bgcolor=\"#0b5cff\"><p>a ${a}</p></td></tr></table>",
+        1 => "<div style=\"background-color:#0b5cff\"><p>a ${a}</p></div>",
+        2 => "<p style=\"background-color:#fafafa\">a ${a}</p>",
+        _ => fail html_to_docx.support.Problem { message: "no readable place $index" },
+    }
+}
+
+/// `render(html, browserLayout = true)`: [document, header, footer].
+priv fn render(html: str, browser_layout: bool = true) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let options = if browser_layout {
+        r#"{"header": true, "footer": true, "browserLayout": true}"#
+    } else {
+        r#"{"header": true, "footer": true, "browserLayout": false}"#
+    }
+    let input = html_to_docx.support.html_bands(html, .Some(html.clone()), options, .Some(html.clone()))?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    [d.document()?, d.text("word/header1.xml")?, d.text("word/footer1.xml")?]
+}
+
+/// `linksOf(xml)`; a part without a link is an error, as `null.forEach` is in JavaScript.
+priv fn links_of(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let found = html_to_docx.support.matches(xml, LINK_PATTERN)?
+    if found.len() == 0 { fail html_to_docx.support.Problem { message: "no hyperlink in part" } }
+    found
+}
+
+/// `withoutLinks(xml)`.
+priv fn without_links(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let out = ""
+    let at = 0u64
+    for found in html_to_docx.support.matches(xml, LINK_PATTERN)? {
+        let gap = xml.find_from(found, at) catch { _ => continue }
+        out.push(xml[at..gap])
+        at = gap + found.len()
+    }
+    out.push(xml[at..xml.len()])
+    out
+}
+
+/// `expect(a).toStrictEqual(b)` for two arrays of part strings.
+priv fn assert_same_parts(a: Vec<str>, b: Vec<str>) {
+    assert a.len() == b.len()
+    for i in 0..a.len() { assert a[i] == b[i] }
+}
+
+/// One `hyperlink` of the first link, or a failure.
+priv fn first_link(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let found = links_of(xml)?
+    found[0].clone()
+}
+
+test "link-text-decoration:61 %s is written on the runs of the link, in the body, header and footer" {
+    provide { std.sys.Host } {
+        let styles: Vec<(str, str)> = [
+            ("text-decoration:none", NO_UNDERLINE),
+            ("text-decoration: NONE", NO_UNDERLINE),
+            ("text-decoration-line:none", NO_UNDERLINE),
+            ("color:#ff0000", "<w:color w:val=\"ff0000\"/>"),
+            ("color:rgb(0, 128, 0)", "<w:color w:val=\"008000\"/>"),
+            ("background-color:yellow", "w:fill=\"ffff00\""),
+            ("background:#00ff00", "w:fill=\"00ff00\""),
+            ("font-weight:bold", "<w:b/>"),
+            ("font-style:italic", "<w:i/>"),
+            ("font-size:20pt", "<w:sz w:val=\"40\"/>"),
+        ]
+        let rows: u64 = 0
+        for p in 0..5u64 {
+            for row in styles.clone() {
+                let parts = render(place(p, link(row.0.clone()))?)?
+                let plain = render(place(p, link(""))?)?
+                for i in 0..parts.len() {
+                    for hyperlink in links_of(parts[i].clone())? {
+                        assert hyperlink.contains(row.1.clone())
+                    }
+                    assert without_links(parts[i].clone())? == without_links(plain[i].clone())?
+                }
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 61, rows)
+    }
+}
+
+test "link-text-decoration:99 %s changes nothing" {
+    provide { std.sys.Host } {
+        let styles: Vec<str> = [
+            "text-decoration:inherit",
+            "text-decoration:initial",
+            "text-decoration:unset",
+            "text-decoration:none !important",
+            "text-decoration:line-through",
+            "text-decoration:underline wavy red",
+            "background:none",
+            "background:url(a.png#ffffff)",
+            "background-color:transparent",
+            "color:red !important",
+            "color:inherit",
+            "color:currentcolor",
+            "color:rgb(1,2,3) x",
+            "font-size:2em",
+            "font-size:150%",
+            "font-size:larger",
+            "font-size:0pt",
+            "font-size:99999pt",
+            "font-size:12ptx",
+            "font-weight:inherit",
+            "font-style:unset",
+            "margin:10px;padding:4px;display:block;width:50%",
+        ]
+        let rows: u64 = 0
+        for p in 0..5u64 {
+            for style in styles.clone() {
+                let styled = render(place(p, link(style.clone()))?)?
+                let plain = render(place(p, link(""))?)?
+                assert_same_parts(styled, plain)
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 99, rows)
+    }
+}
+
+test "link-text-decoration:106 a link without a style is as it was, whatever is around it" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for p in 0..5u64 {
+            let parts = render(place(p, link(""))?)?
+            let xml = parts[0].clone()
+            for hyperlink in links_of(xml)? { assert !hyperlink.contains(NO_UNDERLINE) }
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 106, rows)
+    }
+}
+
+test "link-text-decoration:125 %s is not read" {
+    provide { std.sys.Host } {
+        let styles: Vec<str> = [
+            "background:linear-gradient(#06f,#03c);color:#fff",
+            "background-image:url(a.png);color:white",
+            "background:#0b5cff none repeat scroll 0 0;color:#fff",
+            "background-color:rgba(11,92,255,1);color:#ffffff",
+            "background-color:var(--b);color:#ffcc00",
+            "color:#fff",
+            "color:#fff;text-decoration:none;font-weight:bold",
+            "background-color:#0000ee;color:#ffffff !important",
+            "background:#0b5cff;color:var(--w)",
+        ]
+        let rows: u64 = 0
+        for style in styles.clone() {
+            let styled = render("<p>a ${link(style.clone())}</p>")?
+            let plain = render("<p>a ${link("")}</p>")?
+            assert_same_parts(styled, plain)
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 125, rows)
+    }
+}
+
+test "link-text-decoration:135 white is not read on the background of %s" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for p in 0..3u64 {
+            let styled = render(readable_place(p, link("color:#fff"))?)?
+            let plain = render(readable_place(p, link(""))?)?
+            assert_same_parts(styled, plain)
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 135, rows)
+    }
+}
+
+test "link-text-decoration:146 white is read on %s" {
+    provide { std.sys.Host } {
+        let htmls: Vec<str> = [
+            "<p>a ${link("color:#fff;background-color:#0b5cff")}</p>",
+            "<p style=\"background-color:#0b5cff\">a ${link("color:#fff")}</p>",
+        ]
+        let rows: u64 = 0
+        for html in htmls.clone() {
+            let parts = render(html)?
+            let hyperlink = first_link(parts[0].clone())?
+            assert hyperlink.contains("<w:color w:val=\"ffffff\"/>")
+            assert hyperlink.contains("w:fill=\"0b5cff\"")
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 146, rows)
+    }
+}
+
+test "link-text-decoration:152 a dark color is read without a background" {
+    provide { std.sys.Host } {
+        let parts = render("<p>a ${link("color:red;background:none")}</p>")?
+        let hyperlink = first_link(parts[0].clone())?
+        assert hyperlink.contains("<w:color w:val=\"ff0000\"/>")
+        html_to_docx.support.ran(SUITE, 152)
+    }
+}
+
+test "link-text-decoration:158 a color out of range is not read" {
+    provide { std.sys.Host } {
+        let styled = render("<p>a ${link("color:rgb(999,999,999)")}</p>")?
+        let plain = render("<p>a ${link("")}</p>")?
+        assert_same_parts(styled, plain)
+        html_to_docx.support.ran(SUITE, 158)
+    }
+}
+
+test "link-text-decoration:164 a style that names no property changes nothing" {
+    provide { std.sys.Host } {
+        let styled = render("<p>a ${link("undefined:none")}</p>")?
+        let plain = render("<p>a ${link("")}</p>")?
+        assert_same_parts(styled, plain)
+        html_to_docx.support.ran(SUITE, 164)
+    }
+}
+
+test "link-text-decoration:170 the strike around a link comes before its underline, or Word would drop it" {
+    provide { std.sys.Host } {
+        let parts = render("<p style=\"text-decoration:line-through\">a ${link("text-decoration:none", "<b>x</b>")}</p>")?
+        let hyperlink = first_link(parts[0].clone())?
+        assert html_to_docx.support.is_match(hyperlink, r#"<w:strike [^>]*>\s*<w:u w:val="none"/>"#)?
+        html_to_docx.support.ran(SUITE, 170)
+    }
+}
+
+test "link-text-decoration:177 the later of text-decoration and text-decoration-line decides" {
+    provide { std.sys.Host } {
+        let off_parts = render("<p>${link("text-decoration-line:underline;text-decoration:none")}</p>")?
+        let off = off_parts[0].clone()
+        let on_parts = render("<p>${link("text-decoration:none;text-decoration-line:underline")}</p>")?
+        let on = on_parts[0].clone()
+        assert off.contains(NO_UNDERLINE)
+        assert !on.contains(NO_UNDERLINE)
+        html_to_docx.support.ran(SUITE, 177)
+    }
+}
+
+test "link-text-decoration:203 the underline of %s stays, and is the only one" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "<p>${link("text-decoration:none", "<u>x</u>")}</p>",
+            "<p>${link("text-decoration:none", "<span style=\"text-decoration:underline\">x</span>")}</p>",
+            "<p><span style=\"text-decoration:underline\">${link("text-decoration:none")}</span></p>",
+            "<p><span style=\"text-decoration:red\">${link("text-decoration:none")}</span></p>",
+        ]
+        for html in rows.clone() {
+            let parts = render(html)?
+            let hyperlink = first_link(parts[0].clone())?
+            assert html_to_docx.support.count(hyperlink, "<w:u ")? == 1
+            assert !hyperlink.contains(NO_UNDERLINE)
+        }
+        html_to_docx.support.ran(SUITE, 203, rows.len())
+    }
+}
+
+test "link-text-decoration:211 an <ins>, which has no underline of its own here, keeps the underline of the link" {
+    provide { std.sys.Host } {
+        let parts = render("<p>${link("text-decoration:none", "<ins>x</ins>")}</p>")?
+        let hyperlink = first_link(parts[0].clone())?
+        assert !hyperlink.contains("<w:u ")
+        html_to_docx.support.ran(SUITE, 211)
+    }
+}
+
+test "link-text-decoration:217 text in the link that is not underlined either way keeps the switch" {
+    provide { std.sys.Host } {
+        let parts = render("<p>${link("text-decoration:none;color:#ff0000", "a<b>b</b><span style=\"color:#0000ff\">c</span>")}</p>")?
+        let hyperlink = first_link(parts[0].clone())?
+        let runs = html_to_docx.support.matches(hyperlink, RUN_PATTERN)?
+        assert runs.len() == 3
+        for run in runs.clone() {
+            assert html_to_docx.support.count(run.clone(), "<w:u ")? == 1
+            assert run.contains(NO_UNDERLINE)
+        }
+        assert runs[1].contains("<w:color w:val=\"ff0000\"/>")
+        assert runs[2].contains("<w:color w:val=\"0000ff\"/>")
+        html_to_docx.support.ran(SUITE, 217)
+    }
+}
+
+test "link-text-decoration:233 the style ends with the link" {
+    provide { std.sys.Host } {
+        let parts = render("<p>${link("text-decoration:none;color:#ff0000")} after</p>")?
+        let xml = parts[0].clone()
+        let pieces = xml.split("</w:hyperlink>")
+        if pieces.len() < 2 { fail html_to_docx.support.Problem { message: "no closing hyperlink" } }
+        let after_link = pieces[1].clone()
+        assert !after_link.contains(NO_UNDERLINE)
+        assert !after_link.contains("ff0000")
+        html_to_docx.support.ran(SUITE, 233)
+    }
+}
+
+test "link-text-decoration:243 in %s, has what its style asks for" {
+    provide { std.sys.Host } {
+        let expected: Vec<str> = [
+            NO_UNDERLINE,
+            "<w:color w:val=\"ff0000\"/>",
+            "w:fill=\"00ff00\"",
+            "<w:sz w:val=\"40\"/>",
+            "<w:b/>",
+            "<w:i/>",
+        ]
+        let rows: u64 = 0
+        for p in 0..4u64 {
+            let parts = render(block_place(p, link(BLOCK_STYLE))?)?
+            for xml in parts.clone() {
+                let hyperlink = first_link(xml)?
+                for e in expected.clone() {
+                    assert hyperlink.split(e.clone()).len() == 2
+                }
+            }
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 243, rows)
+    }
+}
+
+test "link-text-decoration:269 %s changes nothing in %s" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for p in 0..5u64 {
+            let styled = render(place(p, link(PLAIN_STYLE))?, false)?
+            let plain = render(place(p, link(""))?, false)?
+            assert_same_parts(styled, plain)
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 269, rows)
+    }
+}
+
+test "link-text-decoration:276 has no underline switch in %s" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for p in 0..4u64 {
+            let parts = render(block_place(p, link(PLAIN_STYLE))?, false)?
+            for xml in parts.clone() { assert !xml.contains("w:val=\"none\"") }
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 276, rows)
+    }
+}
+
+test "link-text-decoration:282 text-decoration: inherit around none is struck and underlined, as it was" {
+    provide { std.sys.Host } {
+        let parts = render(
+            "<p><span style=\"text-decoration:underline line-through\"><span style=\"text-decoration:inherit\"><span style=\"text-decoration:none\">x</span></span></span></p>",
+            false,
+        )?
+        let xml = parts[0].clone()
+        assert xml.contains("<w:strike w:val=\"true\"/>")
+        assert html_to_docx.support.is_match(xml, r#"<w:u w:val="single""#)?
+        html_to_docx.support.ran(SUITE, 282)
+    }
+}

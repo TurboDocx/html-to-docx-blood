@@ -1,0 +1,267 @@
+/// Ported from reference/tests/vdom-node.test.js.
+namespace html_to_docx.vdom_node
+
+priv const SUITE: str = "vdom-node"
+
+priv fn undefined_value() -> std.json.Value {
+    .Object {
+        keys: std.buf.one("$$undefined"),
+        values: std.buf.one(.Bool { value: true }),
+    }
+}
+
+priv fn value_list(items: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for item in items { std.buf.push(mut b, item.clone()) }
+    .List { items: b }
+}
+
+priv fn call_value(name: str, args: std.json.Value) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.call_value(SUITE, name, args)?
+}
+
+priv fn call(name: str, args: str) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.call(SUITE, name, args)?
+}
+
+/// `new VNode(...)`, returning the constructed value.
+priv fn vnode_out(args: Vec<std.json.Value>) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    call_value("vdom.VNode", value_list(args))?.out
+}
+
+/// `new VNode(...)` with the arguments already written as JSON.
+priv fn vnode_json(args: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    call("vdom.VNode", args)?.out
+}
+
+priv fn vtext_json(args: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    call("vdom.VText", args)?.out
+}
+
+/// The fields of a VNode's encoded value.
+priv fn vnode_of(out: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(out, "$$vnode")?
+}
+
+priv fn is_vnode_of(value: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    call_value("vdom.isVNode", value_list([value.clone()]))?.out
+}
+
+priv fn is_vtext_of(value: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    call_value("vdom.isVText", value_list([value.clone()]))?.out
+}
+
+priv fn is_undefined(v: std.json.Value) -> bool {
+    match v.get_view("$$undefined") {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn is_falsy(v: std.json.Value) -> bool {
+    if is_undefined(v) { return true }
+    match v {
+        .Null => true,
+        .Bool { value } => !value,
+        .Str { value } => value.is_empty(),
+        .Number { value } => value.text == "0",
+        _ => false,
+    }
+}
+
+test "vdom-node:15 fills in what it is not given" {
+    provide { std.sys.Host } {
+        let v = vnode_of(vnode_json(r#"["p"]"#)?)?
+        assert html_to_docx.support.str_field(v, "tagName")? == "p"
+        assert html_to_docx.support.field(v, "properties")? == html_to_docx.support.json("{}")?
+        assert html_to_docx.support.field(v, "children")? == html_to_docx.support.json("[]")?
+        assert is_undefined(html_to_docx.support.field(v, "key")?)
+        assert html_to_docx.support.field(v, "namespace")? == .Null
+        assert html_to_docx.support.field(v, "count")?.as_u64() == .Some(0)
+        assert html_to_docx.support.field(v, "hasWidgets")?.as_bool() == .Some(false)
+        assert html_to_docx.support.field(v, "hasThunks")?.as_bool() == .Some(false)
+        assert is_undefined(html_to_docx.support.field(v, "hooks")?)
+        assert html_to_docx.support.field(v, "descendantHooks")?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 15)
+    }
+}
+
+test "vdom-node:30 keeps a key as text, and a namespace only if it is text" {
+    provide { std.sys.Host } {
+        let a = vnode_of(vnode_json(r#"["p",{},[],0,"urn:x"]"#)?)?
+        assert html_to_docx.support.field(a, "key")?.as_str() == .Some("0")
+        assert html_to_docx.support.field(a, "namespace")?.as_str() == .Some("urn:x")
+        let b = vnode_of(vnode_json(r#"["p",{},[],null,7]"#)?)?
+        assert is_undefined(html_to_docx.support.field(b, "key")?)
+        assert html_to_docx.support.field(b, "namespace")? == .Null
+        html_to_docx.support.ran(SUITE, 30)
+    }
+}
+
+test "vdom-node:35 counts every node under it" {
+    provide { std.sys.Host } {
+        let a = vtext_json(r#"["a"]"#)?
+        let b = vtext_json(r#"["b"]"#)?
+        let inner = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([a, b]),
+        ])?
+        let c = vtext_json(r#"["c"]"#)?
+        let outer = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([inner, c]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(outer)?, "count")?.as_u64() == .Some(4)
+        html_to_docx.support.ran(SUITE, 35)
+    }
+}
+
+test "vdom-node:40 collects the properties that can be unhooked" {
+    provide { std.sys.Host } {
+        let properties = html_to_docx.support.json(r#"{"both":{"$proto":{"hook":{"$function":true},"unhook":{"$function":true}}},"only":{"$proto":{"hook":{"$function":true}}},"plain":{"hook":{"$function":true},"unhook":{"$function":true}},"text":"x","none":null}"#)?
+        let node = vnode_of(vnode_out([
+            html_to_docx.support.text_value("div"),
+            properties.clone(),
+            undefined_value(),
+        ])?)?
+        let hooks = html_to_docx.support.field(node, "hooks")?
+        match hooks {
+            .Object { keys, values } => {
+                assert keys.len() == 1
+                assert keys[0] == "both"
+                assert values[0] == html_to_docx.support.field(properties, "both")?
+            }
+            _ => assert false,
+        }
+        let inherited = vnode_of(vnode_out([
+            html_to_docx.support.text_value("div"),
+            html_to_docx.support.json(r#"{"$proto":{"inherited":{"$proto":{"hook":{"$function":true},"unhook":{"$function":true}}}}}"#)?,
+            undefined_value(),
+        ])?)?
+        assert is_undefined(html_to_docx.support.field(inherited, "hooks")?)
+        html_to_docx.support.ran(SUITE, 40)
+    }
+}
+
+test "vdom-node:51 says whether anything under it has hooks" {
+    provide { std.sys.Host } {
+        let hooked = vnode_out([
+            html_to_docx.support.text_value("div"),
+            html_to_docx.support.json(r#"{"on":{"$proto":{"hook":{"$function":true},"unhook":{"$function":true}}}}"#)?,
+            undefined_value(),
+        ])?
+        assert html_to_docx.support.field(vnode_of(hooked)?, "descendantHooks")?.as_bool() == .Some(false)
+        let empty = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            undefined_value(),
+        ])?
+        let parent = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([hooked, empty]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(parent)?, "descendantHooks")?.as_bool() == .Some(true)
+        let grand = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([parent]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(grand)?, "descendantHooks")?.as_bool() == .Some(true)
+        let fresh_empty = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            undefined_value(),
+        ])?
+        let wrapper = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([fresh_empty]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(wrapper)?, "descendantHooks")?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 51)
+    }
+}
+
+test "vdom-node:60 says whether it holds a widget that can be destroyed" {
+    provide { std.sys.Host } {
+        let widget = html_to_docx.support.json(r#"{"type":"Widget","destroy":{"$function":true}}"#)?
+        let parent = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([widget.clone(), widget]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(parent)?, "hasWidgets")?.as_bool() == .Some(true)
+        let wrapper = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([parent.clone(), parent]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(wrapper)?, "hasWidgets")?.as_bool() == .Some(true)
+        let plain = html_to_docx.support.json(r#"{"type":"Widget"}"#)?
+        let only = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([plain]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(only)?, "hasWidgets")?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 60)
+    }
+}
+
+test "vdom-node:67 says whether it holds a thunk" {
+    provide { std.sys.Host } {
+        let thunk = html_to_docx.support.json(r#"{"type":"Thunk"}"#)?
+        let parent = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([thunk.clone(), thunk]),
+        ])?
+        let p = vnode_of(parent)?
+        assert html_to_docx.support.field(p, "hasThunks")?.as_bool() == .Some(true)
+        assert html_to_docx.support.field(p, "hasWidgets")?.as_bool() == .Some(false)
+        let wrapper = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([parent.clone(), parent]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(wrapper)?, "hasThunks")?.as_bool() == .Some(true)
+        let mixed = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            value_list([.Null, html_to_docx.support.text_value("text")]),
+        ])?
+        assert html_to_docx.support.field(vnode_of(mixed)?, "hasThunks")?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 67)
+    }
+}
+
+test "vdom-node:76 tell the two apart" {
+    provide { std.sys.Host } {
+        let node = vnode_out([
+            html_to_docx.support.text_value("div"),
+            undefined_value(),
+            undefined_value(),
+        ])?
+        let text = vtext_json("[12]")?
+        assert html_to_docx.support.str_field(text, "$$vtext")? == "12"
+        assert is_vnode_of(node.clone())?.as_bool() == .Some(true)
+        assert is_vnode_of(text.clone())?.as_bool() == .Some(false)
+        assert is_vtext_of(node)?.as_bool() == .Some(false)
+        assert is_vtext_of(text)?.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 76)
+    }
+}
+
+test "vdom-node:88 are not true of %p" {
+    provide { std.sys.Host } {
+        let values: Vec<std.json.Value> = [.Null, undefined_value()]
+        for value in values {
+            assert is_falsy(is_vnode_of(value.clone())?)
+            assert is_falsy(is_vtext_of(value)?)
+        }
+        html_to_docx.support.ran(SUITE, 88, values.len())
+    }
+}

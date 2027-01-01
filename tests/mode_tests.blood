@@ -1,0 +1,7 @@
+/// What `support.convert` runs. `tools/verify.mjs` rewrites this file in a scratch copy, so never
+/// edit it by hand: `Oracle` answers from the recordings of v1.25.0, `Live` runs the port.
+namespace html_to_docx.support
+
+pub enum Mode { Oracle, Live }
+
+pub fn mode() -> Mode { .Oracle }

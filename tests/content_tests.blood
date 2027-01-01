@@ -1,0 +1,766 @@
+/// Ported from reference/tests/content.test.js.
+namespace html_to_docx.content
+
+priv const SUITE: str = "content"
+// The settings every paragraph has when nothing asks for more.
+priv const PLAIN: str = "pPr{spacing[lineRule=auto]}"
+priv const BROWSER: str = r#"{"browserLayout":true}"#
+
+priv fn picture() -> str {
+    "<img src=\"${html_to_docx.support.png_url(20, 10)}\">"
+}
+
+/// `convert({ html, options, name })` through `render`: the named descendants, or the body's blocks.
+priv fn convert_blocks(body: str, options: str = "{}") -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+    let b = d.body()?
+    let out: Vec<str> = []
+    if b.children.len() > 1 {
+        for i in 0..b.children.len() - 1 { out.push(b.children[i].brief()) }
+    }
+    out
+}
+
+priv fn convert_named(body: str, name: str, options: str = "{}") -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+    d.body()?.briefs(name)
+}
+
+priv fn render_docx(body: str, options: str = "{}") -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+priv fn first_node(nodes: Vec<html_to_docx.support.Node>, what: str) -> html_to_docx.support.Node fails { html_to_docx.support.Problem } {
+    if nodes.len() == 0 { fail html_to_docx.support.Problem { message: "no $what" } }
+    nodes[0].clone()
+}
+
+priv fn int_attr(n: html_to_docx.support.Node, name: str) -> i64 fails { html_to_docx.support.Problem } {
+    match n.attr(name) {
+        .Some(v) => std.num.parse_i64(v) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $v" } },
+        .None => fail html_to_docx.support.Problem { message: "missing attribute $name" },
+    }
+}
+
+priv fn list_item(level: u64, list: u64, runs: str) -> str {
+    "p{pPr{numPr{ilvl[val=${level}] numId[val=${list}]} spacing[lineRule=auto]} ${runs}}"
+}
+
+priv fn continued_p(runs: str) -> str {
+    "p{pPr{spacing[lineRule=auto] ind[left=1080 hanging=0]} ${runs}}"
+}
+
+/// `borders({ size, color })`, with the trailing space the JavaScript template gives it.
+priv fn table_borders(size: str, color: str = "000000") -> str {
+    let sides: Vec<str> = []
+    for side in ["top", "bottom", "left", "right"] {
+        sides.push("${side}[val=single sz=${size} space=0 color=${color}]")
+    }
+    let inner = std.text.join(sides, " ")
+    "tblBorders{$inner} "
+}
+
+// ---------------------------------------------------------------- inline elements
+
+priv struct InlineRow { layout: str, html: str, run: str, options: str }
+
+test "content:50 inline elements default layout: <mark>a</mark>" {
+    provide { std.sys.Host } {
+        let cases: Vec<(str, str)> = [
+            ("<mark>a</mark>", "r{rPr t\"a\"}"),
+            ("<code>a</code>", "r{rPr t\"a\"}"),
+            ("<ins>a</ins>", "r{rPr t\"a\"}"),
+            ("<sub>a</sub>", "r{rPr{vertAlign[val=subscript]} t\"a\"}"),
+            ("<sup>a</sup>", "r{rPr{vertAlign[val=superscript]} t\"a\"}"),
+            ("<del>a</del>", "r{rPr{strike[val=true]} t\"a\"}"),
+            ("<s>a</s>", "r{rPr{strike[val=true]} t\"a\"}"),
+            ("<u>a</u>", "r{rPr{u[val=single]} t\"a\"}"),
+            ("<i>a</i>", "r{rPr{i} t\"a\"}"),
+            ("<em>a</em>", "r{rPr{i} t\"a\"}"),
+            ("<b>a</b>", "r{rPr{b} t\"a\"}"),
+            ("<strong>a</strong>", "r{rPr{b} t\"a\"}"),
+            ("<br>", "r{rPr br[type=textWrapping]}"),
+            ("<kbd>a</kbd>", "r{rPr}"),
+            ("<small>a</small>", "r{rPr}"),
+            ("<q>a</q>", "r{rPr}"),
+            ("<unknown>a</unknown>", "r{rPr}"),
+        ]
+        let rows: Vec<InlineRow> = []
+        for c in cases.clone() {
+            rows.push(InlineRow { layout: "default layout", html: c.0.clone(), run: c.1.clone(), options: "{}" })
+        }
+        for c in cases {
+            rows.push(InlineRow { layout: "browserLayout", html: c.0.clone(), run: c.1.clone(), options: BROWSER })
+        }
+        for row in rows {
+            let _ = row.layout
+            let found = convert_blocks("<p>x${row.html}y</p>", row.options)?
+            assert found == ["p{${PLAIN} r{rPr t\"x\"} ${row.run} r{rPr t\"y\"}}"]
+        }
+        html_to_docx.support.ran(SUITE, 50, rows.len())
+    }
+}
+
+test "content:56 inline elements adds up the styles of nested spans" {
+    provide { std.sys.Host } {
+        let found = convert_blocks("<p><span style=\"color: red\">a<span style=\"background: yellow\">b</span><br></span></p>")?
+        assert found == ["p{${PLAIN} r{rPr{color[val=ff0000]} t\"a\"} r{rPr{color[val=ff0000] shd[val=clear fill=ffff00]} t\"b\"} r{rPr{color[val=ff0000]} br[type=textWrapping]}}"]
+        html_to_docx.support.ran(SUITE, 56)
+    }
+}
+
+test "content:66 inline elements goes through a span inside a strong" {
+    provide { std.sys.Host } {
+        let found = convert_blocks("<p><strong>a<span>b<i>c</i></span><span></span></strong></p>")?
+        assert found == ["p{${PLAIN} r{rPr{b} t\"a\"} r{rPr{b} t\"b\"} r{rPr{b i} t\"c\"}}"]
+        html_to_docx.support.ran(SUITE, 66)
+    }
+}
+
+// ---------------------------------------------------------------- inline styles of a paragraph
+
+test "content:79 inline styles of a paragraph text-align: justify" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("text-align: justify", "spacing[lineRule=auto] jc[val=both]"),
+            ("text-align: right", "spacing[lineRule=auto] jc[val=right]"),
+            ("text-align: end", "spacing[lineRule=auto]"),
+            ("vertical-align: bogus", "spacing[lineRule=auto]"),
+        ]
+        for row in rows {
+            let found = convert_named("<p style=\"${row.0}\">a</p>", "w:pPr")?
+            assert found == ["pPr{${row.1}}"]
+        }
+        html_to_docx.support.ran(SUITE, 79, rows.len())
+    }
+}
+
+test "content:90 inline styles of a paragraph text-transform: uppercase" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("text-transform: uppercase", "HELLO WORLD"),
+            ("text-transform: lowercase", "hello world"),
+            ("text-transform: capitalize", "Hello World"),
+            ("text-transform: none", "hello World"),
+        ]
+        for row in rows {
+            let found = convert_named("<p style=\"${row.0}\">hello World</p>", "w:t")?
+            assert found == ["t\"${row.1}\""]
+        }
+        html_to_docx.support.ran(SUITE, 90, rows.len())
+    }
+}
+
+test "content:109 inline styles of a paragraph browserLayout: font-weight: 300" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("font-weight: 300", "rPr{b[val=0]}"),
+            ("font-weight: lighter", "rPr{b[val=0]}"),
+            ("font-weight: 700", "rPr{b}"),
+            ("font-weight: 0", "rPr"),
+            ("font-weight: bogus", "rPr"),
+            ("font-style: oblique", "rPr{i}"),
+            ("font-style: normal", "rPr{i[val=0]}"),
+            ("text-decoration: none", "rPr"),
+            ("text-decoration: overline", "rPr"),
+            ("text-decoration: line-through", "rPr{strike[val=true]}"),
+            ("text-decoration: wavy underline", "rPr{u[val=wave]}"),
+            ("text-decoration: underline dotted red", "rPr{u[val=dotted color=ff0000]}"),
+        ]
+        for row in rows {
+            let found = convert_named("<p style=\"${row.0}\">a</p>", "w:rPr", BROWSER)?
+            assert found == [row.1.clone()]
+        }
+        html_to_docx.support.ran(SUITE, 109, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- markers of browserLayout
+
+test "content:121 markers of browserLayout reads the text in a page field, however deep" {
+    provide { std.sys.Host } {
+        let html = "<p><span data-field=\"page\">x<b>y</b></span></p>"
+        assert convert_named(html, "w:t")? == ["t\"x\"", "t\"y\""]
+        assert convert_named(html, "w:t", BROWSER)? == ["t\"xy\""]
+        html_to_docx.support.ran(SUITE, 121)
+    }
+}
+
+priv struct WrapRow { wrap: str, side: str, distances: Vec<i64> }
+
+test "content:135 markers of browserLayout wraps text around a table: data-wrap=left" {
+    provide { std.sys.Host } {
+        let rows: Vec<WrapRow> = [
+            WrapRow { wrap: "data-wrap=\"left\"", side: "left", distances: [0, 180, 180] },
+            WrapRow { wrap: "data-wrap=\"left\" data-wrap-gap=\"0\"", side: "left", distances: [0, 0, 0] },
+            WrapRow { wrap: "data-wrap=\"right\" data-wrap-gap=\"x\"", side: "right", distances: [180, 0, 180] },
+            WrapRow { wrap: "data-wrap=\"right\" data-wrap-gap=\"-5\"", side: "right", distances: [180, 0, 180] },
+            WrapRow { wrap: "data-wrap=\"right\" data-wrap-gap=\"100\"", side: "right", distances: [720, 0, 720] },
+        ]
+        for row in rows {
+            let d = render_docx("<table ${row.wrap}><tr><td>a</td></tr></table>", BROWSER)?
+            let body = d.body()?
+            let placement = first_node(body.descendants("w:tblpPr"), "w:tblpPr")?
+            assert placement.attr("w:tblpXSpec") == .Some(row.side.clone())
+            let distances: Vec<i64> = []
+            for edge in ["left", "right", "bottom"] {
+                distances.push(int_attr(placement, "w:${edge}FromText")?)
+            }
+            assert distances == row.distances
+        }
+        html_to_docx.support.ran(SUITE, 135, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- text decoration
+
+test "content:156 text decoration text-decoration: underline line-through" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("text-decoration: underline line-through", "strike[val=true] u[val=single]"),
+            ("text-decoration-line: line-through", "strike[val=true]"),
+            ("text-decoration-line: none", ""),
+            ("text-decoration: blink", ""),
+            ("text-decoration: bogus", "strike[val=true] u[val=single]"),
+        ]
+        for row in rows {
+            let d = render_docx("<p style=\"${row.0}\">a</p>", BROWSER)?
+            let body = d.body()?
+            let rpr = first_node(body.descendants("w:rPr"), "w:rPr")?
+            let children: Vec<str> = []
+            for node in rpr.children { children.push(node.brief()) }
+            assert std.text.join(children, " ") == row.1.clone()
+        }
+        html_to_docx.support.ran(SUITE, 156, rows.len())
+    }
+}
+
+test "content:170 two lines through and under the text are both written: {}" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("{}", "u[val=single color=000000]"),
+            (BROWSER, "u[val=single]"),
+        ]
+        for row in rows {
+            let html = "<p style=\"text-decoration: underline line-through\">a</p>"
+            assert convert_named(html, "w:u", row.0)? == [row.1.clone(), row.1.clone()]
+            assert convert_named(html, "w:strike", row.0)? == ["strike[val=true]", "strike[val=true]"]
+        }
+        html_to_docx.support.ran(SUITE, 170, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- a border or padding it cannot read
+
+test "content:187 a border or padding it cannot read of a paragraph: border: 1px solid nocolor" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("border: 1px solid nocolor", "single sz=6 space=1 color=auto"),
+            ("border: 1px solid red", "single sz=6 space=1 color=FF0000"),
+        ]
+        for row in rows {
+            let found = convert_named("<p style=\"${row.0}\">a</p>", "w:pBdr", BROWSER)?
+            let sides: Vec<str> = []
+            for side in ["top", "left", "bottom", "right"] {
+                sides.push("${side}[val=${row.1}]")
+            }
+            assert found == ["pBdr{${std.text.join(sides, " ")}}"]
+        }
+        html_to_docx.support.ran(SUITE, 187, rows.len())
+    }
+}
+
+test "content:201 a border or padding it cannot read draws nothing around a paragraph with border: 1px" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["border: 1px", "border: 0 solid", "border: none"]
+        for css in rows {
+            assert convert_named("<p style=\"${css}\">a</p>", "w:pBdr", BROWSER)? == []
+        }
+        html_to_docx.support.ran(SUITE, 201, rows.len())
+    }
+}
+
+test "content:214 a border or padding it cannot read leaves the margins of a cell alone with padding-left: x" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "padding-left: x",
+            "padding: 1px x",
+            "padding: 1px 2px 3px 4px 5px",
+        ]
+        for css in rows {
+            assert convert_named("<table><tr><td style=\"${css}\">a</td></tr></table>", "w:tcMar", BROWSER)? == []
+        }
+        html_to_docx.support.ran(SUITE, 214, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- lists of check boxes
+
+test "content:229 lists of check boxes give a box to text that is not in an item" {
+    provide { std.sys.Host } {
+        let found = convert_named("<ul data-checklist=\"true\">a<li data-checked=\"true\">b</li></ul>", "w:t", BROWSER)?
+        assert found == ["t\"☐\"", "t\"a\"", "t\"☑\"", "t\"b\""]
+        html_to_docx.support.ran(SUITE, 229)
+    }
+}
+
+// ---------------------------------------------------------------- a blockquote
+
+test "content:241 a blockquote is one paragraph, with the text of a block in it: <figure>b</figure>" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["<figure>b</figure>", "<ul><li>b</li></ul>"]
+        for block in rows {
+            let found = convert_blocks("<blockquote>a${block}</blockquote>")?
+            assert found == ["p{pPr{spacing[lineRule=auto] ind[left=284] jc[val=both]} r{rPr t\"a\"} r{rPr t\"b\"}}"]
+        }
+        html_to_docx.support.ran(SUITE, 241, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- table rows
+
+priv struct SpanRow { layout: str, options: str, one: str, two: str }
+
+priv fn spanning_table(layout: str) -> str {
+    "<table style=\"table-layout: ${layout}; width: 400px\"><colgroup><col width=\"100\"><col width=\"100\"><col width=\"200\"></colgroup><tr><td>a</td><td rowspan=\"3\" colspan=\"2\">b</td></tr><tr><td>c</td></tr><tr><td>d</td></tr></table>"
+}
+
+test "content:266 table rows continue a cell over three rows, both columns of it: auto {}" {
+    provide { std.sys.Host } {
+        let rows: Vec<SpanRow> = [
+            SpanRow { layout: "auto", options: "{}", one: "", two: "" },
+            SpanRow { layout: "auto", options: BROWSER, one: "", two: "" },
+            SpanRow { layout: "fixed", options: "{}", one: "", two: "" },
+            SpanRow { layout: "fixed", options: BROWSER, one: "{tcW[w=1500 type=dxa]}", two: "tcW[w=4500 type=dxa] " },
+        ]
+        for row in rows {
+            let _ = row.layout
+            let found = convert_named(spanning_table(row.layout), "w:tcPr", row.options)?
+            let expected = [
+                "tcPr${row.one}",
+                "tcPr{${row.two}gridSpan[val=2] vMerge[val=restart]}",
+                "tcPr${row.one}",
+                "tcPr{${row.two}gridSpan[val=2] vMerge[val=continue]}",
+                "tcPr${row.one}",
+                "tcPr{${row.two}gridSpan[val=2] vMerge[val=continue]}",
+            ]
+            assert found == expected
+        }
+        html_to_docx.support.ran(SUITE, 266, rows.len())
+    }
+}
+
+test "content:282 table rows of a <thead> and two <tbody> share one grid" {
+    provide { std.sys.Host } {
+        let row = "<tr><td>a</td></tr>"
+        let found = convert_named("<table><thead>${row}</thead><tbody>${row}</tbody><tbody>${row}</tbody></table>", "w:tblGrid")?
+        assert found == ["tblGrid{gridCol[w=8640]}"]
+        html_to_docx.support.ran(SUITE, 282)
+    }
+}
+
+test "content:292 table rows leaves out a row without cells" {
+    provide { std.sys.Host } {
+        let found = convert_named("<table><thead><tr></tr></thead><tbody><tr><td>a</td></tr></tbody></table>", "w:tr")?
+        assert found == ["tr{trPr tc{tcPr p{${PLAIN} r{rPr t\"a\"}}}}"]
+        html_to_docx.support.ran(SUITE, 292)
+    }
+}
+
+test "content:301 table rows counts a cell with colspan=0 as one column" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["colspan=\"0\"", "style=\"column-span: 0\""]
+        for attribute in rows {
+            let found = convert_named("<table><tr><td ${attribute}>a</td></tr></table>", "w:gridSpan")?
+            assert found == ["gridSpan[val=1]"]
+        }
+        html_to_docx.support.ran(SUITE, 301, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- blocks
+
+priv struct BlockCase { html: str, blocks: Vec<str> }
+
+test "content:341 blocks default layout: " {
+    provide { std.sys.Host } {
+        let empty = "p{${PLAIN} r{rPr}}"
+        let cases: Vec<BlockCase> = [
+            BlockCase { html: "", blocks: ["p{${PLAIN} r{rPr t}}"] },
+            BlockCase { html: "<p></p>", blocks: [empty.clone()] },
+            BlockCase { html: "<br>", blocks: [empty.clone()] },
+            BlockCase { html: "<div><br></div>", blocks: [empty.clone()] },
+            BlockCase { html: "<div></div>", blocks: [] },
+            BlockCase { html: "<ul></ul>", blocks: [] },
+            BlockCase { html: "<figure></figure>", blocks: [] },
+            BlockCase { html: "<h1></h1>", blocks: ["p{pPr{pStyle[val=Heading1] spacing[lineRule=auto]} r{rPr}}"] },
+            BlockCase { html: "text <!-- note --> more", blocks: ["p{${PLAIN} r{rPr t\"text more\"}}"] },
+            BlockCase { html: "<unknown>a</unknown>", blocks: ["p{${PLAIN} r{rPr t\"a\"}}"] },
+            BlockCase { html: "<section><article>a</article></section>", blocks: ["p{${PLAIN} r{rPr t\"a\"}}"] },
+            BlockCase {
+                html: "<dl><dt>a</dt><dd>b</dd></dl>",
+                blocks: ["p{${PLAIN} r{rPr t\"a\"}}", "p{${PLAIN} r{rPr t\"b\"}}"],
+            },
+            BlockCase {
+                html: "<blockquote>a<p>b</p></blockquote>",
+                blocks: ["p{pPr{spacing[lineRule=auto] ind[left=284] jc[val=both]} r{rPr t\"a\"} r{rPr t\"b\"}}"],
+            },
+        ]
+        let rows: Vec<(str, u64)> = []
+        for i in 0..cases.len() { rows.push(("{}", i)) }
+        for i in 0..cases.len() { rows.push((BROWSER.clone(), i)) }
+        for row in rows {
+            let c = cases[row.1].clone()
+            let found = convert_blocks(c.html, row.0)?
+            assert found == c.blocks
+        }
+        html_to_docx.support.ran(SUITE, 341, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- lists
+
+priv struct ListCase { html: str, blocks: Vec<str> }
+
+test "content:399 lists default layout: text on both sides of a nested list" {
+    provide { std.sys.Host } {
+        let cases: Vec<ListCase> = [
+            ListCase {
+                html: "<ul><li>a<ul><li>b</li></ul>c</li></ul>",
+                blocks: [
+                    list_item(0, 1, "r{rPr t\"a\"}"),
+                    list_item(1, 2, "r{rPr t\"b\"}"),
+                    continued_p("r{rPr t\"c\"}"),
+                ],
+            },
+            ListCase {
+                html: "<ul><li><p>a</p><p>b</p></li></ul>",
+                blocks: [list_item(0, 1, "r{rPr t\"a\"}"), continued_p("r{rPr t\"b\"}")],
+            },
+            ListCase {
+                html: "<ul><li><ol><li>a</li></ol></li></ul>",
+                blocks: [list_item(1, 2, "r{rPr t\"a\"}")],
+            },
+            ListCase {
+                html: "<ul><li></li><li>a</li></ul>",
+                blocks: [list_item(0, 1, "r{rPr t\"a\"}")],
+            },
+            ListCase {
+                html: "<ul><li>a <b>b</b><div>c</div></li></ul>",
+                blocks: [list_item(0, 1, "r{rPr t\"a \"} r{rPr{b} t\"b\"} r{rPr t\"c\"}")],
+            },
+            ListCase {
+                html: "<ul>a<li>b</li><p>c</p></ul>",
+                blocks: [
+                    list_item(0, 1, "r{rPr t\"a\"}"),
+                    list_item(0, 1, "r{rPr t\"b\"}"),
+                    list_item(0, 1, "r{rPr t\"c\"}"),
+                ],
+            },
+            ListCase {
+                html: "<ul><ul><li>a</li></ul><li>b</li></ul>",
+                blocks: [list_item(1, 2, "r{rPr t\"a\"}"), list_item(0, 1, "r{rPr t\"b\"}")],
+            },
+            ListCase {
+                html: "<ul><li><span>a<ul><li>b</li></ul></span></li></ul>",
+                blocks: [list_item(0, 1, "r{rPr t\"a\"} r{rPr}")],
+            },
+        ]
+        let rows: Vec<(str, u64)> = []
+        for i in 0..cases.len() { rows.push(("{}", i)) }
+        for i in 0..cases.len() { rows.push((BROWSER.clone(), i)) }
+        for row in rows {
+            let c = cases[row.1].clone()
+            let found = convert_blocks(c.html, row.0)?
+            assert found == c.blocks
+        }
+        html_to_docx.support.ran(SUITE, 399, rows.len())
+    }
+}
+
+test "content:415 lists numbers with decimal" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("decimal", "decimal", "%1."),
+            ("decimal-bracket", "decimal", "(%1)"),
+            ("decimal-bracket-end", "decimal", "%1)"),
+            ("lower-alpha", "lowerLetter", "%1."),
+            ("lower-alpha-bracket-end", "lowerLetter", "%1)"),
+            ("upper-alpha", "upperLetter", "%1."),
+            ("upper-alpha-bracket-end", "upperLetter", "%1)"),
+            ("decimal-leading-zero", "decimal", "%1."),
+            ("lower-roman", "lowerRoman", "%1."),
+            ("upper-roman", "upperRoman", "%1."),
+            ("bogus", "decimal", "%1."),
+        ]
+        for row in rows {
+            let d = render_docx("<ol style=\"list-style-type: ${row.0}\"><li>a</li></ol>")?
+            let numbering = d.part("word/numbering.xml")?
+            let level = first_node(numbering.descendants("w:lvl"), "w:lvl")?
+            assert level.briefs("w:numFmt") == ["numFmt[val=${row.1}]"]
+            assert level.briefs("w:lvlText") == ["lvlText[val=${row.2}]"]
+        }
+        html_to_docx.support.ran(SUITE, 415, rows.len())
+    }
+}
+
+test "content:426 a paragraph in an item keeps its own alignment, the first one with the bullet" {
+    provide { std.sys.Host } {
+        let found = convert_named("<ul><li><p align=\"right\">a</p><p align=\"center\">b</p></li></ul>", "w:pPr")?
+        assert found == [
+            "pPr{numPr{ilvl[val=0] numId[val=1]} spacing[lineRule=auto] jc[val=right]}",
+            "pPr{spacing[lineRule=auto] ind[left=1080 hanging=0] jc[val=center]}",
+        ]
+        html_to_docx.support.ran(SUITE, 426)
+    }
+}
+
+test "content:444 the font of the check boxes MS Gothic has DejaVu Sans behind it" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("MS Gothic", "DejaVu Sans"),
+            ("DejaVu Sans", "Segoe UI Symbol"),
+        ]
+        for row in rows {
+            let options = "{\"browserLayout\":true,\"symbolFont\":{\"checkbox\":\"${row.0}\"}}"
+            let d = render_docx("<ul data-checklist=\"true\"><li>a</li></ul>", options)?
+            let fonts = d.part("word/fontTable.xml")?.descendants("w:font")
+            let found: Option<html_to_docx.support.Node> = .None
+            for font in fonts {
+                if font.attr("w:name") == .Some(row.0.clone()) && found.is_none() { found = .Some(font.clone()) }
+            }
+            let font = match found {
+                .Some(f) => f,
+                .None => fail html_to_docx.support.Problem { message: "no font ${row.0}" },
+            }
+            assert font.briefs("w:altName") == ["altName[val=${row.1}]"]
+        }
+        html_to_docx.support.ran(SUITE, 444, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- figures
+
+@derive(Eq, Show)
+priv struct Outline { block: str, drawings: u64, text: str }
+
+priv struct FigureCase { html: str, inside: Option<str>, blocks: Vec<Outline> }
+
+priv fn outline(html: str, options: str, inside: Option<str>) -> Vec<Outline> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = render_docx(html, options)?
+    let body = d.body()?
+    let parent = match inside {
+        .Some(name) => first_node(body.descendants(name), name)?,
+        .None => body,
+    }
+    let out: Vec<Outline> = []
+    for block in parent.children {
+        if block.name != "w:p" && block.name != "w:tbl" { continue }
+        let text = std.text.join(block.descendants("w:t").map { t => t.text.clone() }, "|")
+        out.push(Outline { block: block.name.clone(), drawings: block.descendants("w:drawing").len(), text })
+    }
+    out
+}
+
+test "content:501 figures default layout: keeps its picture" {
+    provide { std.sys.Host } {
+        let pic = picture()
+        let cases: Vec<FigureCase> = [
+            FigureCase {
+                html: "<figure>${pic}<figcaption>lost</figcaption></figure>",
+                inside: .None,
+                blocks: [Outline { block: "w:p", drawings: 1, text: "" }],
+            },
+            FigureCase {
+                html: "<figure><p>lost</p><table><tr><td>a</td></tr></table></figure>",
+                inside: .None,
+                blocks: [
+                    Outline { block: "w:tbl", drawings: 0, text: "a" },
+                    Outline { block: "w:p", drawings: 0, text: "" },
+                ],
+            },
+            FigureCase {
+                html: "<table><tr><td><figure>${pic}<figcaption>lost</figcaption></figure></td></tr></table>",
+                inside: .Some("w:tc"),
+                blocks: [Outline { block: "w:p", drawings: 1, text: "" }],
+            },
+            FigureCase {
+                html: "<table><tr><td><figure><table><tr><td>lost</td></tr></table></figure></td></tr></table>",
+                inside: .Some("w:tc"),
+                blocks: [Outline { block: "w:p", drawings: 0, text: "" }],
+            },
+        ]
+        let rows: Vec<(str, u64)> = []
+        for i in 0..cases.len() { rows.push(("{}", i)) }
+        for i in 0..cases.len() { rows.push((BROWSER.clone(), i)) }
+        for row in rows {
+            let c = cases[row.1].clone()
+            assert outline(c.html, row.0, c.inside)? == c.blocks
+        }
+        html_to_docx.support.ran(SUITE, 501, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- table cells
+
+priv struct CellCase { html: str, cell: str }
+
+test "content:544 table cells default layout: <td></td>" {
+    provide { std.sys.Host } {
+        let cases: Vec<CellCase> = [
+            CellCase { html: "<td></td>", cell: "tcPr p" },
+            CellCase {
+                html: "<td>a<br>b</td>",
+                cell: "tcPr p{${PLAIN} r{rPr t\"a\"}} p{${PLAIN} r{rPr br[type=textWrapping]}} p{${PLAIN} r{rPr t\"b\"}}",
+            },
+            CellCase {
+                html: "<td><p>a</p>b<ul><li>c</li></ul></td>",
+                cell: "tcPr p{${PLAIN} r{rPr t\"a\"}} p{${PLAIN} r{rPr t\"b\"}} p{pPr{numPr{ilvl[val=0] numId[val=1]} spacing[lineRule=auto]} r{rPr t\"c\"}}",
+            },
+            CellCase {
+                html: "<td><span>a</span><b>b</b> c</td>",
+                cell: "tcPr p{${PLAIN} r{rPr t\"a\"}} p{${PLAIN} r{rPr{b} t\"b\"}} p{${PLAIN} r{rPr t\" c\"}}",
+            },
+            CellCase {
+                html: "<td><div>a<p>b</p></div></td>",
+                cell: "tcPr p{${PLAIN} r{rPr t\"a\"} r{rPr}}",
+            },
+            CellCase {
+                html: "<td style=\"vertical-align: middle\">a</td>",
+                cell: "tcPr{vAlign[val=center]} p{${PLAIN} r{rPr t\"a\"}}",
+            },
+            CellCase {
+                html: "<td style=\"vertical-align: baseline\">a</td>",
+                cell: "tcPr p{${PLAIN} r{rPr t\"a\"}}",
+            },
+            CellCase {
+                html: "<td style=\"background-color: red; color: blue; text-align: right\">a</td>",
+                cell: "tcPr{shd[val=clear fill=ff0000]} p{pPr{spacing[lineRule=auto] jc[val=right]} r{rPr{color[val=0000ff]} t\"a\"}}",
+            },
+            CellCase {
+                html: "<td width=\"100\" valign=\"middle\" bgcolor=\"red\">a</td>",
+                cell: "tcPr p{${PLAIN} r{rPr t\"a\"}}",
+            },
+        ]
+        let rows: Vec<(str, u64)> = []
+        for i in 0..cases.len() { rows.push(("{}", i)) }
+        for i in 0..cases.len() { rows.push((BROWSER.clone(), i)) }
+        for row in rows {
+            let c = cases[row.1].clone()
+            let found = convert_named("<table><tr>${c.html}</tr></table>", "w:tc", row.0)?
+            assert found == ["tc{${c.cell}}"]
+        }
+        html_to_docx.support.ran(SUITE, 544, rows.len())
+    }
+}
+
+test "content:551 table cells browserLayout: padding 10px" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("10px", "top[type=dxa w=150] left[type=dxa w=150] bottom[type=dxa w=150] right[type=dxa w=150]"),
+            ("10px 20px", "top[type=dxa w=150] left[type=dxa w=300] bottom[type=dxa w=150] right[type=dxa w=300]"),
+        ]
+        for row in rows {
+            let found = convert_named("<table><tr><td style=\"padding: ${row.0}\">a</td></tr></table>", "w:tcMar", BROWSER)?
+            assert found == ["tcMar{${row.1}}"]
+        }
+        html_to_docx.support.ran(SUITE, 551, rows.len())
+    }
+}
+
+priv fn styled_cell(fonts: str) -> str {
+    "tcPr{shd[val=clear fill=ffff00]} p{${PLAIN} r{rPr{rFonts[${fonts}] b color[val=ff0000] sz[val=30]} t\"a\"}}"
+}
+
+test "content:585 table cells default layout: of a row with color: red; background: yellow; font-weight: bold; font-size: 20px; font-family: Arial" {
+    provide { std.sys.Host } {
+        let styled = "color: red; background: yellow; font-weight: bold; font-size: 20px; font-family: Arial"
+        let plain_cell = "tcPr p{${PLAIN} r{rPr t\"a\"}}"
+        let rows: Vec<(str, str, str)> = [
+            (styled.clone(), styled_cell("ascii=Arial hAnsi=Arial"), "{}"),
+            (styled, styled_cell("ascii=Arial hAnsi=Arial eastAsia=Arial"), BROWSER),
+            ("font-weight: 700; font-style: italic; text-decoration: underline; text-align: right", plain_cell.clone(), "{}"),
+            ("font-weight: 700; font-style: italic; text-decoration: underline; text-align: right", plain_cell.clone(), BROWSER),
+        ]
+        for row in rows {
+            let found = convert_named("<table><tr style=\"${row.0}\"><td>a</td></tr></table>", "w:tc", row.2)?
+            assert found == ["tc{${row.1}}"]
+        }
+        html_to_docx.support.ran(SUITE, 585, rows.len())
+    }
+}
+
+// ---------------------------------------------------------------- table properties
+
+test "content:621 table properties default layout: <table >" {
+    provide { std.sys.Host } {
+        let margins = "tblCellMar{top[type=dxa w=80] bottom[type=dxa w=80] left[type=dxa w=160] right[type=dxa w=160]}"
+        let cases: Vec<(str, str)> = [
+            ("", "${margins} jc[val=center]"),
+            ("border=\"0\"", "${margins} jc[val=center]"),
+            ("border=\"1\"", "${table_borders("1")}${margins} jc[val=center]"),
+            ("border=\"3\"", "${table_borders("3")}${margins} jc[val=center]"),
+            ("border=\"x\"", "${table_borders("1")}${margins} jc[val=center]"),
+            ("align=\"right\"", "${margins} jc[val=right]"),
+            ("align=\"bogus\"", "${margins} jc[val=center]"),
+            ("style=\"text-align: right\"", "${margins} jc[val=center]"),
+            ("style=\"border-collapse: collapse\"", "${margins} jc[val=center]"),
+            ("style=\"border: x\"", "${margins} jc[val=center]"),
+            ("cellpadding=\"5\" cellspacing=\"4\"", "${margins} jc[val=center]"),
+        ]
+        let rows: Vec<(str, u64)> = []
+        for i in 0..cases.len() { rows.push(("{}", i)) }
+        for i in 0..cases.len() { rows.push((BROWSER.clone(), i)) }
+        for row in rows {
+            let c = cases[row.1].clone()
+            let found = convert_named("<table ${c.0}><tr><td>a</td></tr></table>", "w:tblPr", row.0)?
+            assert found == ["tblPr{${c.1}}"]
+        }
+        html_to_docx.support.ran(SUITE, 621, rows.len())
+    }
+}
+
+test "content:631 table properties aligns the text of the cells with text-align on the table" {
+    provide { std.sys.Host } {
+        let right = convert_named("<table style=\"text-align: right\"><tr><td>a</td></tr></table>", "w:jc")?
+        assert right == ["jc[val=center]", "jc[val=right]"]
+        let inherit = convert_named("<table style=\"text-align: inherit\"><tr><td>a</td></tr></table>", "w:jc")?
+        assert inherit == ["jc[val=center]"]
+        html_to_docx.support.ran(SUITE, 631)
+    }
+}
+
+test "content:641 table properties takes the colour of a border=1 from the options" {
+    provide { std.sys.Host } {
+        let options = r#"{"table":{"borderOptions":{"size":8,"color":"FF0000","stroke":"dashed"}}}"#
+        let found = convert_named("<table border=\"1\"><tr><td>a</td></tr></table>", "w:tblBorders", options)?
+        assert found == [table_borders("1", "FF0000").trim()]
+        html_to_docx.support.ran(SUITE, 641)
+    }
+}
+
+test "content:656 table properties table options" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            (r#"{"table":{"row":{"cantSplit":true}}}"#, "trPr{cantSplit}"),
+            (r#"{"table":{"row":{"cantSplit":false}}}"#, "trPr"),
+            (r#"{"table":{"row":null}}"#, "trPr"),
+            (r#"{"table":null}"#, "trPr"),
+        ]
+        for row in rows {
+            let found = convert_named("<table><tr><td>a</td></tr></table>", "w:trPr", row.0)?
+            assert found == [row.1.clone()]
+        }
+        html_to_docx.support.ran(SUITE, 656, rows.len())
+    }
+}
+
+test "content:666 table properties drops a caption, and repeats a <thead> in browserLayout only" {
+    provide { std.sys.Host } {
+        let html = "<table><caption>lost</caption><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody></table>"
+        assert convert_named(html, "w:t")? == ["t\"a\"", "t\"b\""]
+        assert convert_named(html, "w:trPr")? == ["trPr", "trPr"]
+        assert convert_named(html, "w:trPr", BROWSER)? == ["trPr{tblHeader}", "trPr"]
+        html_to_docx.support.ran(SUITE, 666)
+    }
+}

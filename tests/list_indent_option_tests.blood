@@ -1,0 +1,141 @@
+/// Ported from reference/tests/list-indent-option.test.js.
+namespace html_to_docx.list_indent_option
+
+priv const SUITE: str = "list-indent-option"
+priv const LISTS: str = "<ul><li>a<ul><li>b</li></ul></li></ul><ol><li>one</li></ol><ul data-checklist=\"true\"><li data-checked=\"false\">c</li></ul>"
+
+/// One row of `levelIndents(numbering)`.
+@derive(Eq, Show)
+priv struct Indent { pub level: i64, pub tab: Option<str>, pub left: Option<str>, pub hanging: Option<str> }
+
+/// `HTMLtoDOCX(html, null, options)`.
+priv fn convert(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `levelIndents(numbering)`.
+priv fn level_indents(numbering: str) -> Vec<Indent> fails { html_to_docx.support.Problem } {
+    let out: Vec<Indent> = []
+    for m in html_to_docx.support.matches(numbering, r#"<w:lvl w:ilvl="(\d)"[\s\S]*?</w:lvl>"#)? {
+        let level_text = html_to_docx.support.capture(m, r#"<w:lvl w:ilvl="(\d)""#, 1)? ?? ""
+        let level = std.num.parse_i64(level_text) catch { _ => continue }
+        if level >= 2 { continue }
+        out.push(Indent {
+            level,
+            tab: html_to_docx.support.capture(m, r#"<w:tab w:val="num" w:pos="(\d+)""#, 1)?,
+            left: html_to_docx.support.capture(m, r#"<w:ind w:left="(\d+)""#, 1)?,
+            hanging: html_to_docx.support.capture(m, r#"w:hanging="(\d+)""#, 1)?,
+        })
+    }
+    out
+}
+
+priv fn next_at(text: str, needle: str, at: u64) -> Option<u64> {
+    let pos = text.find_from(needle, at) catch { _ => return .None }
+    .Some(pos)
+}
+
+/// `xml.slice(xml.lastIndexOf('<w:p>', end), end)`, where `end` is `xml.indexOf(marker)`.
+priv fn item_before(xml: str, marker: str) -> str fails { html_to_docx.support.Problem } {
+    let end = xml.find(marker) catch { _ => fail html_to_docx.support.Problem { message: "no $marker" } }
+    let at = 0u64
+    let last = 0u64
+    let more = true
+    while more {
+        match next_at(xml, "<w:p>", at) {
+            .Some(pos) => {
+                if pos <= end {
+                    last = pos
+                    at = pos + 1
+                } else {
+                    more = false
+                }
+            }
+            .None => more = false,
+        }
+    }
+    xml[last..end].clone()
+}
+
+test "list-indent-option:31 keep Word's when the document names none" {
+    provide { std.sys.Host } {
+        let parsed = convert(LISTS, "{}")?
+        let indents = level_indents(parsed.text("word/numbering.xml")?)?
+        assert indents.contains(Indent { level: 0, tab: .Some("720".clone()), left: .Some("720".clone()), hanging: .Some("360".clone()) })
+        assert indents.contains(Indent { level: 1, tab: .Some("1440".clone()), left: .Some("1440".clone()), hanging: .Some("360".clone()) })
+        html_to_docx.support.ran(SUITE, 31)
+    }
+}
+
+test "list-indent-option:39 are the ones the document names, a level at a time" {
+    provide { std.sys.Host } {
+        let parsed = convert(LISTS, r#"{"numbering": {"levelIndent": 675, "hangingIndent": 375}}"#)?
+        let indents = level_indents(parsed.text("word/numbering.xml")?)?
+        assert indents.contains(Indent { level: 0, tab: .Some("675".clone()), left: .Some("675".clone()), hanging: .Some("375".clone()) })
+        assert indents.contains(Indent { level: 1, tab: .Some("1350".clone()), left: .Some("1350".clone()), hanging: .Some("375".clone()) })
+        for indent in indents { assert indent.left != .Some("720".clone()) }
+        html_to_docx.support.ran(SUITE, 39)
+    }
+}
+
+test "list-indent-option:50 hold a checklist item where a list item stands" {
+    provide { std.sys.Host } {
+        let parsed = convert(LISTS, r#"{"browserLayout": true, "numbering": {"levelIndent": 675, "hangingIndent": 375}}"#)?
+        let item = item_before(parsed.document()?, ">c<")?
+        assert item.contains("<w:ind w:left=\"675\" w:hanging=\"375\"/>")
+        assert item.contains("<w:tab w:val=\"left\" w:pos=\"675\"/>")
+        html_to_docx.support.ran(SUITE, 50)
+    }
+}
+
+test "list-indent-option:64 may be zero, which is a value and not a missing one" {
+    provide { std.sys.Host } {
+        let parsed = convert(LISTS, r#"{"numbering": {"levelIndent": 0, "hangingIndent": 0}}"#)?
+        let indents = level_indents(parsed.text("word/numbering.xml")?)?
+        assert indents.contains(Indent { level: 0, tab: .Some("0".clone()), left: .Some("0".clone()), hanging: .Some("0".clone()) })
+        assert indents.contains(Indent { level: 1, tab: .Some("0".clone()), left: .Some("0".clone()), hanging: .Some("0".clone()) })
+        html_to_docx.support.ran(SUITE, 64)
+    }
+}
+
+test "list-indent-option:74 may be zero for a checklist item too" {
+    provide { std.sys.Host } {
+        let parsed = convert(LISTS, r#"{"browserLayout": true, "numbering": {"levelIndent": 0, "hangingIndent": 0}}"#)?
+        let item = item_before(parsed.document()?, ">c<")?
+        assert item.contains("<w:ind w:left=\"0\" w:hanging=\"0\"/>")
+        html_to_docx.support.ran(SUITE, 74)
+    }
+}
+
+test "list-indent-option:86 line a list item's continuation paragraph up with its text" {
+    provide { std.sys.Host } {
+        let html = "<ul><li>first<p>second</p></li></ul>"
+        let parsed = convert(html, r#"{"numbering": {"levelIndent": 400, "hangingIndent": 200}}"#)?
+        let continuation = item_before(parsed.document()?, ">second<")?
+        assert continuation.contains("<w:ind w:left=\"400\" w:hanging=\"0\"/>")
+        html_to_docx.support.ran(SUITE, 86)
+    }
+}
+
+test "list-indent-option:99 keep Word's continuation indent when the document names none" {
+    provide { std.sys.Host } {
+        let html = "<ul><li>first<p>second</p></li></ul>"
+        let parsed = convert(html, "{}")?
+        let continuation = item_before(parsed.document()?, ">second<")?
+        assert continuation.contains("<w:ind w:left=\"1080\" w:hanging=\"0\"/>")
+        html_to_docx.support.ran(SUITE, 99)
+    }
+}
+
+test "list-indent-option:113 are written as whole twips" {
+    provide { std.sys.Host } {
+        let parsed = convert(
+            "<ul><li>a<ul><li>b</li></ul></li><li><p>c</p><p>d</p></li></ul><ul data-checklist=\"true\"><li data-checked=\"false\">e</li></ul>",
+            r#"{"browserLayout": true, "numbering": {"levelIndent": 562.5, "hangingIndent": 187.5}}"#,
+        )?
+        let numbering = parsed.text("word/numbering.xml")?
+        assert !html_to_docx.support.is_match("${numbering}${parsed.document()?}", r#"w:(pos|left|hanging)="\d+\.\d+""#)?
+        assert numbering.contains("w:left=\"563\"")
+        html_to_docx.support.ran(SUITE, 113)
+    }
+}

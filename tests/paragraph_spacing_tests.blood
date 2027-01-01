@@ -1,0 +1,344 @@
+// Ported from reference/tests/paragraph-spacing.test.js.
+namespace html_to_docx.paragraph_spacing
+
+priv const SUITE: str = "paragraph-spacing"
+
+/// `convert(html, options = {})` with browserLayout on, as the suite does.
+priv fn doc(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(
+        SUITE,
+        html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    )?
+}
+
+/// The attributes of the single `w:spacing` element of a paragraph, as `spacingOf` returns them.
+priv fn spacing_of(p: html_to_docx.support.Paragraph) -> Vec<(str, str)> fails { html_to_docx.support.Problem } {
+    let elements = html_to_docx.support.matches(p.xml, r"<w:spacing\b[^>]*/>")?
+    assert elements.len() == 1
+    let names = html_to_docx.support.groups(elements[0], r#"w:(\w+)="([^"]*)""#, 1)?
+    let values = html_to_docx.support.groups(elements[0], r#"w:(\w+)="([^"]*)""#, 2)?
+    let out: Vec<(str, str)> = []
+    for i in 0..names.len() { out.push((names[i].clone(), values[i].clone())) }
+    out
+}
+
+priv fn value_of(attrs: Vec<(str, str)>, name: str) -> Option<str> {
+    for a in attrs { if a.0 == name { return .Some(a.1.clone()) } }
+    .None
+}
+
+/// `expect(spacing.name).toBe(value)`.
+priv fn assert_attr(attrs: Vec<(str, str)>, name: str, expected: str) {
+    assert value_of(attrs, name) == .Some(expected.clone())
+}
+
+/// `expect(spacing.name).toBeUndefined()`.
+priv fn assert_absent(attrs: Vec<(str, str)>, name: str) {
+    assert value_of(attrs, name).is_none()
+}
+
+/// `expect(spacing).toEqual(expected)`.
+priv fn assert_equal(attrs: Vec<(str, str)>, expected: Vec<(str, str)>) {
+    assert attrs.len() == expected.len()
+    for pair in expected { assert value_of(attrs, pair.0.clone()) == .Some(pair.1.clone()) }
+}
+
+/// `expect(spacing).toMatchObject(expected)`.
+priv fn assert_contains(attrs: Vec<(str, str)>, expected: Vec<(str, str)>) {
+    for pair in expected { assert value_of(attrs, pair.0.clone()) == .Some(pair.1.clone()) }
+}
+
+/// `const paragraph = parsed.paragraphs.find((p) => p.text === text)`.
+priv fn paragraph_with_text(d: html_to_docx.support.Docx, text: str) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    for p in d.paragraphs()? {
+        if p.text()? == text { return p.clone() }
+    }
+    fail html_to_docx.support.Problem { message: "no paragraph with text $text" }
+}
+
+test "paragraph-spacing:30 Paragraph spacing before (margin-top) maps margin-top in px on <p> to w:before" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin-top: 12px\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_attr(spacing_of(ps[0])?, "before", "180")
+        html_to_docx.support.ran(SUITE, 30)
+    }
+}
+
+test "paragraph-spacing:36 Paragraph spacing before (margin-top) maps margin-top in pt on <p> to w:before" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin-top: 10pt\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_attr(spacing_of(ps[0])?, "before", "200")
+        html_to_docx.support.ran(SUITE, 36)
+    }
+}
+
+test "paragraph-spacing:42 Paragraph spacing before (margin-top) combines margin-top, margin-bottom and line-height in one w:spacing element" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin-top: 12px; margin-bottom: 8px; line-height: 1.5\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [
+            ("before", "180"),
+            ("after", "120"),
+            ("line", "360"),
+            ("lineRule", "auto"),
+        ])
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "paragraph-spacing:55 Paragraph spacing before (margin-top) maps margin-top and margin-bottom on <h1> while keeping the heading style" {
+    provide { std.sys.Host } {
+        let tags: Vec<str> = ["h1", "h2", "h3", "h4", "h5", "h6"]
+        for tag in tags {
+            let level = tag[1..tag.len()]
+            let d = doc("<$tag style=\"margin-top: 16px; margin-bottom: 4px\">Heading</$tag>")?
+            let ps = d.paragraphs()?
+            let paragraph = ps[0].clone()
+            assert paragraph.xml.contains("<w:pStyle w:val=\"Heading$level\"/>")
+            assert_contains(spacing_of(paragraph)?, [("before", "240"), ("after", "60")])
+        }
+        html_to_docx.support.ran(SUITE, 55, tags.len())
+    }
+}
+
+test "paragraph-spacing:68 Paragraph spacing before (margin-top) maps margin-top and margin-bottom declared on an <li>" {
+    provide { std.sys.Host } {
+        let d = doc("<ul><li style=\"margin-top: 6px; margin-bottom: 3px\">Item</li></ul>")?
+        let ps = d.paragraphs()?
+        let paragraph = ps[0].clone()
+        assert paragraph.xml.contains("<w:numPr>")
+        assert_contains(spacing_of(paragraph)?, [("before", "90"), ("after", "45")])
+        html_to_docx.support.ran(SUITE, 68)
+    }
+}
+
+test "paragraph-spacing:78 Paragraph spacing before (margin-top) applies an <li> margin-top to the <p> blocks inside it" {
+    provide { std.sys.Host } {
+        let d = doc("<ol><li style=\"margin-top: 4pt\"><p>Block</p></li></ol>")?
+        let ps = d.paragraphs()?
+        assert_attr(spacing_of(ps[0])?, "before", "80")
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "paragraph-spacing:84 Paragraph spacing before (margin-top) does not copy a <ul>/<ol> margin-top onto every list item" {
+    provide { std.sys.Host } {
+        let d = doc("<ol style=\"margin-top: 20px\"><li>One</li><li>Two</li></ol>")?
+        let ps = d.paragraphs()?
+        assert ps.len() == 2
+        for paragraph in ps { assert_absent(spacing_of(paragraph)?, "before") }
+        html_to_docx.support.ran(SUITE, 84)
+    }
+}
+
+test "paragraph-spacing:93 Paragraph spacing before (margin-top) does not copy a <ul> margin-top onto <p> blocks inside its items" {
+    provide { std.sys.Host } {
+        let d = doc("<ul style=\"margin-top: 20px\"><li><p>Block</p></li></ul>")?
+        let ps = d.paragraphs()?
+        assert_absent(spacing_of(ps[0])?, "before")
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}
+
+test "paragraph-spacing:99 Paragraph spacing before (margin-top) treats a unitless zero margin-top as zero spacing" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin-top: 0\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_attr(spacing_of(ps[0])?, "before", "0")
+        html_to_docx.support.ran(SUITE, 99)
+    }
+}
+
+test "paragraph-spacing:105 Paragraph spacing before (margin-top) ignores margin-top values it cannot represent (-5px)" {
+    provide { std.sys.Host } {
+        let values: Vec<str> = ["-5px", "auto", "1.5em", "10%"]
+        for value in values {
+            let d = doc("<p style=\"margin-top: $value\">Text</p>")?
+            let ps = d.paragraphs()?
+            assert_absent(spacing_of(ps[0])?, "before")
+        }
+        html_to_docx.support.ran(SUITE, 105, values.len())
+    }
+}
+
+test "paragraph-spacing:114 Paragraph spacing before (margin-top) ignores margin-top on elements that are not paragraph-level" {
+    provide { std.sys.Host } {
+        let d = doc("<p><span style=\"margin-top: 30px\">Inline</span></p>")?
+        let ps = d.paragraphs()?
+        assert_absent(spacing_of(ps[0])?, "before")
+        html_to_docx.support.ran(SUITE, 114)
+    }
+}
+
+test "paragraph-spacing:122 Paragraph spacing backward compatibility margin-bottom on <p> still maps to w:after without a w:before" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin-bottom: 8px\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [("after", "120"), ("lineRule", "auto")])
+        html_to_docx.support.ran(SUITE, 122)
+    }
+}
+
+test "paragraph-spacing:128 Paragraph spacing backward compatibility a unitless zero margin-bottom on <p> is w:after 0 with browserLayout" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin-bottom:0\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_attr(spacing_of(ps[0])?, "after", "0")
+        html_to_docx.support.ran(SUITE, 128)
+    }
+}
+
+test "paragraph-spacing:134 Paragraph spacing backward compatibility a unitless zero margin-bottom on <p> is left alone without browserLayout" {
+    provide { std.sys.Host } {
+        let d = html_to_docx.support.convert(
+            SUITE,
+            html_to_docx.support.html_with("<p style=\"margin-bottom:0\">Text</p>", r#"{"browserLayout": false}"#)?
+        )?
+        let ps = d.paragraphs()?
+        assert_absent(spacing_of(ps[0])?, "after")
+        html_to_docx.support.ran(SUITE, 134)
+    }
+}
+
+test "paragraph-spacing:140 Paragraph spacing backward compatibility margin shorthand maps its top to w:before and its bottom to w:after" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin: 12pt 0 6pt 0\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [
+            ("before", "240"),
+            ("after", "120"),
+            ("lineRule", "auto"),
+        ])
+        html_to_docx.support.ran(SUITE, 140)
+    }
+}
+
+test "paragraph-spacing:150 Paragraph spacing backward compatibility a <ul> margin-bottom still reaches <p> blocks inside its items" {
+    provide { std.sys.Host } {
+        let d = doc("<ul style=\"margin-bottom: 0in\"><li><p>P1</p><p>P2</p></li></ul>")?
+        let ps = d.paragraphs()?
+        assert ps.len() == 2
+        for paragraph in ps { assert_attr(spacing_of(paragraph)?, "after", "0") }
+        html_to_docx.support.ran(SUITE, 150)
+    }
+}
+
+test "paragraph-spacing:159 Paragraph spacing backward compatibility a <ol> margin-bottom still reaches its items as before" {
+    provide { std.sys.Host } {
+        let d = doc("<ol style=\"margin-bottom: 20px\"><li>One</li><li>Two</li></ol>")?
+        let ps = d.paragraphs()?
+        assert ps.len() == 2
+        for paragraph in ps { assert_attr(spacing_of(paragraph)?, "after", "300") }
+        html_to_docx.support.ran(SUITE, 159)
+    }
+}
+
+test "paragraph-spacing:168 Paragraph spacing backward compatibility a paragraph without margins emits no before/after" {
+    provide { std.sys.Host } {
+        let d = doc("<p>Text</p>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [("lineRule", "auto")])
+        html_to_docx.support.ran(SUITE, 168)
+    }
+}
+
+test "paragraph-spacing:181 Line spacing (line-height) maps absolute line-height 22.5px to an at-least line of 338 twips" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("22.5px", "338"),
+            ("24px", "360"),
+            ("18pt", "360"),
+            ("0.5in", "720"),
+        ]
+        for row in rows {
+            let d = doc("<p style=\"line-height: ${row.0}\">Text</p>")?
+            let ps = d.paragraphs()?
+            assert_equal(spacing_of(ps[0])?, [("line", row.1.clone()), ("lineRule", "atLeast")])
+        }
+        html_to_docx.support.ran(SUITE, 181, rows.len())
+    }
+}
+
+test "paragraph-spacing:187 Line spacing (line-height) combines absolute line-height with margins in one w:spacing element" {
+    provide { std.sys.Host } {
+        let d = doc("<h3 style=\"margin-top: 12px; margin-bottom: 6px; line-height: 20px\">Heading</h3>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [
+            ("line", "300"),
+            ("before", "180"),
+            ("after", "90"),
+            ("lineRule", "atLeast"),
+        ])
+        html_to_docx.support.ran(SUITE, 187)
+    }
+}
+
+test "paragraph-spacing:200 Line spacing (line-height) maps absolute line-height on list items" {
+    provide { std.sys.Host } {
+        let d = doc("<ol><li style=\"line-height: 21px\">Item</li></ol>")?
+        let ps = d.paragraphs()?
+        assert_contains(spacing_of(ps[0])?, [("line", "315"), ("lineRule", "atLeast")])
+        html_to_docx.support.ran(SUITE, 200)
+    }
+}
+
+test "paragraph-spacing:206 Line spacing (line-height) keeps unitless line-height as a multiple of a single line (lineRule auto)" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"line-height: 1.5\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [("line", "360"), ("lineRule", "auto")])
+        html_to_docx.support.ran(SUITE, 206)
+    }
+}
+
+test "paragraph-spacing:212 Line spacing (line-height) keeps unitless line-height combined with font-size unchanged" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"font-size: 12pt; line-height: 1.5\">Text</p>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [("line", "360"), ("lineRule", "auto")])
+        html_to_docx.support.ran(SUITE, 212)
+    }
+}
+
+test "paragraph-spacing:218 Line spacing (line-height) a unitless line-height on a paragraph overrides an absolute one from its table cell" {
+    provide { std.sys.Host } {
+        let d = doc("<table><tr><td style=\"line-height: 20px\"><p style=\"line-height: 1.5\">Cell</p></td></tr></table>")?
+        let paragraph = paragraph_with_text(d, "Cell")?
+        assert_equal(spacing_of(paragraph)?, [("line", "360"), ("lineRule", "auto")])
+        html_to_docx.support.ran(SUITE, 218)
+    }
+}
+
+test "paragraph-spacing:227 Line spacing (line-height) absolute line-height on one paragraph does not affect the next" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"line-height: 20px\">First</p><p style=\"line-height: 1.15\">Second</p>")?
+        let ps = d.paragraphs()?
+        assert_equal(spacing_of(ps[0])?, [("line", "300"), ("lineRule", "atLeast")])
+        assert_equal(spacing_of(ps[1])?, [("line", "276"), ("lineRule", "auto")])
+        html_to_docx.support.ran(SUITE, 227)
+    }
+}
+
+test "paragraph-spacing:238 Paragraph spacing from the margin shorthand maps the top and bottom of a three-value margin to w:before and w:after" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin:8px 0 12px\">x</p>")?
+        let ps = d.paragraphs()?
+        let spacing = spacing_of(ps[0])?
+        assert_attr(spacing.clone(), "before", "120")
+        assert_attr(spacing, "after", "180")
+        html_to_docx.support.ran(SUITE, 238)
+    }
+}
+
+test "paragraph-spacing:246 Paragraph spacing from the margin shorthand maps a one-value margin to both sides and a later longhand still wins" {
+    provide { std.sys.Host } {
+        let d = doc("<p style=\"margin:4px; margin-bottom: 8px\">x</p>")?
+        let ps = d.paragraphs()?
+        let spacing = spacing_of(ps[0])?
+        assert_attr(spacing.clone(), "before", "60")
+        assert_attr(spacing, "after", "120")
+        html_to_docx.support.ran(SUITE, 246)
+    }
+}

@@ -1,0 +1,91 @@
+/// Ported from reference/tests/pre-line-breaks.test.js.
+namespace html_to_docx.pre_line_breaks
+
+priv const SUITE: str = "pre-line-breaks"
+priv const BROWSER: str = r#"{"browserLayout":true}"#
+
+/// `LINE_BREAK_BETWEEN(before, after)`.
+priv fn line_break_between(before: str, after: str) -> str {
+    "$before</w:t>\\s*<w:br w:type=\"textWrapping\"/>\\s*<w:t xml:space=\"preserve\">$after"
+}
+
+priv fn document_of(body: str, options: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+    d.document()?
+}
+
+test "pre-line-breaks:19 writes each newline as <w:br/> instead of a raw line feed" {
+    provide { std.sys.Host } {
+        let xml = document_of("<pre><code>a &lt; b\n  c</code></pre>", BROWSER)?
+        assert html_to_docx.support.is_match(xml, line_break_between("a &lt; b", " {2}c"))?
+        html_to_docx.support.ran(SUITE, 19)
+    }
+}
+
+test "pre-line-breaks:25 handles a plain <pre> without <code>" {
+    provide { std.sys.Host } {
+        let xml = document_of("<pre>line 1\nline 2</pre>", BROWSER)?
+        assert html_to_docx.support.is_match(xml, line_break_between("line 1", "line 2"))?
+        html_to_docx.support.ran(SUITE, 25)
+    }
+}
+
+test "pre-line-breaks:35 draws no blank line for %s, as a browser does" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("the newline right after <pre>", "<pre>\nfirst\nsecond</pre>"),
+            ("the newline that ends the block", "<pre><code>first\nsecond\n</code></pre>"),
+            ("both, written as CRLF", "<pre>\r\nfirst\r\nsecond\r\n</pre>"),
+        ]
+        for row in rows {
+            let xml = document_of(row.1, BROWSER)?
+            assert html_to_docx.support.is_match(xml, line_break_between("first", "second"))?
+            assert html_to_docx.support.count(xml, r"<w:br ")? == 1
+        }
+        html_to_docx.support.ran(SUITE, 35, rows.len())
+    }
+}
+
+test "pre-line-breaks:42 keeps blank lines the author wrote" {
+    provide { std.sys.Host } {
+        let xml = document_of("<pre>\n\na\n\nb\n\n</pre>", BROWSER)?
+        assert html_to_docx.support.count(xml, r"<w:br ")? == 4
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "pre-line-breaks:49 breaks lines across the spans of highlighted code" {
+    provide { std.sys.Host } {
+        let xml = document_of("<pre><code><span>if</span> x:\n  <span>y</span>\n</code></pre>", BROWSER)?
+        assert html_to_docx.support.count(xml, r"<w:br ")? == 1
+        assert html_to_docx.support.is_match(xml, line_break_between(" x:", " {2}"))?
+        html_to_docx.support.ran(SUITE, 49)
+    }
+}
+
+test "pre-line-breaks:58 works in a header" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_bands("<p>x</p>", .Some("<pre>a\nb\n</pre>"), r#"{"browserLayout":true,"header":true}"#, .None)?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        let header = d.text("word/header1.xml")?
+        assert html_to_docx.support.count(header, r"<w:br ")? == 1
+        html_to_docx.support.ran(SUITE, 58)
+    }
+}
+
+test "pre-line-breaks:69 leaves newlines outside <pre> alone" {
+    provide { std.sys.Host } {
+        let xml = document_of("<p>one\ntwo</p>", BROWSER)?
+        assert !html_to_docx.support.is_match(xml, "<w:br")?
+        html_to_docx.support.ran(SUITE, 69)
+    }
+}
+
+test "pre-line-breaks:75 keeps the 1.23.3 output without browserLayout" {
+    provide { std.sys.Host } {
+        let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with("<pre>line 1\nline 2</pre>", "{}")?)?
+        let xml = d.document()?
+        assert !html_to_docx.support.is_match(xml, "<w:br")?
+        html_to_docx.support.ran(SUITE, 75)
+    }
+}

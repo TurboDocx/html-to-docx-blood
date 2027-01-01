@@ -1,0 +1,346 @@
+/// Ported from reference/tests/htmlparser2-compatibility.test.js.
+namespace html_to_docx.htmlparser2_compatibility
+
+priv const SUITE: str = "htmlparser2-compatibility"
+
+/// The non-breaking space character `\u00a0`.
+priv fn nbsp() -> str fails { html_to_docx.support.Problem } {
+    std.text.from_utf8([0xc2u8, 0xa0u8]) catch { _ => fail html_to_docx.support.Problem { message: "not UTF-8" } }
+}
+
+/// `convertHTML(html)`.
+priv fn convert_html(body: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args: std.json.Value = .List { items: std.buf.one(html_to_docx.support.text_value(body)) }
+    html_to_docx.support.call_value(SUITE, "helpers/html-parser.default()", args)?.out
+}
+
+/// The fields of a recorded VNode (`{"$vnode": {...}}`).
+priv fn node(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(v, "$$vnode")?
+}
+
+priv fn tag_of(v: std.json.Value) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.str_field(node(v)?, "tagName")?
+}
+
+priv fn properties_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(node(v)?, "properties")?
+}
+
+priv fn attributes_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(properties_of(v)?, "attributes")?
+}
+
+priv fn children_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(node(v)?, "children")?
+}
+
+priv fn prop_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.str_field(properties_of(v)?, name)?
+}
+
+priv fn prop_bool(v: std.json.Value, name: str) -> Option<bool> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(properties_of(v)?, name)?.as_bool()
+}
+
+priv fn prop_i64(v: std.json.Value, name: str) -> Option<i64> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(properties_of(v)?, name)?.as_i64()
+}
+
+priv fn attr(v: std.json.Value, name: str) -> Option<str> fails { html_to_docx.support.Problem } {
+    let all = attributes_of(v)?
+    if html_to_docx.support.is_undefined(all, name) { return .None }
+    .Some(html_to_docx.support.str_field(all, name)?)
+}
+
+priv fn attr_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    match attr(v, name)? {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+priv fn first_text(v: std.json.Value) -> str fails { html_to_docx.support.Problem } {
+    let child = children_of(v)?.at(0) catch { _ => fail html_to_docx.support.Problem { message: "no first child" } }
+    html_to_docx.support.str_field(child, "$$vtext")?
+}
+
+priv fn first_child_tag(v: std.json.Value) -> str fails { html_to_docx.support.Problem } {
+    let child = children_of(v)?.at(0) catch { _ => fail html_to_docx.support.Problem { message: "no first child" } }
+    tag_of(child)?
+}
+
+test "htmlparser2-compatibility:12 should NOT auto-decode &nbsp; during parsing" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Hello&nbsp;World</p>")?
+        let expected = "Hello${nbsp()?}World"
+        assert first_text(result)? == expected
+        assert first_text(result)? != "Hello&nbsp;World"
+        html_to_docx.support.ran(SUITE, 12)
+    }
+}
+
+test "htmlparser2-compatibility:23 should handle &amp; correctly" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Tom &amp; Jerry</p>")?
+        assert first_text(result)? == "Tom & Jerry"
+        html_to_docx.support.ran(SUITE, 23)
+    }
+}
+
+test "htmlparser2-compatibility:29 should handle &lt; and &gt; correctly" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>&lt;html&gt;</p>")?
+        assert first_text(result)? == "<html>"
+        html_to_docx.support.ran(SUITE, 29)
+    }
+}
+
+test "htmlparser2-compatibility:35 should handle &quot; correctly" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Say &quot;Hello&quot;</p>")?
+        assert first_text(result)? == "Say \"Hello\""
+        html_to_docx.support.ran(SUITE, 35)
+    }
+}
+
+test "htmlparser2-compatibility:41 should handle multiple entities in one text node" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>&lt;div&gt; &amp; &quot;test&quot; &nbsp;</p>")?
+        assert first_text(result)? == "<div> & \"test\" ${nbsp()?}"
+        html_to_docx.support.ran(SUITE, 41)
+    }
+}
+
+test "htmlparser2-compatibility:47 should decode entities in attributes" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div title=\"Tom &amp; Jerry\">Content</div>")?
+        assert prop_str(result, "title")? == "Tom & Jerry"
+        html_to_docx.support.ran(SUITE, 47)
+    }
+}
+
+test "htmlparser2-compatibility:53 should preserve numeric entities" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>&#169; &#xA9;</p>")?
+        assert first_text(result)? == "© ©"
+        html_to_docx.support.ran(SUITE, 53)
+    }
+}
+
+test "htmlparser2-compatibility:62 should preserve attribute name case" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div dataValue=\"test\">Content</div>")?
+        let found = attr(result, "dataValue")? ?? attr(result, "datavalue")? ?? ""
+        assert found == "test"
+        html_to_docx.support.ran(SUITE, 62)
+    }
+}
+
+test "htmlparser2-compatibility:69 should preserve tag name case" {
+    provide { std.sys.Host } {
+        let result = convert_html("<DIV>Content</DIV>")?
+        assert tag_of(result)? == "div"
+        html_to_docx.support.ran(SUITE, 69)
+    }
+}
+
+test "htmlparser2-compatibility:78 should preserve whitespace in text nodes" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>  Multiple   spaces  </p>")?
+        assert first_text(result)? == "  Multiple   spaces  "
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "htmlparser2-compatibility:84 should preserve newlines" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Line 1\nLine 2</p>")?
+        assert first_text(result)? == "Line 1\nLine 2"
+        html_to_docx.support.ran(SUITE, 84)
+    }
+}
+
+test "htmlparser2-compatibility:90 should preserve tabs" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Tab\there</p>")?
+        assert first_text(result)? == "Tab\there"
+        html_to_docx.support.ran(SUITE, 90)
+    }
+}
+
+test "htmlparser2-compatibility:98 should handle self-closing tags" {
+    provide { std.sys.Host } {
+        let result = convert_html("<br />")?
+        assert tag_of(result)? == "br"
+        let children = children_of(result)?
+        assert children.is_array()
+        assert children.len() == 0
+        html_to_docx.support.ran(SUITE, 98)
+    }
+}
+
+test "htmlparser2-compatibility:105 should handle void elements without closing slash" {
+    provide { std.sys.Host } {
+        let result = convert_html("<img src=\"test.jpg\">")?
+        assert tag_of(result)? == "img"
+        assert prop_str(result, "src")? == "test.jpg"
+        html_to_docx.support.ran(SUITE, 105)
+    }
+}
+
+test "htmlparser2-compatibility:112 should handle HTML5 semantic elements" {
+    provide { std.sys.Host } {
+        let result = convert_html("<article></article><header></header><nav></nav>")?
+        assert result.is_array()
+        assert result.len() >= 3
+        let tags: Vec<str> = []
+        for i in 0..result.len() {
+            tags.push(tag_of(result.at(i)?)?)
+        }
+        assert tags.contains("article")
+        assert tags.contains("header")
+        assert tags.contains("nav")
+        html_to_docx.support.ran(SUITE, 112)
+    }
+}
+
+test "htmlparser2-compatibility:126 should handle Unicode characters" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Hello 世界 🌍</p>")?
+        assert first_text(result)? == "Hello 世界 🌍"
+        html_to_docx.support.ran(SUITE, 126)
+    }
+}
+
+test "htmlparser2-compatibility:132 should handle emoji" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>😀 😃 😄</p>")?
+        assert first_text(result)? == "😀 😃 😄"
+        html_to_docx.support.ran(SUITE, 132)
+    }
+}
+
+test "htmlparser2-compatibility:138 should handle special punctuation" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>—–\"\"''</p>")?
+        assert first_text(result)? == "—–\"\"''"
+        html_to_docx.support.ran(SUITE, 138)
+    }
+}
+
+test "htmlparser2-compatibility:144 should handle currency symbols" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>€ £ ¥ $$</p>")?
+        assert first_text(result)? == "€ £ ¥ $$"
+        html_to_docx.support.ran(SUITE, 144)
+    }
+}
+
+test "htmlparser2-compatibility:152 should handle unclosed tags" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div><p>Text")?
+        assert tag_of(result)? == "div"
+        assert first_child_tag(result)? == "p"
+        html_to_docx.support.ran(SUITE, 152)
+    }
+}
+
+test "htmlparser2-compatibility:159 should handle mismatched tags" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div><span>Text</div></span>")?
+        assert tag_of(result)? == "div"
+        html_to_docx.support.ran(SUITE, 159)
+    }
+}
+
+test "htmlparser2-compatibility:166 should handle nested malformed structure" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div><p>Paragraph<div>Nested</div>")?
+        assert tag_of(result)? == "div"
+        html_to_docx.support.ran(SUITE, 166)
+    }
+}
+
+test "htmlparser2-compatibility:204 should create VNode instances from our implementation" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div>Test</div>")?
+        // `$vnode` is written only for an object whose `type` is 'VirtualNode'.
+        assert result.get_view("$$vnode").is_some()
+        assert tag_of(result)? == "div"
+        // Its class name and `version` are constants of the JavaScript class, with no counterpart here.
+        html_to_docx.support.ran(SUITE, 204)
+    }
+}
+
+test "htmlparser2-compatibility:216 should set src as property for images" {
+    provide { std.sys.Host } {
+        let result = convert_html("<img src=\"test.jpg\" />")?
+        assert prop_str(result, "src")? == "test.jpg"
+        assert attr(result, "src")?.is_none()
+        html_to_docx.support.ran(SUITE, 216)
+    }
+}
+
+test "htmlparser2-compatibility:224 should set href as property for links" {
+    provide { std.sys.Host } {
+        let result = convert_html("<a href=\"https://example.com\">Link</a>")?
+        assert prop_str(result, "href")? == "https://example.com"
+        assert attr(result, "href")?.is_none()
+        html_to_docx.support.ran(SUITE, 224)
+    }
+}
+
+test "htmlparser2-compatibility:231 should set colspan as property for tables" {
+    provide { std.sys.Host } {
+        let result = convert_html("<td colspan=\"2\">Cell</td>")?
+        assert prop_str(result, "colSpan")? == "2"
+        html_to_docx.support.ran(SUITE, 231)
+    }
+}
+
+test "htmlparser2-compatibility:238 should set rowspan as property for tables" {
+    provide { std.sys.Host } {
+        let result = convert_html("<td rowspan=\"3\">Cell</td>")?
+        assert prop_str(result, "rowSpan")? == "3"
+        html_to_docx.support.ran(SUITE, 238)
+    }
+}
+
+test "htmlparser2-compatibility:245 should parse style attribute correctly" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div style=\"width: 512px; height: 400px;\">Content</div>")?
+        let style = html_to_docx.support.field(properties_of(result)?, "style")?
+        assert style.len() == 2
+        assert html_to_docx.support.str_field(style, "width")? == "512px"
+        assert html_to_docx.support.str_field(style, "height")? == "400px"
+        html_to_docx.support.ran(SUITE, 245)
+    }
+}
+
+test "htmlparser2-compatibility:256 boolean properties should be set correctly" {
+    provide { std.sys.Host } {
+        let result = convert_html("<input type=\"checkbox\" checked disabled />")?
+        assert prop_bool(result, "checked")? == .Some(true)
+        assert attr(result, "disabled")? == .Some("")
+        html_to_docx.support.ran(SUITE, 256)
+    }
+}
+
+test "htmlparser2-compatibility:264 numeric properties should be set correctly" {
+    provide { std.sys.Host } {
+        let result = convert_html("<ol start=\"5\"><li>Item</li></ol>")?
+        assert prop_i64(result, "start")? == .Some(5)
+        assert html_to_docx.support.field(properties_of(result)?, "start")?.is_number()
+        html_to_docx.support.ran(SUITE, 264)
+    }
+}
+
+test "htmlparser2-compatibility:273 MUST_USE_ATTRIBUTE properties should be in attributes object" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div role=\"button\" cols=\"10\">Content</div>")?
+        assert attr(result, "role")? == .Some("button")
+        assert attr(result, "cols")? == .Some("10")
+        html_to_docx.support.ran(SUITE, 273)
+    }
+}

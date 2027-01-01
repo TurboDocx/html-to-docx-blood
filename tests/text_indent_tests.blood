@@ -1,0 +1,197 @@
+/// Ported from reference/tests/text-indent.test.js.
+namespace html_to_docx.text_indent
+
+priv const SUITE: str = "text-indent"
+priv const BROWSER: str = r#"{"browserLayout":true}"#
+
+/// `indents(html, options)` for options already merged with browserLayout.
+priv fn indents_with(body: str, options: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+    d.body()?.briefs("w:ind")
+}
+
+/// `indents(html)`, with the default browserLayout option.
+priv fn indents(body: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    indents_with(body, BROWSER)?
+}
+
+test "text-indent:24 %s indents the first line" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("40px", "600"),
+            ("+40px", "600"),
+            ("36pt", "720"),
+            ("2.54cm", "1440"),
+            ("0.5in", "720"),
+            ("2em", "440"),
+            (".5EM", "110"),
+            ("2rem", "440"),
+        ]
+        for row in rows {
+            let found = indents("<p style=\"text-indent: ${row.0}\">a</p>")?
+            assert found == ["ind[firstLine=${row.1}]"]
+        }
+        html_to_docx.support.ran(SUITE, 24, rows.len())
+    }
+}
+
+test "text-indent:33 %s hangs the lines after the first" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("-20px", "300"),
+            ("-1em", "220"),
+        ]
+        for row in rows {
+            let found = indents("<p style=\"margin-left: 40px; text-indent: ${row.0}\">a</p>")?
+            assert found == ["ind[left=600 hanging=${row.1}]"]
+        }
+        html_to_docx.support.ran(SUITE, 33, rows.len())
+    }
+}
+
+test "text-indent:39 %s writes no indent" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "0", "-0", "0px", "10%", "20", "auto", "inherit", "2em hanging", "px", "-",
+        ]
+        for value in rows {
+            let found = indents("<p style=\"text-indent: $value\">a</p>")?
+            assert found == []
+        }
+        html_to_docx.support.ran(SUITE, 39, rows.len())
+    }
+}
+
+test "text-indent:49 joins the margins: %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "margin-left: 20px; text-indent: 40px; margin-right: 10px",
+            "text-indent: 40px; margin: 0 10px 0 20px",
+        ]
+        for style in rows {
+            let found = indents("<p style=\"$style\">a</p>")?
+            assert found == ["ind[left=300 right=150 firstLine=600]"]
+        }
+        html_to_docx.support.ran(SUITE, 49, rows.len())
+    }
+}
+
+test "text-indent:55 takes an em from the font size of the paragraph: %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "font-size: 20pt; text-indent: 2em",
+            "text-indent: 2em; font-size: 20pt",
+        ]
+        for style in rows {
+            let found = indents("<p style=\"$style\">a</p>")?
+            assert found == ["ind[firstLine=800]"]
+        }
+        html_to_docx.support.ran(SUITE, 55, rows.len())
+    }
+}
+
+test "text-indent:64 is read in a table cell" {
+    provide { std.sys.Host } {
+        let found = indents("<table><tr><td><p style=\"text-indent: 40px\">a</p></td></tr></table>")?
+        assert found == ["ind[firstLine=600]"]
+        html_to_docx.support.ran(SUITE, 64)
+    }
+}
+
+test "text-indent:70 takes a rem from the document font size, whatever the paragraph has" {
+    provide { std.sys.Host } {
+        let found = indents("<p style=\"font-size: 20pt; text-indent: 1rem\">a</p>")?
+        assert found == ["ind[firstLine=220]"]
+        html_to_docx.support.ran(SUITE, 70)
+    }
+}
+
+test "text-indent:76 takes an em from the document font size" {
+    provide { std.sys.Host } {
+        let found = indents_with("<p style=\"text-indent: 1em\">a</p>", r#"{"browserLayout":true,"fontSize":32}"#)?
+        assert found == ["ind[firstLine=320]"]
+        html_to_docx.support.ran(SUITE, 76)
+    }
+}
+
+test "text-indent:84 goes no further than the margin of the paragraph: %#" {
+    provide { std.sys.Host } {
+        let big = std.text.repeat("9", 400)
+        let rows: Vec<str> = ["-9999px", "-2em", "-${big}em"]
+        for value in rows {
+            assert indents("<p style=\"text-indent: $value\">a</p>")? == []
+            assert indents("<p style=\"margin-left: 20px; text-indent: $value\">a</p>")? == ["ind[left=300 hanging=300]"]
+        }
+        html_to_docx.support.ran(SUITE, 84, rows.len())
+    }
+}
+
+test "text-indent:94 is left out when it is wider than the page: %#" {
+    provide { std.sys.Host } {
+        let big = std.text.repeat("9", 400)
+        let rows: Vec<str> = ["9999px", "99999999999999999999999px", "${big}em"]
+        for value in rows {
+            assert indents("<p style=\"text-indent: $value\">a</p>")? == []
+        }
+        html_to_docx.support.ran(SUITE, 94, rows.len())
+    }
+}
+
+test "text-indent:103 takes an em from the size of the heading style" {
+    provide { std.sys.Host } {
+        let found = indents_with(
+            "<h1 style=\"text-indent: 1em\">a</h1><h2 style=\"text-indent: 1em\">b</h2>",
+            r#"{"browserLayout":true,"heading":{"heading2":{"fontSize":40}}}"#,
+        )?
+        assert found == ["ind[firstLine=480]", "ind[firstLine=400]"]
+        html_to_docx.support.ran(SUITE, 103)
+    }
+}
+
+test "text-indent:113 reaches the paragraphs, the headings and the bare text in it" {
+    provide { std.sys.Host } {
+        let found = indents("<div style=\"text-indent: 40px\"><p>a</p><h2>b</h2><section><p>c</p></section>d</div>")?
+        assert found == ["ind[firstLine=600]", "ind[firstLine=600]", "ind[firstLine=600]", "ind[firstLine=600]"]
+        html_to_docx.support.ran(SUITE, 113)
+    }
+}
+
+test "text-indent:119 gives way to the indent of the paragraph" {
+    provide { std.sys.Host } {
+        let found = indents("<div style=\"text-indent: 40px\"><p style=\"text-indent: 0\">a</p><p style=\"text-indent: 10px\">b</p></div>")?
+        assert found == ["ind[firstLine=150]"]
+        html_to_docx.support.ran(SUITE, 119)
+    }
+}
+
+test "text-indent:127 is inherited as a length: an em is that of the container" {
+    provide { std.sys.Host } {
+        let found = indents("<div style=\"font-size: 20pt; text-indent: 2em\"><p style=\"font-size: 10pt\">a</p></div><div style=\"text-indent: 1em\"><h1>b</h1></div>")?
+        assert found == ["ind[firstLine=800]", "ind[firstLine=220]"]
+        html_to_docx.support.ran(SUITE, 127)
+    }
+}
+
+test "text-indent:145 keeps the indent of %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("a list item", "<ul><li style=\"text-indent: 40px\">a</li></ul>"),
+            ("a paragraph of a list item", "<ol><li><p style=\"text-indent: 40px\">a</p><p>b</p></li></ol>"),
+            ("a list in a container", "<div style=\"text-indent: 40px\"><ul><li>a</li></ul></div>"),
+            ("a checklist", "<ul data-checklist=\"true\"><li><p style=\"text-indent: 40px\">a</p><p>b</p></li></ul>"),
+        ]
+        for row in rows {
+            let stripped = std.text.replace(row.1, "text-indent: 40px", "")
+            assert indents(row.1)? == indents(stripped)?
+        }
+        html_to_docx.support.ran(SUITE, 145, rows.len())
+    }
+}
+
+test "text-indent:151 writes nothing without browserLayout" {
+    provide { std.sys.Host } {
+        let found = indents_with("<p style=\"text-indent: 40px\">a</p>", r#"{"browserLayout":false}"#)?
+        assert found == []
+        html_to_docx.support.ran(SUITE, 151)
+    }
+}

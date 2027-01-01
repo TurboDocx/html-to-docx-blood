@@ -1,0 +1,187 @@
+/// Ported from reference/tests/image-container-width.test.js.
+namespace html_to_docx.image_container_width
+
+priv const SUITE: str = "image-container-width"
+
+// A 1x1 PNG: its size comes from the <img>'s own width and height.
+priv const PIXEL: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+
+priv const EMU_PER_PX: f64 = 9525.0
+priv const EMU_PER_TWIP: f64 = 635.0
+
+priv const PAGE_TEXT_WIDTH_PX: f64 = 576.0
+priv const PAGE_TEXT_HEIGHT_PX: f64 = 864.0
+
+priv struct Size { width: f64, height: f64 }
+
+/// `render(html)`: every drawn image's size, in px, and the XML of the cells, in order.
+priv struct Rendered { sizes: Vec<Size>, cells: Vec<str> }
+
+priv fn number(s: str) -> f64 fails { html_to_docx.support.Problem } {
+    std.num.parse_f64(s) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $s" } }
+}
+
+priv fn render(body: str) -> Rendered needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: html_to_docx.support.json(r#"{"$undefined": true}"#)?,
+        options: html_to_docx.support.json(r#"{"browserLayout": true}"#)?,
+    }
+    let docx = html_to_docx.support.convert(SUITE, input)?
+    let xml = docx.document()?
+    let cx = html_to_docx.support.groups(xml, r#"<wp:extent cx="(\d+)" cy="(\d+)""#, 1)?
+    let cy = html_to_docx.support.groups(xml, r#"<wp:extent cx="(\d+)" cy="(\d+)""#, 2)?
+    let sizes: Vec<Size> = []
+    for i in 0..cx.len() {
+        sizes.push(Size { width: number(cx[i])? / EMU_PER_PX, height: number(cy[i])? / EMU_PER_PX })
+    }
+    let cells = html_to_docx.support.matches(xml, r"<w:tc>[\s\S]*?</w:tc>")?
+    Rendered { sizes, cells }
+}
+
+/// A cell's width in px, as the document declares it.
+priv fn cell_width_px(cell_xml: str) -> Option<f64> fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(cell_xml, r#"<w:tcW w:w="(\d+)""#, 1)? {
+        .Some(width) => .Some((number(width)? * EMU_PER_TWIP) / EMU_PER_PX),
+        .None => .None,
+    }
+}
+
+/// Jest's `toBeCloseTo(expected, digits)`: |actual - expected| < 10^-digits / 2.
+priv fn close(actual: f64, expected: f64, digits: u64) -> bool {
+    let tolerance = if digits == 0 { 0.5 } else { 0.05 }
+    let diff = actual - expected
+    let magnitude = if diff < 0.0 { -diff } else { diff }
+    magnitude < tolerance
+}
+
+test "image-container-width:53 keeps an image that fits at exactly the width it was given" {
+    provide { std.sys.Host } {
+        let sizes = render("<p><img src=\"$PIXEL\" width=\"120\" height=\"40\"></p>")?.sizes
+        assert sizes.len() == 1
+        assert sizes[0].width == 120.0
+        assert sizes[0].height == 40.0
+        html_to_docx.support.ran(SUITE, 53)
+    }
+}
+
+test "image-container-width:59 caps an image wider than the page to the page, keeping its proportions" {
+    provide { std.sys.Host } {
+        let sizes = render("<p><img src=\"$PIXEL\" width=\"2000\" height=\"200\"></p>")?.sizes
+        assert close(sizes[0].width, PAGE_TEXT_WIDTH_PX, 0)
+        assert close(sizes[0].height, PAGE_TEXT_WIDTH_PX / 10.0, 0)
+        html_to_docx.support.ran(SUITE, 59)
+    }
+}
+
+test "image-container-width:66 caps an image sized in its style the same way" {
+    provide { std.sys.Host } {
+        let sizes = render("<p><img src=\"$PIXEL\" style=\"width: 1600px; height: 400px\"></p>")?.sizes
+        assert close(sizes[0].width, PAGE_TEXT_WIDTH_PX, 0)
+        assert close(sizes[0].height, PAGE_TEXT_WIDTH_PX / 4.0, 0)
+        html_to_docx.support.ran(SUITE, 66)
+    }
+}
+
+test "image-container-width:79 caps an image wider than its table cell to the cell — %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            r#"<img src="PIXELPLACEHOLDER" width="600" height="300">"#,
+            r#"<p><span>Logo </span><img src="PIXELPLACEHOLDER" width="600" height="300"></p>"#,
+            r#"<p><span style="font-size: 15px"><img src="PIXELPLACEHOLDER" width="600" height="300"></span></p>"#,
+        ]
+        for row in rows {
+            let img = row.replace("PIXELPLACEHOLDER", PIXEL.clone())
+            let body = "<table style=\"width: 600px\"><tr><td style=\"width: 300px\">$img</td><td style=\"width: 300px\"><p>B</p></td></tr></table>"
+            let rendered = render(body)?
+            let cell_width = cell_width_px(rendered.cells[0])?
+            assert cell_width.is_some()
+            let width = rendered.sizes[0].width
+            let height = rendered.sizes[0].height
+            let cw = cell_width.unwrap_or(0.0)
+            assert width <= cw
+            assert close(width / height, 2.0, 1)
+        }
+        html_to_docx.support.ran(SUITE, 79, rows.len())
+    }
+}
+
+test "image-container-width:93 leaves an image narrower than its cell as it was" {
+    provide { std.sys.Host } {
+        let body = "<table style=\"width: 600px\"><tr><td style=\"width: 300px\"><p><img src=\"$PIXEL\" width=\"80\" height=\"20\"></p></td><td style=\"width: 300px\"><p>B</p></td></tr></table>"
+        let sizes = render(body)?.sizes
+        assert sizes.len() == 1
+        assert sizes[0].width == 80.0
+        assert sizes[0].height == 20.0
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}
+
+test "image-container-width:103 caps an image taller than the page to the page, keeping its proportions" {
+    provide { std.sys.Host } {
+        let sizes = render("<p><img src=\"$PIXEL\" width=\"200\" height=\"2000\"></p>")?.sizes
+        assert close(sizes[0].height, PAGE_TEXT_HEIGHT_PX, 0)
+        assert close(sizes[0].width, PAGE_TEXT_HEIGHT_PX / 10.0, 0)
+        html_to_docx.support.ran(SUITE, 103)
+    }
+}
+
+test "image-container-width:110 caps an image both too wide and too tall by whichever limit binds harder" {
+    provide { std.sys.Host } {
+        let sizes = render("<p><img src=\"$PIXEL\" width=\"1000\" height=\"3000\"></p>")?.sizes
+        assert sizes[0].height <= PAGE_TEXT_HEIGHT_PX + 0.5
+        assert sizes[0].width <= PAGE_TEXT_WIDTH_PX + 0.5
+        assert close(sizes[0].height / sizes[0].width, 3.0, 1)
+        html_to_docx.support.ran(SUITE, 110)
+    }
+}
+
+test "image-container-width:118 caps a tall image among text in a line, as one alone" {
+    provide { std.sys.Host } {
+        let body = "<p><span>Chart </span><img src=\"$PIXEL\" width=\"200\" height=\"2000\"><span> below</span></p>"
+        let sizes = render(body)?.sizes
+        assert close(sizes[0].height, PAGE_TEXT_HEIGHT_PX, 0)
+        html_to_docx.support.ran(SUITE, 118)
+    }
+}
+
+priv fn img(width: u64, height: u64) -> str { "<img src=\"$PIXEL\" width=\"$width\" height=\"$height\">" }
+
+priv fn cell(content: str, extra: str = "") -> str { "<td style=\"padding: 7px\"$extra>$content</td>" }
+
+test "image-container-width:138 takes the cell's padding off its width" {
+    provide { std.sys.Host } {
+        let body = "<table style=\"width: 100%\"><tr>${cell(img(600, 300))}${cell("<p>B</p>")}</tr></table>"
+        let sizes = render(body)?.sizes
+        assert close(sizes[0].width, PAGE_TEXT_WIDTH_PX / 2.0 - 14.0, 0)
+        assert close(sizes[0].width / sizes[0].height, 2.0, 1)
+        html_to_docx.support.ran(SUITE, 138)
+    }
+}
+
+test "image-container-width:148 gives a merged cell the width of every column it spans" {
+    provide { std.sys.Host } {
+        let body = "<table style=\"width: 100%\"><tr>${cell(img(900, 300), " colspan=\"2\"")}${cell("<p>C</p>")}</tr><tr>${cell("<p>A</p>")}${cell("<p>B</p>")}${cell("<p>C</p>")}</tr></table>"
+        let sizes = render(body)?.sizes
+        assert close(sizes[0].width, (PAGE_TEXT_WIDTH_PX / 3.0) * 2.0 - 14.0, 0)
+        html_to_docx.support.ran(SUITE, 148)
+    }
+}
+
+test "image-container-width:159 gives a cell beside a merged one only its own column" {
+    provide { std.sys.Host } {
+        let body = "<table style=\"width: 100%\"><tr>${cell(img(900, 300))}${cell("<p>BC</p>", " colspan=\"2\"")}</tr><tr>${cell("<p>A</p>")}${cell("<p>B</p>")}${cell("<p>C</p>")}</tr></table>"
+        let sizes = render(body)?.sizes
+        assert close(sizes[0].width, PAGE_TEXT_WIDTH_PX / 3.0 - 14.0, 0)
+        html_to_docx.support.ran(SUITE, 159)
+    }
+}
+
+test "image-container-width:170 keeps the table's own cell margins for a cell that sets none" {
+    provide { std.sys.Host } {
+        let body = "<table style=\"width: 100%\"><tr><td>${img(600, 300)}</td><td><p>B</p></td></tr></table>"
+        let sizes = render(body)?.sizes
+        assert close(sizes[0].width, (4320.0 - 320.0) / 15.0, 0)
+        html_to_docx.support.ran(SUITE, 170)
+    }
+}

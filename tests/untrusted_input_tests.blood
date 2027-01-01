@@ -1,0 +1,833 @@
+/// Ported from reference/tests/untrusted-input.test.js.
+namespace html_to_docx.untrusted_input
+
+priv const SUITE: str = "untrusted-input"
+
+// ---------------------------------------------------------------- helpers
+
+priv fn compact_options(browser_layout: bool) -> str {
+    if browser_layout { r#"{"browserLayout": true}"# } else { r#"{"browserLayout": false}"# }
+}
+
+/// `convert(html, options = {})`: browserLayout or given options, and the document XML.
+priv fn convert_doc(body: str, options: str = "{}") -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `textOf(xml)`: the text of every w:t, in order, un-decoded.
+priv fn text_of(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r"<w:t(?: [^>]*)?>([^<]*)", 1)?
+}
+
+/// `countOf(xml, tagName)`: how often `<tagName` occurs.
+priv fn count_of(xml: str, tag: str) -> u64 {
+    xml.split("<${tag}").len() - 1
+}
+
+/// `spansOf(xml)`: every gridSpan value.
+priv fn spans_of(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, "<w:gridSpan w:val=\"([^\"]*)\"", 1)?
+}
+
+/// `row(count)`.
+priv fn row(count: u64) -> str {
+    "<tr>${std.text.repeat("<td>x</td>", count)}</tr>"
+}
+
+/// The JSON array holding one string argument.
+priv fn args1(value: str) -> str {
+    "[${std.json.encode(value)}]"
+}
+
+/// `isPrivateAddress(address)`.
+priv fn is_private(address: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let c = html_to_docx.support.call(SUITE, "utils/private-network.isPrivateAddress", args1(address))?
+    out_bool(c)?
+}
+
+/// `isValidUrl(url)`.
+priv fn is_valid_url(url: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let c = html_to_docx.support.call(SUITE, "utils/url.isValidUrl", args1(url))?
+    out_bool(c)?
+}
+
+/// `downloadImageToBase64(url)`; the caller looks at `throws`.
+priv fn download(url: str) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", args1(url), 0, true)?
+}
+
+/// A recorded boolean result.
+priv fn out_bool(c: html_to_docx.support.Called) -> bool fails { html_to_docx.support.Problem } {
+    match c.out {
+        .Bool { value } => value,
+        _ => fail html_to_docx.support.Problem { message: "the call did not return a boolean" },
+    }
+}
+
+/// A recorded string result.
+priv fn out_str(c: html_to_docx.support.Called) -> str fails { html_to_docx.support.Problem } {
+    match c.out {
+        .Str { value } => value.clone(),
+        _ => fail html_to_docx.support.Problem { message: "the call did not return a string" },
+    }
+}
+
+/// `expect(promise).rejects.toThrow(needle)`.
+priv fn throws_containing(c: html_to_docx.support.Called, needle: str) fails { html_to_docx.support.Problem } {
+    match c.throws {
+        .Some(message) => assert message.contains(needle),
+        .None => fail html_to_docx.support.Problem { message: "the call did not throw" },
+    }
+}
+
+/// The URLs of the host's image requests, in order.
+priv fn request_urls(requests: Vec<html_to_docx.Request>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in requests { out.push(r.url.clone()) }
+    out
+}
+
+/// Every request kept the private network blocked.
+priv fn all_private_blocked(requests: Vec<html_to_docx.Request>) -> bool {
+    for r in requests { if r.allow_private_network { return false } }
+    true
+}
+
+/// The first matching sentence about an image place.
+priv fn size_place(place: str, value: str) -> str fails { html_to_docx.support.Problem } {
+    match place {
+        "a row height" => "<table><tr style=\"height:$value\"><td>cell</td></tr></table>",
+        "a first cell height" => "<table><tr><td style=\"height:$value\">cell</td></tr></table>",
+        "a cell width" => "<table><tr><td style=\"width:$value\">cell</td></tr></table>",
+        "a table height" => "<table style=\"height:$value\"><tr><td>cell</td></tr></table>",
+        "a table width" => "<table style=\"width:$value\"><tr><td>cell</td></tr></table>",
+        _ => fail html_to_docx.support.Problem { message: "unknown place $place" },
+    }
+}
+
+/// The image wrapper of a place.
+priv fn image_place(place: str, image: str) -> str fails { html_to_docx.support.Problem } {
+    match place {
+        "a body" => "text$image",
+        "a paragraph" => "<p>text$image</p>",
+        "a span" => "<p><span>text$image</span></p>",
+        "bold text" => "<p><b>text$image</b></p>",
+        "a link" => "<p><a href=\"https://example.com\">text$image</a></p>",
+        "italic text" => "<p><em>text$image</em></p>",
+        "a list item" => "<ul><li>text$image</li></ul>",
+        "a table cell" => "<table><tr><td>text$image</td></tr></table>",
+        _ => fail html_to_docx.support.Problem { message: "unknown place $place" },
+    }
+}
+
+/// The SVG options of the script-in-inline-<svg> tests.
+priv const SVG_OPTIONS: str = r#"{"imageProcessing":{"svgHandling":"native"},"preprocessing":{"skipHTMLMinify":true}}"#
+
+/// `svgOf(markup)`: converts the inline SVG and returns the first .svg file.
+priv fn svg_of(markup: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let body = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">$markup</svg>"
+    let d = convert_doc(body, SVG_OPTIONS)?
+    for name in d.names() {
+        if html_to_docx.support.is_match(name, r"\.svg$")? { return d.text(name)? }
+    }
+    fail html_to_docx.support.Problem { message: "no SVG file in the document" }
+}
+
+/// The PNG data URL of the 1x1 fixture.
+priv fn png_url() -> str needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    "data:image/png;base64,${html_to_docx.support.fixture_base64("test-1x1.png")?}"
+}
+
+// ---------------------------------------------------------------- sizes
+
+test "untrusted-input:57 a size that is not a length keeps the document" {
+    provide { std.sys.Host } {
+        let places: Vec<str> = [
+            "a row height",
+            "a first cell height",
+            "a cell width",
+            "a table height",
+            "a table width",
+        ]
+        let values: Vec<str> = ["auto", "2em", "0", "50%", "x", "-5px"]
+        let rows: u64 = 0
+        for place in places {
+            for value in values {
+                for browser_layout in [false, true] {
+                    let body = "<p>before</p>${size_place(place, value)?}<p>after</p>"
+                    let d = convert_doc(body, compact_options(browser_layout))?
+                    let xml = d.document()?
+                    assert text_of(xml)? == ["before", "cell", "after"]
+                    assert !html_to_docx.support.is_match(xml, "undefined|NaN")?
+                    rows += 1
+                }
+            }
+        }
+        html_to_docx.support.ran(SUITE, 57, rows)
+    }
+}
+
+test "untrusted-input:65 a real row height and cell width are still written" {
+    provide { std.sys.Host } {
+        let d = convert_doc("<table><tr style=\"height:30px\"><td style=\"width:100px\">cell</td></tr></table>")?
+        let xml = d.document()?
+        assert xml.contains("<w:trHeight w:val=\"450\" w:hRule=\"atLeast\"/>")
+        assert xml.contains("<w:tcW w:w=\"1500\" w:type=\"dxa\"/>")
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+// ---------------------------------------------------------------- images
+
+test "untrusted-input:98 images that cannot be read are left out and the text stays" {
+    provide { std.sys.Host } {
+        let png = png_url()?
+        let places: Vec<str> = [
+            "a body",
+            "a paragraph",
+            "a span",
+            "bold text",
+            "a link",
+            "italic text",
+            "a list item",
+            "a table cell",
+        ]
+        let images: Vec<str> = [
+            "<img>",
+            "<img src=\"\">",
+            "<img src=\"a.png\">",
+            "<img src=\"cid:logo\">",
+            "<img src=\"data:image/png;base64,%E0%A4%A\">",
+            "<img src=\"$png%\">",
+            "<img src=\"data:,x\">",
+            "<img src=\"data:image/png;base64,AAAA\">",
+        ]
+        let rows: u64 = 0
+        for place in places {
+            for i in 0..images.len() {
+                let body = "<p>before</p>${image_place(place, images[i].clone())?}<p>after</p>"
+                let d = convert_doc(body)?
+                let xml = d.document()?
+                assert text_of(xml)? == ["before", "text", "after"]
+                assert !xml.contains("<w:drawing")
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 98, rows)
+    }
+}
+
+test "untrusted-input:104 a readable image beside an unreadable one is kept" {
+    provide { std.sys.Host } {
+        let body = "<p><b>text<img src=\"cid:x\"><img src=\"${png_url()?}\"></b></p>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        assert count_of(xml, "w:drawing>") == 1
+        html_to_docx.support.ran(SUITE, 104)
+    }
+}
+
+// ---------------------------------------------------------------- column spans
+
+test "untrusted-input:115 an invalid colspan counts as one column" {
+    provide { std.sys.Host } {
+        let spans: Vec<str> = ["-1", "0", "x", "-999999"]
+        for span in spans {
+            let body = "<table><tr><td colspan=\"$span\">a</td><td>b</td></tr>${row(2)}</table>"
+            let d = convert_doc(body)?
+            let xml = d.document()?
+            assert spans_of(xml)? == ["1"]
+            assert count_of(xml, "w:gridCol ") == 2
+            assert text_of(xml)? == ["a", "b", "x", "x"]
+        }
+        html_to_docx.support.ran(SUITE, 115, spans.len())
+    }
+}
+
+test "untrusted-input:124 the column-span style is held to the same limits" {
+    provide { std.sys.Host } {
+        let d = convert_doc("<table><tr><td style=\"column-span: all\">a</td><td style=\"column-span: 999999\">b</td></tr></table>")?
+        let xml = d.document()?
+        assert spans_of(xml)? == ["1", "999"]
+        html_to_docx.support.ran(SUITE, 124)
+    }
+}
+
+test "untrusted-input:131 a span and a row stop at the 1000 columns HTML allows" {
+    provide { std.sys.Host } {
+        let body = "<table><tr>${std.text.repeat("<td colspan=\"999999\">a</td>", 20)}</tr></table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        let total: u64 = 0
+        for span in spans_of(xml)? { total += std.text.parse_u64(span)? }
+        assert total == 1000
+        assert count_of(xml, "w:gridCol ") == 1000
+        html_to_docx.support.ran(SUITE, 131)
+    }
+}
+
+test "untrusted-input:140 every section of the table is limited" {
+    provide { std.sys.Host } {
+        let wide = "<tr><td colspan=\"999999\">a</td></tr>"
+        let d = convert_doc("<table><thead>$wide</thead><tbody>$wide</tbody><tfoot>$wide</tfoot></table>")?
+        let xml = d.document()?
+        assert spans_of(xml)? == ["1000", "1000", "1000"]
+        html_to_docx.support.ran(SUITE, 140)
+    }
+}
+
+test "untrusted-input:149 a later row stops at 63 columns when the first row has fewer" {
+    provide { std.sys.Host } {
+        let body = "<table>${row(5)}<tr><td colspan=\"100\">a</td></tr></table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        assert spans_of(xml)? == ["63"]
+        html_to_docx.support.ran(SUITE, 149)
+    }
+}
+
+test "untrusted-input:154 a layout on a grid of 100 columns keeps its proportions" {
+    provide { std.sys.Host } {
+        let d = convert_doc("<table><tr><td colspan=\"50\">a</td><td colspan=\"50\">b</td></tr><tr><td colspan=\"30\">c</td><td colspan=\"70\">d</td></tr></table>")?
+        let xml = d.document()?
+        assert spans_of(xml)? == ["50", "50", "30", "70"]
+        assert count_of(xml, "w:gridCol ") == 100
+        html_to_docx.support.ran(SUITE, 154)
+    }
+}
+
+test "untrusted-input:162 a heading of 80 columns keeps the cells it merges over two rows" {
+    provide { std.sys.Host } {
+        let body = "<table><tr>${std.text.repeat("<td rowspan=\"2\">a</td>", 80)}<td>b</td></tr><tr><td>c</td></tr></table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        assert count_of(xml, "w:vMerge w:val=\"restart\"") == 80
+        assert count_of(xml, "w:vMerge w:val=\"continue\"") == 80
+        html_to_docx.support.ran(SUITE, 162)
+    }
+}
+
+test "untrusted-input:172 a table with more than 63 real columns keeps the spans that cover them" {
+    provide { std.sys.Host } {
+        let body = "<table><tr><td colspan=\"50\">a</td><td colspan=\"50\">b</td></tr>${row(100)}</table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        assert spans_of(xml)? == ["50", "50"]
+        assert count_of(xml, "w:gridCol ") == 100
+        html_to_docx.support.ran(SUITE, 172)
+    }
+}
+
+test "untrusted-input:180 row spans that pile up stop at the same limit" {
+    provide { std.sys.Host } {
+        let body = "<table>${std.text.repeat("<tr><td rowspan=\"999999\">a</td><td>b</td></tr><tr></tr>", 80)}</table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        let rows: Vec<str> = []
+        let all = xml.split("<w:tr>")
+        for i in 1..all.len() { rows.push(all[i].clone()) }
+        let max: u64 = 0
+        for table_row in rows.clone() {
+            let n = count_of(table_row, "w:tc>")
+            if n > max { max = n }
+        }
+        assert rows.len() == 80
+        assert max <= 63 + 2
+        assert text_of(xml)?.len() == 160
+        html_to_docx.support.ran(SUITE, 180)
+    }
+}
+
+test "untrusted-input:191 row spans within the limit are kept" {
+    provide { std.sys.Host } {
+        let body = "<table><tr>${std.text.repeat("<td rowspan=\"2\">a</td>", 40)}<td>b</td></tr><tr><td>c</td></tr></table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        assert count_of(xml, "w:vMerge w:val=\"restart\"") == 40
+        assert count_of(xml, "w:vMerge w:val=\"continue\"") == 40
+        html_to_docx.support.ran(SUITE, 191)
+    }
+}
+
+test "untrusted-input:201 row spans that have ended make room for others" {
+    provide { std.sys.Host } {
+        let pair = "<tr>${std.text.repeat("<td rowspan=\"2\">a</td>", 40)}</tr><tr><td>b</td></tr>"
+        let d = convert_doc("<table>${std.text.repeat(pair, 3)}</table>")?
+        let xml = d.document()?
+        assert count_of(xml, "w:vMerge w:val=\"restart\"") == 120
+        html_to_docx.support.ran(SUITE, 201)
+    }
+}
+
+test "untrusted-input:207 a rowspan running to the last row counts towards the limit" {
+    provide { std.sys.Host } {
+        let spans: Vec<str> = ["0", "-5", "2.5", "999999"]
+        for span in spans {
+            let rows = "<tr>${std.text.repeat("<td rowspan=\"$span\">a</td>", 100)}</tr>${std.text.repeat("<tr><td>b</td></tr>", 10)}"
+            let d = convert_doc("<table>$rows${std.text.repeat("<tr></tr>", 500)}</table>")?
+            let xml = d.document()?
+            assert count_of(xml, "w:tc>") == 100 + 10 * (63 + 1)
+        }
+        html_to_docx.support.ran(SUITE, 207, spans.len())
+    }
+}
+
+test "untrusted-input:218 a few cells cannot fill a long table" {
+    provide { std.sys.Host } {
+        let body = "<table><tr>${std.text.repeat("<td rowspan=\"65535\">a</td>", 63)}</tr>${std.text.repeat("<tr><td>b</td></tr>", 500)}</table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        let written: u64 = 63 + 500
+        assert count_of(xml, "w:tc>") <= written + 20000 + 8 * written
+        assert text_of(xml)?.len() == written
+        html_to_docx.support.ran(SUITE, 218)
+    }
+}
+
+test "untrusted-input:229 many tables share one allowance" {
+    provide { std.sys.Host } {
+        let count: u64 = 100
+        let body = std.text.repeat("<table><tr><td colspan=\"1000\">a</td></tr></table>", count)
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        assert count_of(xml, "w:gridCol ") <= 50000 + (8 + 63) * count
+        let spans = spans_of(xml)?
+        assert spans.len() > 0
+        assert spans[0] == "1000"
+        assert text_of(xml)?.len() == count
+        html_to_docx.support.ran(SUITE, 229)
+    }
+}
+
+test "untrusted-input:239 an export that merges 15 order columns beside one line column keeps them all" {
+    provide { std.sys.Host } {
+        let order = "<tr>${std.text.repeat("<td rowspan=\"50\">o</td>", 15)}<td>line</td></tr>${std.text.repeat("<tr><td>line</td></tr>", 49)}"
+        let d = convert_doc("<table>${std.text.repeat(order, 10)}</table>")?
+        let xml = d.document()?
+        let all = xml.split("<w:tr>")
+        let rows: Vec<str> = []
+        for i in 1..all.len() { rows.push(all[i].clone()) }
+        let unique: Vec<u64> = []
+        for table_row in rows {
+            let n = count_of(table_row, "w:tc>")
+            if !unique.contains(n) { unique.push(n) }
+        }
+        assert unique == [16]
+        assert count_of(xml, "w:vMerge w:val=\"restart\"") == 150
+        html_to_docx.support.ran(SUITE, 239)
+    }
+}
+
+test "untrusted-input:254 deep nesting leaves less to fill" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("", ""),
+            ("<ul><li>", "</li></ul>"),
+        ]
+        for row_pair in rows {
+            let depth: u64 = 40
+            let inner = "<table><tr>${std.text.repeat("<td rowspan=\"999\">a</td>", 62)}</tr>${std.text.repeat("<tr><td>b</td></tr>", 100)}</table>"
+            let body = "${std.text.repeat("<table><tr><td>${row_pair.0}", depth)}$inner${std.text.repeat("${row_pair.1}</td></tr></table>", depth)}"
+            let d = convert_doc(body)?
+            let xml = d.document()?
+            assert count_of(xml, "w:vMerge w:val=\"continue\"") < 3500
+            assert text_of(xml)?.len() == 162
+        }
+        html_to_docx.support.ran(SUITE, 254, rows.len())
+    }
+}
+
+test "untrusted-input:272 a table in a layout table keeps its row spans" {
+    provide { std.sys.Host } {
+        let inner = "<table><tr>${std.text.repeat("<td rowspan=\"100\">a</td>", 60)}<td>b</td></tr>${std.text.repeat("<tr><td>b</td></tr>", 99)}</table>"
+        let d = convert_doc("<table><tr><td>$inner</td></tr></table>")?
+        let xml = d.document()?
+        assert count_of(xml, "w:vMerge w:val=\"continue\"") == 60 * 99
+        html_to_docx.support.ran(SUITE, 272)
+    }
+}
+
+test "untrusted-input:280 a chart of a year with one task keeps its days" {
+    provide { std.sys.Host } {
+        let months: Vec<u64> = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        let parts: Vec<str> = []
+        for days in months.clone() { parts.push("<th colspan=\"$days\">m</th>") }
+        let cells = std.text.join(parts, "")
+        let d = convert_doc("<table><tr>$cells</tr><tr><td colspan=\"200\">a</td><td colspan=\"165\">b</td></tr></table>")?
+        let xml = d.document()?
+        let expected: Vec<str> = months.map { d => "$d" }
+        expected.push("200")
+        expected.push("165")
+        assert spans_of(xml)? == expected
+        html_to_docx.support.ran(SUITE, 280)
+    }
+}
+
+test "untrusted-input:290 a long table grouped by several columns keeps every row span" {
+    provide { std.sys.Host } {
+        let group = "<tr>${std.text.repeat("<td rowspan=\"50\">g</td>", 6)}<td>a</td></tr>${std.text.repeat("<tr><td>a</td></tr>", 49)}"
+        let d = convert_doc("<table>${std.text.repeat(group, 6)}</table>")?
+        let xml = d.document()?
+        assert count_of(xml, "w:vMerge w:val=\"restart\"") == 36
+        assert count_of(xml, "w:tc>") == 300 * 7
+        html_to_docx.support.ran(SUITE, 290)
+    }
+}
+
+test "untrusted-input:299 a style cannot set how far a cell reaches" {
+    provide { std.sys.Host } {
+        let body = "<table><tr><td rowspan=\"2\" style=\"rowSpan: 9; colSpan: 9; border: 1px solid red\">a</td><td>b</td></tr>${std.text.repeat("<tr><td>c</td></tr>", 5)}</table>"
+        let d = convert_doc(body)?
+        let xml = d.document()?
+        assert count_of(xml, "w:vMerge w:val=\"continue\"") == 1
+        assert spans_of(xml)? == ["0"]
+        html_to_docx.support.ran(SUITE, 299)
+    }
+}
+
+test "untrusted-input:309 a limited span and a rowspan agree on their columns" {
+    provide { std.sys.Host } {
+        let d = convert_doc("<table><tr><td colspan=\"999999\" rowspan=\"2\">a</td><td>b</td></tr><tr><td>c</td></tr></table>")?
+        let xml = d.document()?
+        assert spans_of(xml)? == ["999", "999"]
+        assert text_of(xml)? == ["a", "b", "c"]
+        html_to_docx.support.ran(SUITE, 309)
+    }
+}
+
+// ---------------------------------------------------------------- script in an inline <svg>
+
+test "untrusted-input:328 a style cannot close its attribute" {
+    provide { std.sys.Host } {
+        let svg = svg_of("<rect width=\"5\" height=\"5\" style='fill:red\" onload=\"x'/>")?
+        assert svg.contains(r#"style="fill:red&quot; onload=&quot;x""#)
+        html_to_docx.support.ran(SUITE, 328)
+    }
+}
+
+test "untrusted-input:333 a style cannot open a tag" {
+    provide { std.sys.Host } {
+        let svg = svg_of("<rect width=\"5\" height=\"5\" style='fill:red\"/><script>x</script><g a=\"'/>")?
+        assert !svg.contains("<script")
+        html_to_docx.support.ran(SUITE, 333)
+    }
+}
+
+test "untrusted-input:340 a style that needs no escaping is unchanged" {
+    provide { std.sys.Host } {
+        let svg = svg_of("<rect width=\"5\" height=\"5\" style=\"fill:red;stroke:#fff\"/>")?
+        assert svg.contains("style=\"fill:red;stroke:#fff\"")
+        html_to_docx.support.ran(SUITE, 340)
+    }
+}
+
+test "untrusted-input:345 attributes whose name is not a name are dropped" {
+    provide { std.sys.Host } {
+        let svg = svg_of("<rect width=\"5\" height=\"5\" data-a\"b=\"1\" data-ok=\"2\"/>")?
+        assert svg.contains("data-ok=\"2\"")
+        assert !svg.contains("data-a")
+        html_to_docx.support.ran(SUITE, 345)
+    }
+}
+
+test "untrusted-input:352 the link with a script protocol is dropped" {
+    provide { std.sys.Host } {
+        let hrefs: Vec<str> = [
+            "java\nscript:x",
+            "java\tscript:x",
+            "${std.text.from_scalar(1)}javascript:x",
+            "JaVaScRiPt:x",
+        ]
+        for href in hrefs {
+            let svg = svg_of("<a xlink:href=\"$href\"><rect width=\"5\" height=\"5\"/></a>")?
+            assert !svg.contains("href")
+        }
+        html_to_docx.support.ran(SUITE, 352, hrefs.len())
+    }
+}
+
+test "untrusted-input:360 a link with a safe target is kept" {
+    provide { std.sys.Host } {
+        let hrefs: Vec<str> = ["https://example.com/a", "#part", "/a b"]
+        for href in hrefs {
+            let svg = svg_of("<a xlink:href=\"$href\"><rect width=\"5\" height=\"5\"/></a>")?
+            assert svg.contains("xlink:href=\"$href\"")
+        }
+        html_to_docx.support.ran(SUITE, 360, hrefs.len())
+    }
+}
+
+// ---------------------------------------------------------------- image addresses
+
+test "untrusted-input:404 a private address is private" {
+    provide { std.sys.Host } {
+        let addresses: Vec<str> = [
+            "0.0.0.0",
+            "10.1.2.3",
+            "100.100.100.200",
+            "127.0.0.1",
+            "168.63.129.16",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:a00:1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::",
+            "2001:0:1::",
+            "fc00::1",
+            "fd00:ec2::254",
+            "fe80::1",
+            "fe80::1%eth0",
+            "ff02::1",
+            "not-an-address",
+        ]
+        for address in addresses { assert is_private(address)? }
+        html_to_docx.support.ran(SUITE, 404, addresses.len())
+    }
+}
+
+test "untrusted-input:408 a public address is public" {
+    provide { std.sys.Host } {
+        let addresses: Vec<str> = [
+            "1.1.1.1",
+            "172.15.0.1",
+            "172.32.0.1",
+            "192.167.1.1",
+            "2606:4700:4700::1111",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
+        ]
+        for address in addresses { assert !is_private(address)? }
+        html_to_docx.support.ran(SUITE, 408, addresses.len())
+    }
+}
+
+test "untrusted-input:451 a private http host is refused without a request" {
+    provide { std.sys.Host } {
+        let urls: Vec<str> = [
+            "http://127.0.0.1:45927/a.png",
+            "http://2130706433:44749/a.png",
+            "http://0x7f.1:45817/a.png",
+            "http://0177.0.0.1:46127/a.png",
+            "http://[::ffff:127.0.0.1]:46451/a.png",
+            "http://localhost:45915/a.png",
+        ]
+        for url in urls {
+            let c = download(url)?
+            throws_containing(c, "private network")?
+            assert request_urls(c.requests.clone()) == [url.clone()]
+            assert all_private_blocked(c.requests) == true
+        }
+        html_to_docx.support.ran(SUITE, 451, urls.len())
+    }
+}
+
+test "untrusted-input:458 a connection the application already has open is not reused" {
+    provide { std.sys.Host } {
+        let url = "http://localhost:46065/a.png"
+        let c = download(url)?
+        throws_containing(c, "private network")?
+        assert request_urls(c.requests.clone()) == [url.clone()]
+        assert all_private_blocked(c.requests) == true
+        html_to_docx.support.ran(SUITE, 458)
+    }
+}
+
+test "untrusted-input:472 a name that resolves to a private address is refused" {
+    provide { std.sys.Host } {
+        let url = "http://images.example:45301/a.png"
+        let c = download(url)?
+        throws_containing(c, "private network")?
+        assert request_urls(c.requests.clone()) == [url.clone()]
+        assert all_private_blocked(c.requests) == true
+        html_to_docx.support.ran(SUITE, 472)
+    }
+}
+
+test "untrusted-input:485 a name with one public and one private address is refused" {
+    provide { std.sys.Host } {
+        let c = download("http://images.example:45777/a.png")?
+        throws_containing(c, "private network")?
+        html_to_docx.support.ran(SUITE, 485)
+    }
+}
+
+test "untrusted-input:497 an image on localhost is refused before a proxy is asked" {
+    provide { std.sys.Host } {
+        let urls: Vec<str> = [
+            "http://localhost/a.png",
+            "http://LOCALHOST./a.png",
+            "http://app.localhost/a.png",
+        ]
+        for url in urls {
+            let c = download(url)?
+            throws_containing(c, "private network")?
+            assert request_urls(c.requests.clone()) == [url.clone()]
+            assert all_private_blocked(c.requests) == true
+        }
+        html_to_docx.support.ran(SUITE, 497, urls.len())
+    }
+}
+
+test "untrusted-input:508 a redirect to a private address is not followed" {
+    provide { std.sys.Host } {
+        let first = "http://redirect.example/a.png"
+        let c = download(first)?
+        throws_containing(c, "private network")?
+        assert request_urls(c.requests.clone()) == [first.clone()]
+        assert all_private_blocked(c.requests) == true
+        html_to_docx.support.ran(SUITE, 508)
+    }
+}
+
+test "untrusted-input:517 a redirect to a public address is followed, through the configured proxy" {
+    provide { std.sys.Host } {
+        let first = "http://redirect.example/a.png"
+        let c = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", args1(first), 1)?
+        assert out_str(c)? == html_to_docx.support.fixture_base64("test-1x1.png")?
+        assert c.throws.is_none()
+        assert request_urls(c.requests) == [first.clone()]
+        html_to_docx.support.ran(SUITE, 517)
+    }
+}
+
+test "untrusted-input:525 text that only contains a link is not resolved against this machine" {
+    provide { std.sys.Host } {
+        let c = download("a.png?u=http://images.example")?
+        throws_containing(c, "Invalid image URL")?
+        html_to_docx.support.ran(SUITE, 525)
+    }
+}
+
+test "untrusted-input:531 a refused image is tried once, left out, and explained" {
+    provide { std.sys.Host } {
+        let a = "http://127.0.0.1:46491/a.png"
+        let b = "http://localhost:46491/b.png"
+        let body = "<p>text<img src=\"$a\"></p><img src=\"$b\">"
+        let d = convert_doc(body, r#"{"imageProcessing":{"maxRetries":3,"retryDelayBase":60000}}"#)?
+        let xml = d.document()?
+        assert request_urls(d.requests.clone()) == [a.clone(), b.clone()]
+        assert all_private_blocked(d.requests)
+        assert text_of(xml)? == ["text"]
+        assert !xml.contains("<w:drawing")
+        let errors: Vec<str> = []
+        for line in d.logs { if line.level == "error" { errors.push(line.message.clone()) } }
+        assert errors.len() == 2
+        for message in errors {
+            assert message.contains("allowPrivateNetwork")
+            assert message.contains("after 1 attempts")
+        }
+        html_to_docx.support.ran(SUITE, 531)
+    }
+}
+
+test "untrusted-input:548 a picture written out as text needs no network" {
+    provide { std.sys.Host } {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>"
+        let url = "data:image/svg+xml;utf8,$svg"
+        let expected = std.enc.base64_str(std.bytes.of_str(svg), .Standard)
+        for allow in [false, true] {
+            let flag = if allow { "true" } else { "false" }
+            let args = "[${std.json.encode(url)},5000,10000,$flag]"
+            let c = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", args)?
+            assert c.throws.is_none()
+            assert out_str(c)? == expected.clone()
+        }
+        html_to_docx.support.ran(SUITE, 548, 2)
+    }
+}
+
+test "untrusted-input:567 allowPrivateNetwork loads an image" {
+    provide { std.sys.Host } {
+        let urls: Vec<str> = [
+            "http://127.0.0.1:45765/a.png",
+            "http://127.0.0.1:46653/a.png",
+            "http://127.0.0.1:45831/a.png",
+        ]
+        let bodies: Vec<str> = [
+            "<img src=\"${urls[0]}\">",
+            "<p><img src=\"${urls[1]}\"></p>",
+            "<p><b><img src=\"${urls[2]}\"></b></p>",
+        ]
+        for i in 0..bodies.len() {
+            let d = convert_doc(bodies[i].clone(), r#"{"imageProcessing":{"allowPrivateNetwork":true}}"#)?
+            let xml = d.document()?
+            assert d.requests.len() == 1
+            assert d.requests[0].allow_private_network
+            assert d.requests[0].url == urls[i].clone()
+            assert xml.contains("<w:drawing")
+        }
+        html_to_docx.support.ran(SUITE, 567, bodies.len())
+    }
+}
+
+// ---------------------------------------------------------------- recognising a link
+
+test "untrusted-input:586 accepts a link" {
+    provide { std.sys.Host } {
+        let urls: Vec<str> = [
+            "http://example.com",
+            "https://example.com/a.png?b=c#d",
+            "HTTPS://EXAMPLE.COM",
+            "http://user:pw@example.com:8080/a",
+            "http://localhost:3000/logo.png",
+            "http://a http://example.com",
+            "data:image/svg+xml;utf8,<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        ]
+        for url in urls { assert is_valid_url(url)? }
+        html_to_docx.support.ran(SUITE, 586, urls.len())
+    }
+}
+
+test "untrusted-input:599 refuses a link" {
+    provide { std.sys.Host } {
+        let urls: Vec<str> = [
+            "",
+            "a.png",
+            "cid:x",
+            "http://",
+            "http://localhost",
+            "http://a. b",
+            "ftp://a.b",
+            png_url()?,
+        ]
+        for url in urls { assert !is_valid_url(url)? }
+        html_to_docx.support.ran(SUITE, 599, urls.len())
+    }
+}
+
+test "untrusted-input:603 refuses a non-string" {
+    provide { std.sys.Host } {
+        let args: Vec<str> = [
+            r#"[{"$undefined":true}]"#,
+            "[null]",
+            "[5]",
+            "[{}]",
+        ]
+        for a in args {
+            let c = html_to_docx.support.call(SUITE, "utils/url.isValidUrl", a)?
+            assert !out_bool(c)?
+        }
+        html_to_docx.support.ran(SUITE, 603, args.len())
+    }
+}
+
+test "untrusted-input:607 takes time in proportion to the length" {
+    provide { std.sys.Host } {
+        let start = std.sync.wait_clock_ns()
+        let long = std.text.concat("http://", std.text.repeat("a", 1000000))
+        let repeated = std.text.repeat("http://", 120000)
+        let _ = html_to_docx.support.call(SUITE, "utils/url.isValidUrl", args1(long))?
+        let _ = html_to_docx.support.call(SUITE, "utils/url.isValidUrl", args1(repeated))?
+        let elapsed_ms = (std.sync.wait_clock_ns() - start) / 1000000
+        assert elapsed_ms < 2000
+        html_to_docx.support.ran(SUITE, 607)
+    }
+}

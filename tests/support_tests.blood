@@ -1,0 +1,408 @@
+/// What every ported test uses: converting, reading the package back, and JavaScript's regexes.
+namespace html_to_docx.support
+
+/// A test helper's refusal, with what to fix.
+@derive(Show)
+pub struct Problem { pub message: str }
+
+priv fn problem(message: str) -> Problem {
+    let _ = dbg(message.clone())
+    Problem { message: message.clone() }
+}
+
+// ---------------------------------------------------------------- input
+
+/// The JSON value `text` holds. Write options exactly as the JavaScript test does.
+pub fn json(text: str) -> std.json.Value fails { Problem } {
+    std.json.Value.parse(text) catch { e => fail problem("bad JSON in a test: ${e.format_in(text)}") }
+}
+
+pub fn text_value(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+/// `HTMLtoDOCX(html)`.
+pub fn html(body: str) -> html_to_docx.Input {
+    html_to_docx.Input { html: text_value(body) }
+}
+
+/// `HTMLtoDOCX(html, null, options)`, with the options as JSON text.
+pub fn html_with(body: str, options: str) -> html_to_docx.Input fails { Problem } {
+    html_to_docx.Input { html: text_value(body), options: json(options)? }
+}
+
+/// `HTMLtoDOCX(html, header, options, footer)`. `.None` is JavaScript's `null` or a missing argument.
+pub fn html_bands(body: str, header: Option<str>, options: str, footer: Option<str>) -> html_to_docx.Input fails { Problem } {
+    html_to_docx.Input { html: text_value(body), header: band(header), options: json(options)?, footer: band(footer) }
+}
+
+priv fn band(s: Option<str>) -> std.json.Value {
+    match s { .Some(t) => text_value(t), .None => .Null }
+}
+
+// ---------------------------------------------------------------- keys
+
+/// The same bytes as `canonical` in tools/oracle/build-fixtures.mjs.
+pub fn canonical(v: std.json.Value, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("z"),
+        .Bool { value } => out.push_str(if value { "t" } else { "f" }),
+        .Number { value } => { out.push_str("n"); out.push_str(value.text); out.push_str(";") }
+        .Str { value } => canonical_str(value, mut out),
+        .List { items } => {
+            out.push_str("[")
+            for i in 0..items.len() { canonical(items[i], mut out) }
+            out.push_str("]")
+        }
+        .Object { keys, values } => {
+            let order: Vec<u64> = []
+            for i in 0..keys.len() { order.push(i) }
+            order.sort_by { (a: u64, b: u64) -> Ordering => keys[a].cmp(keys[b]) }
+            out.push_str("{")
+            for i in order { canonical_str(keys[i], mut out); canonical(values[i], mut out) }
+            out.push_str("}")
+        }
+    }
+}
+
+priv fn canonical_str(s: str, mut out: std.bytes.Bytes) {
+    out.push_str("s")
+    out.push_u64(s.len())
+    out.push_str(":")
+    out.push_str(s)
+}
+
+/// The recording's key for an input.
+pub fn key_of(i: html_to_docx.Input) -> str {
+    let b = std.bytes.Bytes.new()
+    canonical(i.html, mut b)
+    canonical(i.header, mut b)
+    canonical(i.options, mut b)
+    canonical(i.footer, mut b)
+    let hex = std.enc.hex_32(std.crypto.sha256(b.view_of()))
+    hex[0..24].clone()
+}
+
+// ---------------------------------------------------------------- recordings
+
+/// One suite's recordings: tests/golden/<suite>.zip.
+pub struct Golden { pub suite: str, pub archive: zip.Archive, pub index: std.json.Value }
+
+pub fn golden(suite: str) -> Golden needs { std.sys.Fs } fails { Problem } {
+    let raw = std.sys.Fs.read("tests/golden/${suite}.zip") catch { _ => fail problem("no recordings for suite $suite") }
+    let archive = zip.Archive.from_bytes(raw) catch { _ => fail problem("unreadable recordings for suite $suite") }
+    let index = archive.bytes("index.json", zip.Options.default()) catch { _ => fail problem("no index in suite $suite") }
+    Golden {
+        suite: suite.clone(),
+        archive,
+        index: std.json.Value.parse_bytes(index) catch { _ => fail problem("bad index in suite $suite") },
+    }
+}
+
+pub fn Golden.blob(g: Golden, id: str) -> Vec<u8> fails { Problem } {
+    g.archive.bytes("blobs/$id", zip.Options.default()) catch { _ => fail problem("no blob $id") }
+}
+
+pub fn Golden.cases(g: Golden) -> u64 {
+    match g.index.get_view("cases") { .Some(c) => c.len(), .None => 0 }
+}
+
+pub fn Golden.case(g: Golden, i: u64) -> std.json.Value fails { Problem } {
+    let cases = g.index.get("cases") catch { _ => fail problem("no cases") }
+    cases.at(i) catch { _ => fail problem("no case $i") }
+}
+
+/// The recorded document, zipped again.
+pub fn Golden.docx(g: Golden, case: std.json.Value) -> Vec<u8> fails { Problem } {
+    let out = zip.Archive.new()
+    let parts = field(case, "parts")?
+    for i in 0..parts.len() {
+        let part = parts.at(i) catch { _ => fail problem("bad part") }
+        let name = str_at(part, 0)?
+        let bytes: Vec<u8> = []
+        if part.at_view(1) is .Some(id) {
+            if id.as_str() is .Some(s) { bytes = g.blob(s)? }
+        }
+        out.put(name, bytes, .Deflated) catch { _ => fail problem("cannot zip $name") }
+    }
+    out.to_bytes()
+}
+
+pub fn field(v: std.json.Value, name: str) -> std.json.Value fails { Problem } {
+    v.get(name) catch { _ => fail problem("no field $name") }
+}
+
+/// The text, number or flag a value is. Anything else, `undefined` included, is an error and never a default.
+pub fn text_of(v: std.json.Value) -> str fails { Problem } {
+    match v.as_str() { .Some(s) => s, .None => fail problem("not text: ${std.json.encode(v)}") }
+}
+
+pub fn bool_of(v: std.json.Value) -> bool fails { Problem } {
+    match v.as_bool() { .Some(b) => b, .None => fail problem("not true or false: ${std.json.encode(v)}") }
+}
+
+/// `v[name] === undefined`; `null` is not.
+pub fn is_undefined(v: std.json.Value, name: str) -> bool {
+    match v.get_view(name) { .Some(x) => x.get_view("$$undefined").is_some(), .None => true }
+}
+
+pub fn str_field(v: std.json.Value, name: str) -> str fails { Problem } {
+    text_of(field(v, name)?)?
+}
+
+priv fn str_at(v: std.json.Value, i: u64) -> str fails { Problem } {
+    let x = v.at(i) catch { _ => fail problem("no item $i") }
+    text_of(x)?
+}
+
+/// Answers the converter from a recording: the downloads, rasters and equations v1.25.0 had.
+pub layer html_to_docx.Host.Replay(g: Golden, case: std.json.Value): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        replay_download(g, case, request.url, attempt) catch { Problem { message } => fail .Failed { message } }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        replay_raster(g, case, svg, width, height, density) catch { Problem { message } => fail .Failed { message } }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        replay_math(case, mathml, display) catch { Problem { message } => fail .Failed { message } }
+    }
+}
+
+priv fn replay_download(g: Golden, case: std.json.Value, url: str, attempt: u64) -> html_to_docx.Download fails { Problem } {
+    let fetches = field(case, "fetches")?
+    let seen: u64 = 0
+    for i in 0..fetches.len() {
+        let f = fetches.at(i) catch { _ => fail problem("bad fetch") }
+        if (f.get_view("url") is .None) || str_field(f, "url")? != url { continue }
+        seen += 1
+        if seen < attempt { continue }
+        if f.get_view("error") is .Some(e) { fail problem(e.as_str() ?? "") }
+        let content_type = match f.get_view("headers") {
+            .Some(h) => match h.get_view("content-type") { .Some(t) => t.as_str() ?? "", .None => "" },
+            .None => "",
+        }
+        return html_to_docx.Download { content_type, body: g.blob(str_field(f, "data")?)? }
+    }
+    fail problem("v1.25.0 never requested $url (attempt $attempt)")
+}
+
+priv fn replay_raster(g: Golden, case: std.json.Value, svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Problem } {
+    let fetches = field(case, "fetches")?
+    for i in 0..fetches.len() {
+        let f = fetches.at(i) catch { _ => fail problem("bad raster") }
+        if f.get_view("raster") is .None { continue }
+        if field(f, "width")?.as_u64() != width || field(f, "height")?.as_u64() != height || field(f, "density")?.as_u64() != .Some(density) { continue }
+        if g.blob(str_field(f, "raster")?)?.view_of() == svg { return g.blob(str_field(f, "png")?)? }
+    }
+    fail problem("v1.25.0 never rasterized this SVG at this size")
+}
+
+priv fn replay_math(case: std.json.Value, mathml: str, display: bool) -> std.json.Value fails { Problem } {
+    let all = field(case, "math")?
+    for i in 0..all.len() {
+        let m = all.at(i) catch { _ => fail problem("bad equation") }
+        if str_field(m, "mathml")? != mathml { continue }
+        if (field(field(m, "context")?, "display")?.as_bool() ?? false) != display { continue }
+        if m.get_view("error") is .Some(e) { fail problem(e.as_str() ?? "") }
+        return field(m, "out")?
+    }
+    fail problem("v1.25.0 never converted this equation: $mathml")
+}
+
+// ---------------------------------------------------------------- converting
+
+/// Converts as v1.25.0 did in `suite` (a JavaScript test file's name without `.test.js`), and reads
+/// the package back. The input must be one that suite converts, to the byte.
+pub fn convert(suite: str, i: html_to_docx.Input, variant: u64 = 0) -> Docx needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let key = key_of(i)
+    let g = golden(suite)?
+    for n in 0..g.cases() {
+        let case = g.case(n)?
+        if str_field(case, "key")? != key { continue }
+        if (field(case, "variant")?.as_u64() ?? 0) != variant { continue }
+        std.sys.Stdio.eprintln("@@case $suite $key $variant")
+        let made = match mode() {
+            .Oracle => html_to_docx.Converted { docx: g.docx(case)?, logs: recorded_logs(case)?, requests: recorded_requests(case)?, equations: field(case, "math")?.len() },
+            .Live => live(g, case, i)?,
+        }
+        let d = Docx.open(made.docx)?
+        d.logs = made.logs.clone()
+        d.requests = made.requests.clone()
+        d.equations = made.equations
+        return d
+    }
+    fail problem("suite $suite never converts this input (key $key variant $variant). Compare it with: node tools/cases.mjs $suite")
+}
+
+/// What the recorded conversion logged.
+pub fn recorded_logs(case: std.json.Value) -> Vec<html_to_docx.Log> fails { Problem } {
+    let out: Vec<html_to_docx.Log> = []
+    if case.get_view("logs").is_none() { return out }
+    let all = field(case, "logs")?
+    for i in 0..all.len() {
+        let l = all.at(i) catch { _ => fail problem("bad log") }
+        out.push(html_to_docx.Log { level: str_at(l, 0)?, message: str_at(l, 1)? })
+    }
+    out
+}
+
+/// The image requests the recorded conversion made, retries included.
+pub fn recorded_requests(case: std.json.Value) -> Vec<html_to_docx.Request> fails { Problem } {
+    let all = field(case, "fetches")?
+    let out: Vec<html_to_docx.Request> = []
+    for i in 0..all.len() {
+        let f = all.at(i) catch { _ => fail problem("bad fetch") }
+        if f.get_view("url") is .None { continue }
+        out.push(html_to_docx.Request {
+            url: str_field(f, "url")?,
+            timeout_ms: field(f, "timeout")?.as_u64() ?? 0,
+            max_bytes: field(f, "max")?.as_u64() ?? 0,
+            allow_private_network: field(f, "private")?.as_bool() ?? false,
+        })
+    }
+    out
+}
+
+/// Calls an internal function of v1.25.0, as `suite` does: `call("xml-escape",
+/// "utils/xml-escape.escapeXml", r#"["a&b"]"#)`. `args` is the JSON array of arguments; `node
+/// tools/cases.mjs <suite>` lists the calls a suite makes. Internal_tests.blood says how values
+/// JSON lacks are written.
+/// As in JavaScript, a call that throws ends the test, unless it `may_throw` and the test looks at `throws`.
+pub fn call(suite: str, name: str, args: str, variant: u64 = 0, may_throw: bool = false) -> Called needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    call_value(suite, name, json(args)?, variant, may_throw)?
+}
+
+pub fn call_value(suite: str, name: str, args: std.json.Value, variant: u64 = 0, may_throw: bool = false) -> Called needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let b = std.bytes.Bytes.new()
+    canonical_str(name, mut b)
+    canonical(args, mut b)
+    let hex = std.enc.hex_32(std.crypto.sha256(b.view_of()))
+    let key = hex[0..24].clone()
+    let g = golden(suite)?
+    let calls = field(g.index, "calls")?
+    for n in 0..calls.len() {
+        let c = calls.at(n) catch { _ => fail problem("bad call") }
+        if str_field(c, "key")? != key { continue }
+        if (field(c, "variant")?.as_u64() ?? 0) != variant { continue }
+        std.sys.Stdio.eprintln("@@call $suite $key $variant")
+        let called = match mode() {
+            .Oracle => recorded_call(c)?,
+            .Live => live_call(g, c, name, args)?,
+        }
+        if called.throws is .Some(message) && !may_throw { fail problem("$name threw: $message") }
+        return called
+    }
+    fail problem("suite $suite never calls $name with these arguments (key $key variant $variant). See: node tools/cases.mjs $suite")
+}
+
+/// What v1.25.0 answered.
+pub fn recorded_call(c: std.json.Value) -> Called fails { Problem } {
+    Called {
+        out: match c.get_view("out") { .Some(o) => o.to_owned(), .None => .Null },
+        throws: match c.get_view("throws") { .Some(t) => t.as_str(), .None => .None },
+        requests: recorded_requests(c)?,
+        logs: recorded_logs(c)?,
+        after: match c.get_view("after") { .Some(a) => a.to_owned(), .None => .Null },
+    }
+}
+
+/// A constant the JavaScript exports, recorded like a call without arguments.
+pub fn is_constant(c: std.json.Value) -> bool fails { Problem } {
+    let name = str_field(c, "fn")?
+    let pattern = match c.get_view("out") { .Some(out) => out.get_view("$$regexp").is_some(), .None => false }
+    name.starts_with("constants.") || name == "utils/svg-sanitizer.default" || pattern
+}
+
+/// Runs the port's internal function with a recording's answers.
+pub fn live_call(g: Golden, c: std.json.Value, name: str, args: std.json.Value) -> Called fails { Problem } {
+    provide { html_to_docx.Host.Replay(g, c) } {
+        dispatch(name, args) catch { e => fail problem("$name: $e") }
+    }
+}
+
+// ---------------------------------------------------------------- pictures
+
+/// A file of tests/fixtures in base64, as tests/fixtures/index.js gives them.
+pub fn fixture_base64(name: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let raw = std.sys.Fs.read("tests/fixtures/$name") catch { _ => fail problem("no fixture $name") }
+    std.enc.base64_str(raw, .Standard)
+}
+
+/// `pngOfSize`: the header of a PNG of this size, which is all the converter reads.
+pub fn png_of_size(width: u32, height: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8] { b.push_byte(x) }
+    b.push_u32_be(13)
+    b.push_str("IHDR")
+    b.push_u32_be(width)
+    b.push_u32_be(height)
+    for x in [8u8, 6u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8] { b.push_byte(x) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `dataUrl({ type, content })`.
+pub fn data_url(content: [u8], mime: str = "image/png") -> str { "data:$mime;base64,${std.enc.base64_str(content, .Standard)}" }
+
+/// `pngUrl(width, height)`.
+pub fn png_url(width: u32, height: u32) -> str { data_url(png_of_size(width, height)) }
+
+/// Runs the port on an input with a recording's answers.
+pub fn live(g: Golden, case: std.json.Value, i: html_to_docx.Input) -> html_to_docx.Converted fails { Problem } {
+    provide { html_to_docx.Host.Replay(g, case) } {
+        html_to_docx.convert(i) catch { e => fail problem("convert: $e") }
+    }
+}
+
+/// Says that the test declared at `line` of `suite` ran `rows` rows; tools/verify.mjs compares it with
+/// tests/manifest.json. Call it last, once per test.
+pub fn ran(suite: str, line: u64, rows: u64 = 1) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("@@ran $suite $line $rows")
+}
+
+// ---------------------------------------------------------------- the package
+
+/// A .docx file's parts.
+/// `head` is the first four bytes of the file as the converter returned it.
+pub struct Docx { pub archive: zip.Archive, pub head: Vec<u8>, pub logs: Vec<html_to_docx.Log>, pub requests: Vec<html_to_docx.Request>, pub equations: u64 }
+
+pub fn Docx.open(bytes: [u8]) -> Docx fails { Problem } {
+    if bytes.len() < 4 { fail problem("not a zip file") }
+    Docx { head: bytes[0..4].to_vec(), archive: zip.Archive.from_bytes(bytes) catch { _ => fail problem("not a zip file") }, logs: [], requests: [], equations: 0 }
+}
+
+/// The part names, in the order they were written. Folders end in `/`.
+pub fn Docx.names(d: Docx) -> Vec<str> { d.archive.entries().map { e => e.path.clone() } }
+
+pub fn Docx.has(d: Docx, name: str) -> bool { d.archive.find(name) is .Some(_) }
+
+pub fn Docx.bytes(d: Docx, name: str) -> Vec<u8> fails { Problem } {
+    d.archive.bytes(name, zip.Options.default()) catch { _ => fail problem("no part $name") }
+}
+
+/// A part's text, as `zip.file(name).async('string')`.
+pub fn Docx.text(d: Docx, name: str) -> str fails { Problem } {
+    std.text.from_utf8(d.bytes(name)?) catch { _ => fail problem("$name is not UTF-8") }
+}
+
+/// The package with one part's text replaced, as `zip.file(name, text)`.
+pub fn Docx.with_part(d: Docx, name: str, text: str) -> Docx fails { Problem } {
+    let out = zip.Archive.new()
+    for n in d.names() {
+        let bytes = if n == name { std.bytes.of_str(text).clone() } else { d.bytes(n)? }
+        out.put(n, bytes, .Deflated) catch { _ => fail problem("cannot zip $n") }
+    }
+    Docx.open(out.to_bytes())?
+}
+
+/// `word/document.xml`.
+pub fn Docx.document(d: Docx) -> str fails { Problem } { d.text("word/document.xml")? }
+
+/// A part as nodes (`parseStrict`): it must be well formed with every prefix declared.
+pub fn Docx.part(d: Docx, name: str) -> Node fails { Problem } { parse_strict(d.text(name)?)? }
+
+/// The `w:body` node (`render(...).body`).
+pub fn Docx.body(d: Docx) -> Node fails { Problem } {
+    let root = d.part("word/document.xml")?
+    if root.children.len() == 0 { fail problem("no body") }
+    root.children[0].clone()
+}

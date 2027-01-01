@@ -1,0 +1,377 @@
+/// Ported from reference/tests/table-cell-borders.test.js.
+namespace html_to_docx.table_cell_borders
+
+priv const SUITE: str = "table-cell-borders"
+priv const SIDES: [str; 4] = ["top", "bottom", "left", "right"]
+
+priv struct Side { pub val: Option<str>, pub color: Option<str> }
+
+/// `HTMLtoDOCX(html, {})`, and `parseDOCX(buf).xml`.
+priv fn convert_xml(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(html),
+        header: html_to_docx.support.json("{}")?,
+        options: .Null,
+        footer: .Null,
+    }
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+/// `HTMLtoDOCX(html, undefined, { browserLayout: true })`, and `parseDOCX(buf).xml`.
+priv fn convert_browser(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(html),
+        header: html_to_docx.support.json(r#"{"$undefined": true}"#)?,
+        options: html_to_docx.support.json(r#"{"browserLayout": true}"#)?,
+        footer: .Null,
+    }
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+/// `findCellBorders(xml)`.
+priv fn find_cell_borders(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r"<w:tcBorders>([\s\S]*?)</w:tcBorders>", 1)?
+}
+
+/// `parseSide(tcBorders, side)`.
+priv fn parse_side(tc_borders: str, side: str) -> Option<Side> fails { html_to_docx.support.Problem } {
+    let pattern = "<w:${side}\\b([^/]+)/>"
+    let attrs = match html_to_docx.support.capture(tc_borders, pattern)? {
+        .Some(a) => a,
+        .None => return .None,
+    }
+    .Some(Side {
+        val: html_to_docx.support.capture(attrs, r#"w:val="([^"]+)""#)?,
+        color: html_to_docx.support.capture(attrs, r#"w:color="([^"]+)""#)?,
+    })
+}
+
+/// `VALID_BORDER_STYLES.has(value)`.
+priv fn valid_border_style(value: Option<str>) -> bool {
+    match value {
+        .Some(v) => v == "single" || v == "double" || v == "dashed" || v == "dotted" || v == "thick" || v == "thin" || v == "wave" || v == "nil" || v == "none",
+        .None => false,
+    }
+}
+
+/// The style/color slot invariant of `assertNoSwappedSlots`, returning `checked`.
+priv fn assert_no_swapped_slots(xml: str) -> u64 fails { html_to_docx.support.Problem } {
+    let borders = find_cell_borders(xml)?
+    if borders.len() == 0 {
+        fail html_to_docx.support.Problem { message: "no w:tcBorders found" }
+    }
+    let checked: u64 = 0
+    for tc_borders in borders {
+        for side in SIDES {
+            let parsed = parse_side(tc_borders, side)?
+            if parsed is .Some(side_border) {
+                // The val (style) slot must never contain a hex color.
+                if !valid_border_style(side_border.val) {
+                    fail html_to_docx.support.Problem { message: "swapped border val" }
+                }
+                // The color slot must always be a 6-hex color, never a style word.
+                if side_border.color is .Some(color) {
+                    if !html_to_docx.support.is_match(color, r"^[0-9A-Fa-f]{6}$")? {
+                        fail html_to_docx.support.Problem { message: "border color is not hex" }
+                    }
+                }
+                checked += 1
+            }
+        }
+    }
+    checked
+}
+
+/// The border loop of the empty-table and no-border-table tests.
+priv fn assert_valid_styles(xml: str) fails { html_to_docx.support.Problem } {
+    for tc_borders in find_cell_borders(xml)? {
+        for side in SIDES {
+            if parse_side(tc_borders, side)? is .Some(parsed) {
+                if !valid_border_style(parsed.val) {
+                    fail html_to_docx.support.Problem { message: "swapped border val" }
+                }
+            }
+        }
+    }
+}
+
+/// `tblBorders(style)`.
+priv fn table_borders(style: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let xml = convert_browser("<table style=\"${style}\"><tr><td>A</td></tr></table>")?
+    match html_to_docx.support.capture(xml, r"<w:tblBorders>[\s\S]*?</w:tblBorders>", 0)? {
+        .Some(found) => found,
+        .None => fail html_to_docx.support.Problem { message: "no w:tblBorders" },
+    }
+}
+
+test "table-cell-borders:82 Table cell border fixup (PR #186) cell bumping border-top-width keeps style/color slots correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr><td style="border-top-width: 4px;">A</td></tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 82)
+    }
+}
+
+test "table-cell-borders:93 Table cell border fixup (PR #186) cell bumping border-bottom-width keeps style/color slots correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr><td style="border-bottom-width: 4px;">A</td></tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}
+
+test "table-cell-borders:104 Table cell border fixup (PR #186) cell bumping border-left-width keeps style/color slots correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr><td style="border-left-width: 4px;">A</td></tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 104)
+    }
+}
+
+test "table-cell-borders:115 Table cell border fixup (PR #186) cell bumping border-right-width keeps style/color slots correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr><td style="border-right-width: 4px;">A</td></tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 115)
+    }
+}
+
+test "table-cell-borders:126 Table cell border fixup (PR #186) cell bumping width on all four sides at once stays correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr>
+          <td style="border-top-width: 4px; border-bottom-width: 4px; border-left-width: 4px; border-right-width: 4px;">All sides wider</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 126)
+    }
+}
+
+test "table-cell-borders:139 Table cell border fixup (PR #186) multi-row table — first-row top and last-row bottom both stay correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr><td style="border-top-width: 5px;">Row 1 wider top</td></tr>
+        <tr><td>Middle row</td></tr>
+        <tr><td style="border-bottom-width: 5px;">Row 3 wider bottom</td></tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 139)
+    }
+}
+
+test "table-cell-borders:152 Table cell border fixup (PR #186) multi-column row — first-col left and last-col right both stay correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr>
+          <td style="border-left-width: 5px;">Col 1 wider left</td>
+          <td>Middle col</td>
+          <td style="border-right-width: 5px;">Col 3 wider right</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 152)
+    }
+}
+
+test "table-cell-borders:167 Table cell border fixup (PR #186) row-level style on <tr> propagates through fixup and keeps slots correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr style="border-top-width: 6px;">
+          <td>A</td>
+          <td>B</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 167)
+    }
+}
+
+test "table-cell-borders:181 Table cell border fixup (PR #186) border shorthand on a cell coexisting with a single-side override stays correct" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr>
+          <td style="border: 2px solid #008000; border-top-color: #ff8800;">A</td>
+          <td style="border: 2px solid #008000; border-bottom-style: dashed;">B</td>
+          <td style="border: 2px solid #008000; border-left-width: 5px;">C</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 181)
+    }
+}
+
+test "table-cell-borders:196 Table cell border fixup (PR #186) cell border-style: hidden produces a valid nil/hidden val and no swap on other sides" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr>
+          <td style="border-top-style: hidden; border-bottom-width: 5px;">A</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 196)
+    }
+}
+
+test "table-cell-borders:209 Table cell border fixup (PR #186) cell with rowspan and per-side width bump still keeps slots valid" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr>
+          <td rowspan="2" style="border-top-width: 5px; border-left-width: 5px;">Span</td>
+          <td>R1c2</td>
+        </tr>
+        <tr>
+          <td>R2c2</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 209)
+    }
+}
+
+test "table-cell-borders:226 Table cell border fixup (PR #186) cell with colspan and per-side width bump still keeps slots valid" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr>
+          <td colspan="2" style="border-bottom-width: 5px;">Spans two columns</td>
+        </tr>
+        <tr>
+          <td>R2c1</td>
+          <td>R2c2</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 226)
+    }
+}
+
+test "table-cell-borders:243 Table cell border fixup (PR #186) conflicting shorthand and per-side definitions on the same cell stay valid" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1" style="border-collapse: collapse;">
+        <tr>
+          <td style="border: 1px solid red; border-top: 3px dashed blue;">Conflict 1</td>
+          <td style="border-top: 3px dashed blue; border: 1px solid red;">Conflict 2 (reverse order)</td>
+        </tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 243)
+    }
+}
+
+test "table-cell-borders:257 Table cell border fixup (PR #186) empty table does not crash and produces no malformed borders" {
+    provide { std.sys.Host } {
+        let xml = convert_xml("<table border=\"1\"></table>")?
+        // Either zero borders or each is valid — both are acceptable.
+        assert_valid_styles(xml)?
+        html_to_docx.support.ran(SUITE, 257)
+    }
+}
+
+test "table-cell-borders:270 Table cell border fixup (PR #186) single-row single-cell tiny table still produces valid border slots" {
+    provide { std.sys.Host } {
+        let xml = convert_xml("<table border=\"1\"><tr><td>only</td></tr></table>")?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 270)
+    }
+}
+
+test "table-cell-borders:276 Table cell border fixup (PR #186) table with no border attribute and a per-side cell width bump stays valid" {
+    provide { std.sys.Host } {
+        // No table-level border — exercises path where tableCellBorder is initialized empty.
+        let html = r#"
+      <table style="border-collapse: collapse;">
+        <tr><td style="border-top-width: 4px;">A</td></tr>
+      </table>
+    "#
+        let xml = convert_xml(html)?
+        // If no borders are emitted that's fine; if any are, they must be valid.
+        assert_valid_styles(xml)?
+        html_to_docx.support.ran(SUITE, 276)
+    }
+}
+
+test "table-cell-borders:295 Table cell border fixup (PR #186) deeply nested tables (3 levels) keep border slot invariants" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table border="1"><tr><td>
+        <table border="1"><tr><td>
+          <table border="1"><tr><td style="border-top-width: 4px;">Deep</td></tr></table>
+        </td></tr></table>
+      </td></tr></table>
+    "#
+        let xml = convert_xml(html)?
+        assert assert_no_swapped_slots(xml)? > 0
+        html_to_docx.support.ran(SUITE, 295)
+    }
+}
+
+test "table-cell-borders:319 single-side table borders with browserLayout border-left is drawn as exact pixels, like the shorthand" {
+    provide { std.sys.Host } {
+        let sides: [str; 4] = ["left", "right", "top", "bottom"]
+        for side in sides {
+            let shorthand = table_borders("border: 3px solid #000")?
+            let single = table_borders("border-${side}: 3px solid #000")?
+            let pattern = "<w:${side}\\b[^>]*w:sz=\"(\\d+)\""
+            let expected = match html_to_docx.support.capture(shorthand, pattern)? {
+                .Some(v) => v,
+                .None => fail html_to_docx.support.Problem { message: "no w:sz on shorthand" },
+            }
+            assert expected == "18"
+            let actual = match html_to_docx.support.capture(single, pattern)? {
+                .Some(v) => v,
+                .None => fail html_to_docx.support.Problem { message: "no w:sz on single side" },
+            }
+            assert actual == expected
+        }
+        html_to_docx.support.ran(SUITE, 319, sides.len())
+    }
+}

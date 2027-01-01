@@ -1,0 +1,110 @@
+/// Ported from reference/tests/header-footer-prefixes.test.js.
+namespace html_to_docx.header_footer_prefixes
+
+priv const SUITE: str = "header-footer-prefixes"
+priv const W_NS: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+/// JavaScript's `undefined` as the recordings write it.
+priv fn undefined_value() -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.json(r#"{"$undefined":true}"#)?
+}
+
+priv fn band(value: Option<str>) -> std.json.Value fails { html_to_docx.support.Problem } {
+    match value {
+        .Some(text) => html_to_docx.support.text_value(text),
+        .None => undefined_value()?,
+    }
+}
+
+/// `renderParts(HTMLtoDOCX, { body: '<p>body</p>', header, footer }, options)`.
+priv fn render_bands(header: Option<str>, footer: Option<str>, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value("<p>body</p>"),
+        header: band(header)?,
+        options: html_to_docx.support.json(options)?,
+        footer: band(footer)?,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `elementNames(xml)`: every element name, without its attributes.
+priv fn element_names(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r"<([A-Za-z][\w.-]*(?::[\w.-]+)?)[\s/>]", 1)?
+}
+
+/// `unprefixedElements(xml)`: the element names written with no prefix.
+priv fn unprefixed_elements(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let out: Vec<str> = []
+    for name in element_names(xml)? {
+        if !name.contains(":") { out.push(name.clone()) }
+    }
+    out
+}
+
+test "header-footer-prefixes:36 header and footer parts should write the header in w:-prefixed WordprocessingML, as the body is" {
+    provide { std.sys.Host } {
+        let d = render_bands(.Some("<p>Proposal for <strong>{ClientName}</strong></p>"), .None, r#"{"header":true,"footer":false}"#)?
+        let header_xml = d.text("word/header1.xml")?
+        assert html_to_docx.support.well_formed(header_xml)
+        assert html_to_docx.support.is_match(header_xml, r"<w:hdr[\s>]")?
+        assert header_xml.contains("xmlns:w=\"$W_NS\"")
+        assert !header_xml.contains("xmlns=\"$W_NS\"")
+        assert unprefixed_elements(header_xml)? == []
+        assert !html_to_docx.support.is_match(header_xml, r"\sns\d+:")?
+        html_to_docx.support.ran(SUITE, 36)
+    }
+}
+
+test "header-footer-prefixes:47 header and footer parts should write the footer in w:-prefixed WordprocessingML, as the body is" {
+    provide { std.sys.Host } {
+        let d = render_bands(.None, .Some("<p>Ref {DocumentRef}</p>"), r#"{"header":false,"footer":true}"#)?
+        let footer_xml = d.text("word/footer1.xml")?
+        assert html_to_docx.support.well_formed(footer_xml)
+        assert html_to_docx.support.is_match(footer_xml, r"<w:ftr[\s>]")?
+        assert footer_xml.contains("xmlns:w=\"$W_NS\"")
+        assert unprefixed_elements(footer_xml)? == []
+        assert !html_to_docx.support.is_match(footer_xml, r"\sns\d+:")?
+        html_to_docx.support.ran(SUITE, 47)
+    }
+}
+
+test "header-footer-prefixes:57 header and footer parts should keep a {placeholder} whole in a w:t, where a template engine reads it" {
+    provide { std.sys.Host } {
+        let d = render_bands(
+            .Some("<p><span style=\"text-transform: none\">{CompanyName}</span></p>"),
+            .Some("<p>Ref <span style=\"text-transform: none\">{DocumentRef}</span></p>"),
+            r#"{"header":true,"footer":true}"#,
+        )?
+        let header_xml = d.text("word/header1.xml")?
+        let footer_xml = d.text("word/footer1.xml")?
+        assert html_to_docx.support.is_match(header_xml, r"<w:t(?:\s[^>]*)?>\{CompanyName\}</w:t>")?
+        assert html_to_docx.support.is_match(footer_xml, r"<w:t(?:\s[^>]*)?>\{DocumentRef\}</w:t>")?
+        html_to_docx.support.ran(SUITE, 57)
+    }
+}
+
+test "header-footer-prefixes:67 header and footer parts should prefix what a band holds beyond text: tables, fields and shapes" {
+    provide { std.sys.Host } {
+        let header = "<table style=\"width: 602px; border-collapse: collapse\"><tr><td style=\"width: 546px\"><p>{CompanyName}</p></td><td style=\"width: 56px\"><p><span data-field=\"page\">1</span></p></td></tr></table><p><span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"794\" data-height=\"96\" data-fill=\"#EEF2FF\"></span></p>"
+        let d = render_bands(.Some(header), .None, r#"{"header":true,"footer":false,"browserLayout":true}"#)?
+        let header_xml = d.text("word/header1.xml")?
+        assert html_to_docx.support.well_formed(header_xml)
+        assert header_xml.contains("<w:tbl>")
+        assert header_xml.contains("<w:fldChar w:fldCharType=\"begin\"/>")
+        assert html_to_docx.support.is_match(header_xml, r"<wp:anchor[\s>]")?
+        assert html_to_docx.support.is_match(header_xml, r"<a:graphic[\s>]")?
+        assert unprefixed_elements(header_xml)? == []
+        assert !html_to_docx.support.is_match(header_xml, r"\sns\d+:")?
+        html_to_docx.support.ran(SUITE, 67)
+    }
+}
+
+test "header-footer-prefixes:93 header and footer parts should keep the legacy page number in the footer, prefixed" {
+    provide { std.sys.Host } {
+        let d = render_bands(.None, .Some("<p>foot</p>"), r#"{"header":false,"footer":true,"pageNumber":true}"#)?
+        let footer_xml = d.text("word/footer1.xml")?
+        assert footer_xml.contains("<w:fldSimple w:instr=\"PAGE\">")
+        assert unprefixed_elements(footer_xml)? == []
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}

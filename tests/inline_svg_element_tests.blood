@@ -1,0 +1,109 @@
+/// Ported from reference/tests/inline-svg-element.test.js.
+namespace html_to_docx.inline_svg_element
+
+priv const SUITE: str = "inline-svg-element"
+priv const NATIVE: str = r#"{"imageProcessing":{"svgHandling":"native"}}"#
+priv const CONVERT: str = r#"{"imageProcessing":{"svgHandling":"convert"}}"#
+
+priv fn convert_html(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, options)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `parsed.paragraphs.length`.
+priv fn paragraphs(d: html_to_docx.support.Docx) -> u64 fails { html_to_docx.support.Problem } {
+    d.paragraphs()?.len()
+}
+
+test "inline-svg-element:9 Inline SVG Element Handling Basic inline SVG support should handle inline SVG element (not img tag)" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <p>Before SVG</p>\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n          <circle cx=\"50\" cy=\"50\" r=\"40\" fill=\"#3498db\" />\n        </svg>\n        <p>After SVG</p>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 2
+        assert html_to_docx.support.is_match(parsed.document()?, r"image-.*\.(svg|png)")?
+        html_to_docx.support.ran(SUITE, 9)
+    }
+}
+
+test "inline-svg-element:32 Inline SVG Element Handling Basic inline SVG support should handle inline SVG with convert mode" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n          <rect x=\"10\" y=\"10\" width=\"80\" height=\"80\" fill=\"#e74c3c\" />\n        </svg>\n      "
+        let parsed = convert_html(html_string, CONVERT)?
+        assert paragraphs(parsed)? >= 1
+        html_to_docx.support.ran(SUITE, 32)
+    }
+}
+
+test "inline-svg-element:49 Inline SVG Element Handling Basic inline SVG support should handle multiple inline SVG elements" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50\" height=\"50\">\n          <circle cx=\"25\" cy=\"25\" r=\"20\" fill=\"red\" />\n        </svg>\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50\" height=\"50\">\n          <circle cx=\"25\" cy=\"25\" r=\"20\" fill=\"blue\" />\n        </svg>\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50\" height=\"50\">\n          <circle cx=\"25\" cy=\"25\" r=\"20\" fill=\"green\" />\n        </svg>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 3
+        html_to_docx.support.ran(SUITE, 49)
+    }
+}
+
+test "inline-svg-element:72 Inline SVG Element Handling Basic inline SVG support should handle inline SVG with complex nested elements" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"150\">\n          <g>\n            <rect x=\"10\" y=\"10\" width=\"80\" height=\"60\" fill=\"#e74c3c\" />\n            <circle cx=\"150\" cy=\"40\" r=\"30\" fill=\"#2ecc71\" />\n            <line x1=\"10\" y1=\"100\" x2=\"190\" y2=\"100\" stroke=\"#34495e\" stroke-width=\"3\" />\n          </g>\n        </svg>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 1
+        assert html_to_docx.support.is_match(parsed.document()?, r"image-.*\.svg")?
+        html_to_docx.support.ran(SUITE, 72)
+    }
+}
+
+test "inline-svg-element:94 Inline SVG Element Handling Basic inline SVG support should handle inline SVG with viewBox and no width/height" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n          <circle cx=\"50\" cy=\"50\" r=\"40\" fill=\"#9b59b6\" />\n        </svg>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 1
+        html_to_docx.support.ran(SUITE, 94)
+    }
+}
+
+test "inline-svg-element:113 Inline SVG Element Handling Inline SVG in different contexts should handle inline SVG in paragraph" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <p>\n          Text before\n          <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50\" height=\"50\">\n            <circle cx=\"25\" cy=\"25\" r=\"20\" fill=\"orange\" />\n          </svg>\n          text after\n        </p>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 1
+        html_to_docx.support.ran(SUITE, 113)
+    }
+}
+
+test "inline-svg-element:134 Inline SVG Element Handling Inline SVG in different contexts should handle inline SVG in div" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <div>\n          <h2>Chart Title</h2>\n          <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"150\">\n            <rect x=\"20\" y=\"100\" width=\"30\" height=\"40\" fill=\"#2ecc71\"/>\n          </svg>\n        </div>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 2
+        html_to_docx.support.ran(SUITE, 134)
+    }
+}
+
+test "inline-svg-element:156 Inline SVG Element Handling Mixed SVG types should handle both inline SVG and img tags with SVG sources" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <p>IMG tag with SVG:</p>\n        <img src=\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCI+PGNpcmNsZSBjeD0iMjUiIGN5PSIyNSIgcj0iMjAiIGZpbGw9InJlZCIgLz48L3N2Zz4=\" alt=\"SVG via img\" />\n        <p>Inline SVG element:</p>\n        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50\" height=\"50\">\n          <circle cx=\"25\" cy=\"25\" r=\"20\" fill=\"blue\" />\n        </svg>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 4
+        assert html_to_docx.support.is_match(parsed.document()?, r"image-.*\.svg")?
+        html_to_docx.support.ran(SUITE, 156)
+    }
+}
+
+test "inline-svg-element:186 Inline SVG Element Handling Error handling should handle empty inline SVG gracefully" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <p>Before</p>\n        <svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n        <p>After</p>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 2
+        html_to_docx.support.ran(SUITE, 186)
+    }
+}
+
+test "inline-svg-element:204 Inline SVG Element Handling Error handling should handle inline SVG without xmlns" {
+    provide { std.sys.Host } {
+        let html_string = "\n        <svg width=\"100\" height=\"100\">\n          <circle cx=\"50\" cy=\"50\" r=\"40\" fill=\"purple\" />\n        </svg>\n      "
+        let parsed = convert_html(html_string, NATIVE)?
+        assert paragraphs(parsed)? >= 1
+        html_to_docx.support.ran(SUITE, 204)
+    }
+}

@@ -1,0 +1,172 @@
+/// Ported from reference/tests/inline-image-caching.test.js.
+namespace html_to_docx.inline_image_caching
+
+priv const SUITE: str = "inline-image-caching"
+
+/// `HTMLtoDOCX(html, null, options)`.
+priv fn convert_with(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `HTMLtoDOCX(html)`.
+priv fn convert_plain(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html(body))?
+}
+
+/// `expect(docxBuffer).toBeDefined()` and `expect(Buffer.isBuffer(docxBuffer)).toBe(true)`:
+/// the conversion returned a document package.
+priv fn is_buffer(d: html_to_docx.support.Docx) -> bool { d.has("word/document.xml") }
+
+test "inline-image-caching:14 should cache inline images from external URLs" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/test-image.png"
+        let html_input = "\n        <p>Text with inline image: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxRetries":1}}"#)?
+        assert is_buffer(d.clone())
+        assert is_buffer(d.clone())
+        assert !d.names().is_empty()
+        assert d.requests.len() == 1
+        assert d.requests[0].url == test_url
+        html_to_docx.support.ran(SUITE, 14)
+    }
+}
+
+test "inline-image-caching:47 should reuse cached data for duplicate inline images" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/duplicate-inline.png"
+        let html_input = "\n        <p>First inline: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n        <p>Second inline: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n        <p>Third inline: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxRetries":1}}"#)?
+        assert is_buffer(d.clone())
+        let call_count = d.requests.len()
+        assert call_count < 3
+        html_to_docx.support.ran(SUITE, 47)
+    }
+}
+
+test "inline-image-caching:76 should share cache between block and inline images" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/mixed-usage.png"
+        let html_input = "\n        <img src=\"$test_url\" width=\"100\" height=\"100\" />\n        <p>Inline image: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n        <figure>\n          <img src=\"$test_url\" width=\"75\" height=\"75\" />\n        </figure>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxRetries":1}}"#)?
+        assert is_buffer(d.clone())
+        assert is_buffer(d.clone())
+        assert d.requests.len() > 0
+        html_to_docx.support.ran(SUITE, 76)
+    }
+}
+
+test "inline-image-caching:105 should retry failed inline image downloads" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/retry-test.png"
+        let html_input = "\n        <p>Inline image: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxRetries":2}}"#)?
+        assert is_buffer(d.clone())
+        assert d.requests.len() > 0
+        let call_count = d.requests.len()
+        assert call_count >= 2
+        html_to_docx.support.ran(SUITE, 105)
+    }
+}
+
+test "inline-image-caching:138 should skip inline image after all retries fail" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/always-fails.png"
+        let html_input = "\n        <p>This inline image will fail: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n        <p>Some text after the failed image.</p>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxRetries":2}}"#)?
+        assert is_buffer(d.clone())
+        assert d.requests.len() > 0
+        let doc_data = d.paragraphs()?
+        assert doc_data.len() >= 0
+        html_to_docx.support.ran(SUITE, 138)
+    }
+}
+
+test "inline-image-caching:166 should cache failed inline images to prevent duplicate retries" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/cache-failure.png"
+        let html_input = "\n        <p>First failed inline: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n        <p>Second failed inline: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxRetries":2}}"#)?
+        assert is_buffer(d.clone())
+        let attempt_count = d.requests.len()
+        assert attempt_count < 4
+        html_to_docx.support.ran(SUITE, 166)
+    }
+}
+
+test "inline-image-caching:197 should track inline image cache hits in statistics" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/stats-test.png"
+        let html_input = "\n        <p>First: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n        <p>Second: <img src=\"$test_url\" width=\"50\" height=\"50\" /></p>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false}}"#)?
+        assert is_buffer(d.clone())
+        assert d.requests.len() > 0
+        html_to_docx.support.ran(SUITE, 197)
+    }
+}
+
+test "inline-image-caching:222 should handle inline data URL images without network calls" {
+    provide { std.sys.Host } {
+        let png = html_to_docx.support.fixture_base64("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let html_input = "\n        <p>Inline data URL: <img src=\"$data_url\" width=\"50\" height=\"50\" /></p>\n        <p>Duplicate data URL: <img src=\"$data_url\" width=\"50\" height=\"50\" /></p>\n      "
+        let d = convert_plain(html_input)?
+        assert is_buffer(d.clone())
+        assert is_buffer(d.clone())
+        assert d.requests.len() == 0
+        html_to_docx.support.ran(SUITE, 222)
+    }
+}
+
+test "inline-image-caching:244 should cache across different image contexts" {
+    provide { std.sys.Host } {
+        let url1 = "https://example.com/image1.png"
+        let url2 = "https://example.com/image2.jpg"
+        let html_input = "\n        <img src=\"$url1\" />\n        <p>Text with <img src=\"$url2\" width=\"30\" /> inline</p>\n        <p>More text with <img src=\"$url1\" width=\"40\" /> inline</p>\n        <figure><img src=\"$url2\" /></figure>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false}}"#)?
+        assert is_buffer(d.clone())
+        assert is_buffer(d.clone())
+        assert d.requests.len() > 0
+        html_to_docx.support.ran(SUITE, 244)
+    }
+}
+
+test "inline-image-caching:278 should handle mix of successful and failed images" {
+    provide { std.sys.Host } {
+        let good_url = "https://example.com/good.png"
+        let bad_url = "https://example.com/bad.png"
+        let html_input = "\n        <p>Good inline: <img src=\"$good_url\" width=\"50\" /></p>\n        <p>Bad inline: <img src=\"$bad_url\" width=\"50\" /></p>\n        <p>Good again: <img src=\"$good_url\" width=\"50\" /></p>\n        <p>Bad again: <img src=\"$bad_url\" width=\"50\" /></p>\n      "
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxRetries":1}}"#)?
+        assert is_buffer(d.clone())
+        assert is_buffer(d.clone())
+        assert d.requests.len() > 0
+        html_to_docx.support.ran(SUITE, 278)
+    }
+}
+
+test "inline-image-caching:313 should respect cache size limits with inline images" {
+    provide { std.sys.Host } {
+        let urls: Vec<str> = []
+        for i in 0..5 { urls.push("https://example.com/image$i.png") }
+        let parts: Vec<str> = []
+        for url in urls { parts.push("<p>Inline: <img src=\"$url\" width=\"50\" /></p>") }
+        let html_input = std.text.join(parts, "\n")
+        let d = convert_with(html_input, r#"{"imageProcessing":{"verboseLogging":false,"maxCacheEntries":3}}"#)?
+        assert is_buffer(d.clone())
+        assert d.requests.len() > 0
+        html_to_docx.support.ran(SUITE, 313)
+    }
+}
+
+test "inline-image-caching:340 should respect timeout configuration for inline images" {
+    provide { std.sys.Host } {
+        let test_url = "https://example.com/slow-image.png"
+        let html_input = "<p>Slow inline: <img src=\"$test_url\" width=\"50\" /></p>"
+        let options = r#"{"imageProcessing":{"verboseLogging":false,"downloadTimeout":100,"maxRetries":1}}"#
+        let started = std.sync.wait_clock_ns()
+        let d = convert_with(html_input, options)?
+        let duration = (std.sync.wait_clock_ns() - started) / 1000000
+        assert is_buffer(d)
+        assert duration < 1000
+        html_to_docx.support.ran(SUITE, 340)
+    }
+}

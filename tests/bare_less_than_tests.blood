@@ -1,0 +1,162 @@
+/// Ported from reference/tests/bare-less-than.test.js.
+namespace html_to_docx.bare_less_than
+
+priv const SUITE: str = "bare-less-than"
+
+/// `textOfParts(buffer, pattern)`.
+priv fn text_of_parts(d: html_to_docx.support.Docx, pattern: str) -> str fails { html_to_docx.support.Problem } {
+    let xmls: Vec<str> = []
+    for name in d.names() {
+        if !html_to_docx.support.is_match(name, pattern)? { continue }
+        let xml = d.text(name)?
+        let pieces = html_to_docx.support.groups(xml, r"<w:t(?: [^>]*)?>([^<]*)</w:t>", 1)?
+        xmls.push(std.text.join(pieces, ""))
+    }
+    std.text.join(xmls, "\n").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// `bodyText(buffer)`.
+priv fn body_text(d: html_to_docx.support.Docx) -> str fails { html_to_docx.support.Problem } {
+    text_of_parts(d, r"^word/document\.xml$")?
+}
+
+/// `HTMLtoDOCX(html)`.
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html(body))?
+}
+
+/// `HTMLtoDOCX(html, null, options)`.
+priv fn convert_options(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+test "bare-less-than:31 an unescaped < in text is kept before a space" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("before a space", "<p>must be < $5</p>", "must be < $5"),
+            ("before a digit", "<p>if x <5 then stop</p>", "if x <5 then stop"),
+            ("before a symbol", "<p>a <= b and c <- d</p>", "a <= b and c <- d"),
+            ("at the end of the text", "<p>a <</p>", "a <"),
+            ("doubled", "<p>1 << 2</p>", "1 << 2"),
+            ("next to an escaped one", "<p>a &lt; b < c</p>", "a < b < c"),
+        ]
+        for row in rows {
+            let _ = row.0
+            let d = convert_html(row.1)?
+            assert body_text(d)? == row.2.clone()
+        }
+        html_to_docx.support.ran(SUITE, 31, rows.len())
+    }
+}
+
+test "bare-less-than:38 an unescaped < in text is kept before a letter, with the text after it" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("before a letter", "<p>a<b</p><p>after</p>", "a<bafter"),
+            ("before a letter and a quote", "<p>before</p><p>x <a\"b</p><p>after</p>", "beforex <a\"bafter"),
+        ]
+        for row in rows {
+            let _ = row.0
+            let d = convert_html(row.1)?
+            assert body_text(d)? == row.2.clone()
+        }
+        html_to_docx.support.ran(SUITE, 38, rows.len())
+    }
+}
+
+test "bare-less-than:42 an unescaped < in text keeps the document when the minifier cannot parse the HTML at all" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p>before</p><p title=\"a\"b\">x < 1</p><p>after</p>")?
+        let text = body_text(d)?
+        assert text.contains("before")
+        assert text.contains("x < 1")
+        assert text.contains("after")
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "bare-less-than:56 an unescaped < in text reads a closing tag cut off at the end" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("a closing tag cut off at the end", "<p>Hello</p><p>World</p", "HelloWorld"),
+            ("a \"<\" and a closing tag cut off", "<p>x < 1</p><p>y</p", "x < 1y"),
+            ("a letter after \"<\" at the end", "<p>x</p>a<b", "xa<b"),
+        ]
+        for row in rows {
+            let _ = row.0
+            let d = convert_html(row.1)?
+            assert body_text(d)? == row.2.clone()
+        }
+        html_to_docx.support.ran(SUITE, 56, rows.len())
+    }
+}
+
+test "bare-less-than:60 an unescaped < in text keeps an equation in the same document" {
+    provide { std.sys.Host } {
+        let math = "<math><mi>x</mi><mspace/><mn>1</mn></math>"
+        let d = convert_options("<p>a < b ${math} c</p>", r#"{"math":{"converter":{"$function":true}}}"#)?
+        let text = body_text(d)?
+        assert text.contains("a < b")
+        assert d.equations == 1
+        assert !text.contains("data-math")
+        html_to_docx.support.ran(SUITE, 60)
+    }
+}
+
+test "bare-less-than:72 an unescaped < in text leaves the formatting around it alone" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p>a < <strong>b</strong></p>")?
+        assert html_to_docx.support.is_match(d.document()?, r"<w:b\b")?
+        html_to_docx.support.ran(SUITE, 72)
+    }
+}
+
+test "bare-less-than:78 an unescaped < in text is kept in the header and the footer" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_bands("<p>body</p>", .Some("<p>head < 1</p>"), r#"{"header":true,"footer":true}"#, .Some("<p>foot < 2</p>"))?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert text_of_parts(d, r"^word/header\d*\.xml$")?.contains("head < 1")
+        assert text_of_parts(d, r"^word/footer\d*\.xml$")?.contains("foot < 2")
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "bare-less-than:90 an unescaped < in text is kept in the bands of a section" {
+    provide { std.sys.Host } {
+        let body = "<p>one</p><div class=\"page-break\" style=\"page-break-after: always\"></div><p>two</p>"
+        let input = html_to_docx.support.html_bands(body, .Some("<p>head</p>"), r#"{"header":true,"sections":[{"headerHTML":"<p>section < 4</p>"}]}"#, .None)?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert text_of_parts(d, r"^word/header\w*\.xml$")?.contains("section < 4")
+        html_to_docx.support.ran(SUITE, 90)
+    }
+}
+
+test "bare-less-than:100 an unescaped < in text is kept in the first page band" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_bands("<p>body</p>", .Some("<p>head</p>"), r#"{"header":true,"firstPage":{"headerHTML":"<p>first < 3</p>"}}"#, .None)?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert text_of_parts(d, r"^word/header\w*\.xml$")?.contains("first < 3")
+        html_to_docx.support.ran(SUITE, 100)
+    }
+}
+
+test "bare-less-than:123 markup inside a malformed tag is not drawn" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            r#"<x"y title='><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">'>z"#,
+            r#"<x"y <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">z"#,
+            r#"<x"y<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">z"#,
+            r#"<b</p title='><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">'>z"#,
+            r#"</x"y <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">z"#,
+            r#"</5 <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">z"#,
+            r#"<x"y title=<img/src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">z"#,
+        ]
+        for html in rows {
+            let d = convert_html("<p>ok</p>${html}")?
+            let xml = d.document()?
+            assert xml.contains("ok")
+            assert !xml.contains("<w:drawing")
+        }
+        html_to_docx.support.ran(SUITE, 123, rows.len())
+    }
+}

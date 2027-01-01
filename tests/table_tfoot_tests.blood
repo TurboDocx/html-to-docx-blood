@@ -1,0 +1,116 @@
+/// Ported from reference/tests/table-tfoot.test.js.
+namespace html_to_docx.table_tfoot
+
+priv const SUITE: str = "table-tfoot"
+
+priv fn document_xml(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(html, "{}")?)?
+    d.document()?
+}
+
+/// JavaScript's `xml.indexOf(needle)`: -1 when absent.
+priv fn index_of(xml: str, needle: str) -> i64 {
+    let at = xml.find(needle) catch { _ => return -1 }
+    at.to_i64()
+}
+
+test "table-tfoot:18 renders tfoot rows that were previously dropped" {
+    provide { std.sys.Host } {
+        let html = "\n      <table border=\"1\">\n        <thead><tr><th>HEADCELL</th></tr></thead>\n        <tbody><tr><td>BODYCELL</td></tr></tbody>\n        <tfoot><tr><td>FOOTCELL</td></tr></tfoot>\n      </table>\n    "
+        let doc = document_xml(html)?
+        assert doc.contains("FOOTCELL")
+        html_to_docx.support.ran(SUITE, 18)
+    }
+}
+
+test "table-tfoot:30 thead + tfoot (no tbody) produces exactly one tblGrid before any row" {
+    provide { std.sys.Host } {
+        let html = "\n      <table border=\"1\">\n        <thead><tr><th>H1</th><th>H2</th></tr></thead>\n        <tfoot><tr><td>F1</td><td>F2</td></tr></tfoot>\n      </table>\n    "
+        let doc = document_xml(html)?
+        assert html_to_docx.support.count(doc, "<w:tblGrid>")? == 1
+        assert index_of(doc, "<w:tblGrid>") < index_of(doc, "<w:tr>")
+        assert doc.contains("F1")
+        html_to_docx.support.ran(SUITE, 30)
+    }
+}
+
+test "table-tfoot:45 rowspan in tbody does not bleed into the deferred tfoot row" {
+    provide { std.sys.Host } {
+        let html = "\n      <table border=\"1\">\n        <tbody>\n          <tr><td rowspan=\"3\">RS</td><td>b1</td></tr>\n          <tr><td>b2</td></tr>\n        </tbody>\n        <tfoot><tr><td>f1</td></tr></tfoot>\n      </table>\n    "
+        let doc = document_xml(html)?
+        assert html_to_docx.support.count(doc, "vMerge")? == 2
+        assert doc.contains("f1")
+        html_to_docx.support.ran(SUITE, 45)
+    }
+}
+
+test "table-tfoot:65 single tfoot row after tbody takes the table bottom border, not the top" {
+    provide { std.sys.Host } {
+        let html = "\n      <table style=\"border:6pt solid #000000;border-collapse:collapse;\">\n        <tbody><tr><td>b1</td></tr><tr><td>b2</td></tr><tr><td>b3</td></tr></tbody>\n        <tfoot><tr><td>FOOT</td></tr></tfoot>\n      </table>\n    "
+        let doc = document_xml(html)?
+        let rows = html_to_docx.support.matches(doc, r"<w:tr>[\s\S]*?</w:tr>")?
+        let foot = ""
+        for r in rows {
+            if html_to_docx.support.is_match(r, "FOOT")? { foot = r.clone(); break }
+        }
+        assert !html_to_docx.support.is_match(foot, r"<w:top[^/]*w:sz=")?
+        assert html_to_docx.support.is_match(foot, r#"<w:bottom[^/]*w:sz="48""#)?
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "table-tfoot:81 tfoot rendered at the bottom even when it precedes tbody in source" {
+    provide { std.sys.Host } {
+        let html = "\n      <table border=\"1\">\n        <tfoot><tr><td>FOOTROW</td></tr></tfoot>\n        <tbody><tr><td>BODYROW</td></tr></tbody>\n      </table>\n    "
+        let doc = document_xml(html)?
+        assert index_of(doc, "BODYROW") < index_of(doc, "FOOTROW")
+        html_to_docx.support.ran(SUITE, 81)
+    }
+}
+
+test "table-tfoot:92 colspan inside tfoot produces a gridSpan" {
+    provide { std.sys.Host } {
+        let html = "\n      <table border=\"1\">\n        <thead><tr><th>A</th><th>B</th></tr></thead>\n        <tbody><tr><td>a1</td><td>b1</td></tr></tbody>\n        <tfoot><tr><td colspan=\"2\">TOTAL</td></tr></tfoot>\n      </table>\n    "
+        let doc = document_xml(html)?
+        assert doc.contains("TOTAL")
+        assert html_to_docx.support.is_match(doc, r#"<w:gridSpan\s+w:val="2""#)?
+        html_to_docx.support.ran(SUITE, 92)
+    }
+}
+
+test "table-tfoot:105 regression: thead + tbody table emits exactly one tblGrid" {
+    provide { std.sys.Host } {
+        let html = "\n      <table border=\"1\">\n        <thead><tr><th>H1</th><th>H2</th></tr></thead>\n        <tbody><tr><td>a</td><td>b</td></tr></tbody>\n      </table>\n    "
+        let doc = document_xml(html)?
+        assert html_to_docx.support.count(doc, "<w:tblGrid>")? == 1
+        html_to_docx.support.ran(SUITE, 105)
+    }
+}
+
+test "table-tfoot:117 a footer-only table gets one grid column per footer cell" {
+    provide { std.sys.Host } {
+        let doc = document_xml("<table border=\"1\"><tfoot><tr><td>F1</td><td>F2</td><td>F3</td></tr></tfoot></table>")?
+        let grid = html_to_docx.support.matches(doc, r"<w:tblGrid>[\s\S]*?</w:tblGrid>")?
+        assert grid.len() == 1
+        assert html_to_docx.support.count(grid[0], "<w:gridCol ")? == 3
+        html_to_docx.support.ran(SUITE, 117)
+    }
+}
+
+test "table-tfoot:126 a footer after bare <tr> rows closes the table" {
+    provide { std.sys.Host } {
+        let doc = document_xml("<table border=\"1\"><tr><td>BODYROW</td></tr><tfoot><tr><td>FOOTROW</td></tr></tfoot></table>")?
+        assert html_to_docx.support.count(doc, "<w:tr>")? == 2
+        assert html_to_docx.support.count(doc, "<w:tblGrid>")? == 1
+        assert index_of(doc, "BODYROW") < index_of(doc, "FOOTROW")
+        html_to_docx.support.ran(SUITE, 126)
+    }
+}
+
+test "table-tfoot:135 an empty <tfoot> adds no row" {
+    provide { std.sys.Host } {
+        let doc = document_xml("<table border=\"1\"><tbody><tr><td>only</td></tr></tbody><tfoot></tfoot></table>")?
+        assert html_to_docx.support.count(doc, "<w:tr>")? == 1
+        html_to_docx.support.ran(SUITE, 135)
+    }
+}

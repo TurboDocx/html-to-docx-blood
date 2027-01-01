@@ -1,0 +1,14 @@
+{
+  "setup": [
+    "apt-get update -qq && apt-get install -y -qq clang lld",
+    "mkdir -p /opt/blood && curl -fsSL -o /tmp/blood.tgz https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz && echo '634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  /tmp/blood.tgz' | sha256sum -c - && tar -xzf /tmp/blood.tgz -C /opt/blood && rm /tmp/blood.tgz",
+    "ln -sf /opt/blood/blood /usr/bin/blood && blood --version && clang --version"
+  ],
+  "keyFiles": ["package.blood", "package.lock"],
+  "install": "blood pkg fetch",
+  "checks": {
+    "test": "node tools/verify.mjs underline-color",
+    "typecheck": "blood check --all-errors"
+  },
+  "testCmd": "node tools/verify.mjs <suite>"
+}

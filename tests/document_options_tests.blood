@@ -1,0 +1,95 @@
+/// Ported from reference/tests/document-options.test.js.
+namespace html_to_docx.document_options
+
+priv const SUITE: str = "document-options"
+
+/// `HTMLtoDOCX(html, ...)` with the input already built.
+priv fn convert_input(i: html_to_docx.Input) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, i)?
+}
+
+/// `parsed.paragraphs.map((paragraph) => paragraph.text)`.
+priv fn paragraph_texts(d: html_to_docx.support.Docx) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let out: Vec<str> = []
+    for p in d.paragraphs()? { out.push(p.text()?) }
+    out
+}
+
+/// `createDocumentOptionsAndMergeWithDefaults(options)`, options as JSON text.
+priv fn merge_options(options_json: str) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.call(SUITE, "utils/options-utils.default", "[$options_json]")?
+}
+
+/// The first argument after the call, or the original when the recorder kept it unchanged.
+priv fn after_options(c: html_to_docx.support.Called, original: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    if c.after.is_null() { return original.clone() }
+    let first = c.after.at(0) catch { _ => fail html_to_docx.support.Problem { message: "no after arguments" } }
+    first.clone()
+}
+
+test "document-options:12 treats omitted document options as defaults" {
+    provide { std.sys.Host } {
+        let body = "<p>Hello from defaults</p>"
+        let omitted = convert_input(html_to_docx.support.html(body))?
+        let out_omitted = paragraph_texts(omitted)?
+        assert out_omitted.contains("Hello from defaults")
+
+        let undefined_options = convert_input(
+            html_to_docx.support.html_with(body, r#"{"$undefined":true}"#)?
+        )?
+        let out_undefined = paragraph_texts(undefined_options)?
+        assert out_undefined.contains("Hello from defaults")
+
+        let null_options = convert_input(html_to_docx.support.html_with(body, "null")?)?
+        let out_null = paragraph_texts(null_options)?
+        assert out_null.contains("Hello from defaults")
+
+        let empty_options = convert_input(
+            html_to_docx.support.html_with(body, "{}")?
+        )?
+        let out_empty = paragraph_texts(empty_options)?
+        assert out_empty.contains("Hello from defaults")
+
+        html_to_docx.support.ran(SUITE, 12, 4)
+    }
+}
+
+test "document-options:19 merges undefined options with defaults" {
+    provide { std.sys.Host } {
+        let defaults = html_to_docx.support.call(SUITE, "constants.defaultDocumentOptions", "[]")?.out
+        let rows = [r#"[{"$undefined":true}]"#, "[null]", "[{}]"]
+        for args in rows {
+            let called = html_to_docx.support.call(SUITE, "utils/options-utils.default", args)?
+            assert called.out == defaults
+        }
+        html_to_docx.support.ran(SUITE, 19, rows.len())
+    }
+}
+
+test "document-options:25 normalizes units and preserves false options without mutating the input" {
+    provide { std.sys.Host } {
+        let options_json = r#"{"pageSize":{"width":"8.5in","height":"11in"},"margins":{"top":"1in"},"fontSize":"12pt","complexScriptFontSize":"10pt","table":{"row":{"cantSplit":false}}}"#
+        let original = html_to_docx.support.json(options_json)?
+        let called = merge_options(options_json)?
+        let out = called.out
+        let page_size = html_to_docx.support.field(out.clone(), "pageSize")?
+        assert html_to_docx.support.field(page_size.clone(), "width")?.as_u64() == .Some(12240)
+        assert html_to_docx.support.field(page_size, "height")?.as_u64() == .Some(15840)
+        let margins = html_to_docx.support.field(out.clone(), "margins")?
+        assert html_to_docx.support.field(margins, "top")?.as_u64() == .Some(1440)
+        assert html_to_docx.support.field(out.clone(), "fontSize")?.as_u64() == .Some(24)
+        assert html_to_docx.support.field(out.clone(), "complexScriptFontSize")?.as_u64() == .Some(20)
+        let table = html_to_docx.support.field(out, "table")?
+        let row = html_to_docx.support.field(table, "row")?
+        assert html_to_docx.support.field(row, "cantSplit")?.as_bool() == .Some(false)
+
+        let kept = after_options(called, original)?
+        assert html_to_docx.support.field(kept.clone(), "pageSize")? ==
+            html_to_docx.support.json(r#"{"width":"8.5in","height":"11in"}"#)?
+        assert html_to_docx.support.field(kept.clone(), "margins")? ==
+            html_to_docx.support.json(r#"{"top":"1in"}"#)?
+        assert html_to_docx.support.str_field(kept.clone(), "fontSize")? == "12pt"
+        assert html_to_docx.support.str_field(kept, "complexScriptFontSize")? == "10pt"
+        html_to_docx.support.ran(SUITE, 25)
+    }
+}

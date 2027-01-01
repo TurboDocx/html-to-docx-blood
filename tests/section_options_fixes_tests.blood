@@ -1,0 +1,368 @@
+/// Ported from reference/tests/section-options-fixes.test.js.
+namespace html_to_docx.section_options_fixes
+
+priv const SUITE: str = "section-options-fixes"
+priv const SECTION_HTML: str = r#"<div data-docx-section="0"><p>one</p></div><p>two</p>"#
+priv const FIRST_OPTIONS: str = r#"{"header":true,"footer":true,"headerType":"first","footerType":"first","firstPage":{"headerHTML":"<p>FP</p>","footerHTML":"<p>FPF</p>"}}"#
+priv const SKIP_OPTIONS: str = r#"{"header":true,"firstPage":{"headerHTML":"<p>FP</p>"},"skipFirstHeaderFooter":true,"sections":[{"orientation":"landscape"}]}"#
+priv const BASE_OPTIONS: str = r#"{"header":true,"firstPage":{"headerHTML":"<p>COVER</p>"},"sections":[{},{"orientation":"landscape"}]}"#
+
+priv fn render(body: str, header: Option<str>, options: str, footer: Option<str>) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_bands(body, header, options, footer)?)?
+}
+
+priv fn sect_prs(document: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(document, r"<w:sectPr>[\s\S]*?</w:sectPr>")?
+}
+
+priv fn must_capture(text: str, pattern: str, group: u64 = 1) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(text, pattern, group)? {
+        .Some(s) => s.clone(),
+        .None => fail html_to_docx.support.Problem { message: "no match for $pattern" },
+    }
+}
+
+/// `attr({ xml, tag, name })`.
+priv fn attr(xml: str, tag: str, name: str) -> str fails { html_to_docx.support.Problem } {
+    must_capture(xml, "<w:${tag}[^>]*w:${name}=\"([^\"]*)\"")?
+}
+
+/// `firstRefs({ sectPr, kind })`.
+priv fn first_refs(sect_pr: str, kind: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(sect_pr, "<w:${kind}Reference [^>]*w:type=\"first\"/>")?
+}
+
+priv fn parse_i64(s: str) -> i64 fails { html_to_docx.support.Problem } {
+    std.num.parse_i64(s) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $s" } }
+}
+
+priv fn abs_i64(x: i64) -> i64 { if x < 0 { -x } else { x } }
+
+/// `text.indexOf(value)`, in bytes, with -1 when absent.
+priv fn index_like(text: str, pattern: str) -> i64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.index_of(text, pattern)? {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+priv fn last_of(items: Vec<str>) -> str fails { html_to_docx.support.Problem } {
+    if items.len() == 0 { fail html_to_docx.support.Problem { message: "no section" } }
+    items[items.len() - 1].clone()
+}
+
+test "section-options-fixes:34 keeps a margin of 0" {
+    provide { std.sys.Host } {
+        let d = render(SECTION_HTML, .None, r#"{"sections":[{"margins":{"top":0}}]}"#, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first, "pgMar", "top")? == "0"
+        html_to_docx.support.ran(SUITE, 34)
+    }
+}
+
+test "section-options-fixes:43 converts pt margins to twips" {
+    provide { std.sys.Host } {
+        let d = render(SECTION_HTML, .None, r#"{"sections":[{"margins":{"left":"72pt"}}]}"#, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first, "pgMar", "left")? == "1440"
+        html_to_docx.support.ran(SUITE, 43)
+    }
+}
+
+test "section-options-fixes:52 converts mm page sizes to whole twips" {
+    provide { std.sys.Host } {
+        let d = render(SECTION_HTML, .None, r#"{"sections":[{"pageSize":{"width":"210mm","height":"297mm"}}]}"#, .None)?
+        let document = d.document()?
+        let first = sect_prs(document.clone())?[0].clone()
+        let width = attr(first.clone(), "pgSz", "w")?
+        let height = attr(first, "pgSz", "h")?
+        assert html_to_docx.support.is_match(width, r"^\d+$")?
+        assert html_to_docx.support.is_match(height, r"^\d+$")?
+        assert abs_i64(parse_i64(width)? - 11906) < 20
+        assert abs_i64(parse_i64(height)? - 16838) < 20
+        assert !document.contains("NaN")
+        html_to_docx.support.ran(SUITE, 52)
+    }
+}
+
+test "section-options-fixes:67 falls back to the document margin for an unparseable value" {
+    provide { std.sys.Host } {
+        let d = render(SECTION_HTML, .None, r#"{"margins":{"left":500},"sections":[{"margins":{"left":"abc"}}]}"#, .None)?
+        let document = d.document()?
+        let first = sect_prs(document.clone())?[0].clone()
+        assert attr(first, "pgMar", "left")? == "500"
+        assert !document.contains("NaN")
+        html_to_docx.support.ran(SUITE, 67)
+    }
+}
+
+test "section-options-fixes:91 writes one first header reference in the body sectPr, to the firstPage part" {
+    provide { std.sys.Host } {
+        let d = render("<p>x</p>", .Some("<p>H</p>"), FIRST_OPTIONS, .Some("<p>F</p>"))?
+        let body = last_of(sect_prs(d.document()?)?)?
+        let headers = first_refs(body.clone(), "header")?
+        assert headers.len() == 1
+        assert first_refs(body, "footer")?.len() == 1
+        let id = must_capture(headers[0].clone(), r#"r:id="(rId\d+)""#)?
+        let rels = d.text("word/_rels/document.xml.rels")?
+        let target = must_capture(rels, "Id=\"${id}\"[^>]*Target=\"([^\"]+)\"")?
+        let part = d.text("word/$target")?
+        assert part.contains("FP")
+        html_to_docx.support.ran(SUITE, 91)
+    }
+}
+
+test "section-options-fixes:107 writes one first header reference in section 0's break" {
+    provide { std.sys.Host } {
+        let options = r#"{"header":true,"footer":true,"headerType":"first","footerType":"first","firstPage":{"headerHTML":"<p>FP</p>","footerHTML":"<p>FPF</p>"},"sections":[{}]}"#
+        let d = render(SECTION_HTML, .Some("<p>H</p>"), options, .Some("<p>F</p>"))?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert first_refs(first.clone(), "header")?.len() == 1
+        assert first_refs(first, "footer")?.len() == 1
+        html_to_docx.support.ran(SUITE, 107)
+    }
+}
+
+test "section-options-fixes:119 without firstPage a first-type header is still written" {
+    provide { std.sys.Host } {
+        let d = render("<p>x</p>", .Some("<p>H</p>"), r#"{"header":true,"headerType":"first"}"#, .None)?
+        let body = last_of(sect_prs(d.document()?)?)?
+        assert first_refs(body, "header")?.len() == 1
+        html_to_docx.support.ran(SUITE, 119)
+    }
+}
+
+test "section-options-fixes:131 treats null as an empty section using the document page setup" {
+    provide { std.sys.Host } {
+        let d = render(SECTION_HTML, .None, r#"{"sections":[null]}"#, .None)?
+        let plain = render("<p>x</p>", .None, "{}", .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        let body = sect_prs(plain.document()?)?[0].clone()
+        for name in ["w", "h"] {
+            assert attr(first.clone(), "pgSz", name)? == attr(body.clone(), "pgSz", name)?
+        }
+        for name in ["top", "left", "header"] {
+            assert attr(first.clone(), "pgMar", name)? == attr(body.clone(), "pgMar", name)?
+        }
+        html_to_docx.support.ran(SUITE, 131)
+    }
+}
+
+test "section-options-fixes:148 puts lnNumType before titlePg in the body sectPr" {
+    provide { std.sys.Host } {
+        let d = render("<p>x</p>", .None, r#"{"footer":true,"lineNumber":true,"firstPage":{"footerHTML":"<p>first</p>"}}"#, .Some("<p>F</p>"))?
+        let body = last_of(sect_prs(d.document()?)?)?
+        assert index_like(body.clone(), "<w:lnNumType")? > -1
+        assert index_like(body.clone(), "<w:lnNumType")? < index_like(body, "<w:titlePg")?
+        html_to_docx.support.ran(SUITE, 148)
+    }
+}
+
+test "section-options-fixes:170 falls back to the body sectPr when no section 0 div exists" {
+    provide { std.sys.Host } {
+        let d = render("<p>x</p><p>last</p>", .Some("<p>H</p>"), SKIP_OPTIONS, .None)?
+        let body = last_of(sect_prs(d.document()?)?)?
+        assert html_to_docx.support.count(body.clone(), r#"<w:headerReference [^>]*w:type="first""#)? == 1
+        assert html_to_docx.support.count(body, r"<w:titlePg/>")? == 1
+        html_to_docx.support.ran(SUITE, 170)
+    }
+}
+
+test "section-options-fixes:181 falls back to the body sectPr when the section 0 div is inside a table cell" {
+    provide { std.sys.Host } {
+        let body_html = r#"<table><tr><td><div data-docx-section="0"><p>a</p></div></td></tr></table><p>last</p>"#
+        let d = render(body_html, .Some("<p>H</p>"), SKIP_OPTIONS, .None)?
+        let document = d.document()?
+        let all = sect_prs(document.clone())?
+        let written: Vec<str> = []
+        for s in all {
+            if s.contains("w:type=\"first\"") { written.push(s.clone()) }
+        }
+        assert written.len() == 1
+        assert html_to_docx.support.count(document, r"<w:titlePg/>")? == 1
+        html_to_docx.support.ran(SUITE, 181)
+    }
+}
+
+test "section-options-fixes:193 writes first-page references and titlePg once for a repeated index 0" {
+    provide { std.sys.Host } {
+        let body_html = r#"<div data-docx-section="0"><p>a</p></div><div data-docx-section="0"><p>b</p></div><p>last</p>"#
+        let d = render(body_html, .Some("<p>H</p>"), SKIP_OPTIONS, .None)?
+        let document = d.document()?
+        assert html_to_docx.support.count(document.clone(), r#"<w:headerReference [^>]*w:type="first""#)? == 1
+        assert html_to_docx.support.count(document, r"<w:titlePg/>")? == 1
+        html_to_docx.support.ran(SUITE, 193)
+    }
+}
+
+test "section-options-fixes:205 takes the missing side of a partial section pageSize from the document" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize":{"width":11906,"height":16838},"sections":[{"pageSize":{"width":11906}}]}"#
+        let d = render(SECTION_HTML, .None, options, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first.clone(), "pgSz", "w")? == "11906"
+        assert attr(first, "pgSz", "h")? == "16838"
+        html_to_docx.support.ran(SUITE, 205)
+    }
+}
+
+test "section-options-fixes:218 inherits the whole page size when the section values are all dropped" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize":{"width":11906,"height":16838},"sections":[{"pageSize":{"width":"wide"}}]}"#
+        let d = render(SECTION_HTML, .None, options, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first.clone(), "pgSz", "w")? == "11906"
+        assert attr(first, "pgSz", "h")? == "16838"
+        html_to_docx.support.ran(SUITE, 218)
+    }
+}
+
+test "section-options-fixes:231 keeps a landscape document landscape in a section without an orientation" {
+    provide { std.sys.Host } {
+        let body_html = r#"<div data-docx-section="0"><p>s0</p></div><p>last</p>"#
+        let options = r#"{"orientation":"landscape","header":true,"sections":[{"headerHTML":"<p>S0H</p>"}]}"#
+        let d = render(body_html, .Some("<p>H</p>"), options, .None)?
+        let sects = sect_prs(d.document()?)?
+        let first = sects[0].clone()
+        let body = sects[1].clone()
+        assert attr(first.clone(), "pgSz", "orient")? == "landscape"
+        assert attr(first.clone(), "pgSz", "w")? == attr(body.clone(), "pgSz", "w")?
+        assert attr(first, "pgSz", "h")? == attr(body, "pgSz", "h")?
+        html_to_docx.support.ran(SUITE, 231)
+    }
+}
+
+test "section-options-fixes:249 drops a negative unsigned margin and keeps a negative top" {
+    provide { std.sys.Host } {
+        let options = r#"{"margins":{"left":1000},"sections":[{"margins":{"left":-100,"top":-100}}]}"#
+        let d = render(SECTION_HTML, .None, options, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first.clone(), "pgMar", "left")? == "1000"
+        assert attr(first, "pgMar", "top")? == "-100"
+        html_to_docx.support.ran(SUITE, 249)
+    }
+}
+
+test "section-options-fixes:259 drops negative unsigned margins given as strings" {
+    provide { std.sys.Host } {
+        let options = r#"{"margins":{"right":900,"header":500},"sections":[{"margins":{"right":"-10pt","header":"-1in","footer":-5,"gutter":-5}}]}"#
+        let d = render(SECTION_HTML, .None, options, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first.clone(), "pgMar", "right")? == "900"
+        assert attr(first.clone(), "pgMar", "header")? == "500"
+        assert !html_to_docx.support.is_match(attr(first.clone(), "pgMar", "footer")?, "^-")?
+        assert !html_to_docx.support.is_match(attr(first, "pgMar", "gutter")?, "^-")?
+        html_to_docx.support.ran(SUITE, 259)
+    }
+}
+
+test "section-options-fixes:284 gives the first-page header and titlePg to section 1 when only its div exists" {
+    provide { std.sys.Host } {
+        let body_html = r#"<p>page1</p><div data-docx-section="1"><p>s1</p></div><p>last</p>"#
+        let d = render(body_html, .Some("<p>H</p>"), BASE_OPTIONS, .None)?
+        let sects = sect_prs(d.document()?)?
+        let first = sects[0].clone()
+        let body = sects[1].clone()
+        assert html_to_docx.support.count(first.clone(), r#"<w:headerReference [^>]*w:type="first""#)? == 1
+        assert html_to_docx.support.is_match(first.clone(), r"<w:titlePg/>")?
+        assert html_to_docx.support.count(body.clone(), r#"<w:headerReference [^>]*w:type="first""#)? == 0
+        assert !html_to_docx.support.is_match(body, r"<w:titlePg/>")?
+        let rid = must_capture(first, r#"<w:headerReference r:id="(rId\d+)" w:type="first""#)?
+        let rels = d.text("word/_rels/document.xml.rels")?
+        let target = must_capture(rels, "Id=\"${rid}\"[^>]*Target=\"([^\"]+)\"")?
+        let part = d.text("word/$target")?
+        assert part.contains("COVER")
+        html_to_docx.support.ran(SUITE, 284)
+    }
+}
+
+test "section-options-fixes:301 gives them to the first break in document order when divs come 1 then 0" {
+    provide { std.sys.Host } {
+        let body_html = r#"<div data-docx-section="1"><p>s1</p></div><div data-docx-section="0"><p>s0</p></div><p>last</p>"#
+        let d = render(body_html, .Some("<p>H</p>"), BASE_OPTIONS, .None)?
+        let document = d.document()?
+        let sects = sect_prs(document.clone())?
+        let first = sects[0].clone()
+        let second = sects[1].clone()
+        let body = sects[2].clone()
+        assert html_to_docx.support.count(first.clone(), r#"<w:headerReference [^>]*w:type="first""#)? == 1
+        assert html_to_docx.support.is_match(first, r"<w:titlePg/>")?
+        assert html_to_docx.support.count(second.clone(), r#"<w:headerReference [^>]*w:type="first""#)? == 0
+        assert !html_to_docx.support.is_match(second, r"<w:titlePg/>")?
+        assert html_to_docx.support.count(body, r#"<w:headerReference [^>]*w:type="first""#)? == 0
+        assert html_to_docx.support.count(document, r"<w:titlePg/>")? == 1
+        html_to_docx.support.ran(SUITE, 301)
+    }
+}
+
+test "section-options-fixes:316 puts skipFirstHeaderFooter titlePg on section 1 when only its div exists" {
+    provide { std.sys.Host } {
+        let body_html = r#"<p>page1</p><div data-docx-section="1"><p>s1</p></div><p>last</p>"#
+        let options = r#"{"header":true,"skipFirstHeaderFooter":true,"sections":[{},{}]}"#
+        let d = render(body_html, .Some("<p>H</p>"), options, .None)?
+        let sects = sect_prs(d.document()?)?
+        let first = sects[0].clone()
+        let body = sects[1].clone()
+        assert html_to_docx.support.is_match(first, r"<w:titlePg/>")?
+        assert !html_to_docx.support.is_match(body, r"<w:titlePg/>")?
+        html_to_docx.support.ran(SUITE, 316)
+    }
+}
+
+test "section-options-fixes:327 lays the first-page part out on the page size of the section holding page 1" {
+    provide { std.sys.Host } {
+        let body_html = r#"<div data-docx-section="1"><p>s1</p></div><p>last</p>"#
+        let options = r#"{"header":true,"firstPage":{"headerHTML":"<table><tr><td>wide</td></tr></table>"},"sections":[{},{"pageSize":{"width":20000,"height":12000}}]}"#
+        let d = render(body_html, .Some("<p>H</p>"), options, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        let rid = must_capture(first, r#"<w:headerReference r:id="(rId\d+)" w:type="first""#)?
+        let rels = d.text("word/_rels/document.xml.rels")?
+        let target = must_capture(rels, "Id=\"${rid}\"[^>]*Target=\"([^\"]+)\"")?
+        let part = d.text("word/$target")?
+        let widths: Vec<i64> = []
+        for w in html_to_docx.support.groups(part, r##"<w:gridCol w:w="(\d+)""##, 1)? {
+            widths.push(parse_i64(w)?)
+        }
+        assert widths.len() > 0
+        let widest: i64 = widths[0]
+        for i in 0..widths.len() { if widths[i] > widest { widest = widths[i] } }
+        assert widest > 8640
+        html_to_docx.support.ran(SUITE, 327)
+    }
+}
+
+test "section-options-fixes:349 drops a negative width so the document width applies" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize":{"width":11906,"height":16838},"sections":[{"pageSize":{"width":-5000}}]}"#
+        let d = render(SECTION_HTML, .None, options, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first, "pgSz", "w")? == "11906"
+        html_to_docx.support.ran(SUITE, 349)
+    }
+}
+
+test "section-options-fixes:361 drops a zero width so the document width, not Letter, applies" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize":{"width":11906,"height":16838},"sections":[{"pageSize":{"width":0,"height":"-1in"}}]}"#
+        let d = render(SECTION_HTML, .None, options, .None)?
+        let first = sect_prs(d.document()?)?[0].clone()
+        assert attr(first.clone(), "pgSz", "w")? == "11906"
+        assert attr(first, "pgSz", "h")? == "16838"
+        html_to_docx.support.ran(SUITE, 361)
+    }
+}
+
+test "section-options-fixes:378 is a plain div in the header and footer" {
+    provide { std.sys.Host } {
+        let header_html = r#"<div data-docx-section="0"><p>H</p></div>"#
+        let footer_html = r#"<div data-docx-section="0"><p>F</p></div>"#
+        let options = r#"{"header":true,"footer":true,"sections":[{"orientation":"landscape"}]}"#
+        let d = render("<p>body</p>", .Some(header_html), options, .Some(footer_html))?
+        let header = d.text("word/header1.xml")?
+        let footer = d.text("word/footer1.xml")?
+        assert header.contains(">H<")
+        assert footer.contains(">F<")
+        assert !html_to_docx.support.is_match("${header}${footer}", r"tdxSection|<w:sectPr")?
+        html_to_docx.support.ran(SUITE, 378)
+    }
+}

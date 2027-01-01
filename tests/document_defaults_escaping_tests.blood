@@ -1,0 +1,113 @@
+/// Ported from reference/tests/document-defaults-escaping.test.js.
+namespace html_to_docx.document_defaults_escaping
+
+priv const SUITE: str = "document-defaults-escaping"
+
+priv const ESCAPED: str = r#"A&amp;B&quot; x=&quot;1&quot;/&gt;&lt;w:evil/&gt;&lt;w:x y=&quot;"#
+
+priv fn read_parts(options: str) -> (str, str) needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with("<p>x</p>", options)?)?
+    (d.text("word/styles.xml")?, d.text("word/theme/theme1.xml")?)
+}
+
+test "document-defaults-escaping:21 font is written as text, never as markup" {
+    provide { std.sys.Host } {
+        let parts = read_parts(r#"{"font":"A&B\" x=\"1\"/><w:evil/><w:x y=\""}"#)?
+        let styles = parts.0
+        let theme = parts.1
+        assert styles.contains("w:ascii=\"${ESCAPED}\"")
+        assert theme.contains("typeface=\"${ESCAPED}\"")
+        let both = "${styles}${theme}"
+        assert !both.contains("<w:evil")
+        html_to_docx.support.ran(SUITE, 21)
+    }
+}
+
+test "document-defaults-escaping:35 is written as text, never as markup" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("lang", r#"{"lang":"A&B\" x=\"1\"/><w:evil/><w:x y=\""}"#),
+            ("fontSize", r#"{"fontSize":"A&B\" x=\"1\"/><w:evil/><w:x y=\""}"#),
+            ("complexScriptFontSize", r#"{"complexScriptFontSize":"A&B\" x=\"1\"/><w:evil/><w:x y=\""}"#),
+            ("heading spacing before", r#"{"heading":{"heading1":{"spacing":{"before":"A&B\" x=\"1\"/><w:evil/><w:x y=\""}}}}"#),
+            ("heading spacing after", r#"{"heading":{"heading1":{"spacing":{"after":"A&B\" x=\"1\"/><w:evil/><w:x y=\""}}}}"#),
+        ]
+        for row in rows {
+            let _ = row.0
+            let parts = read_parts(row.1)?
+            let styles = parts.0
+            assert styles.contains("\"${ESCAPED}\"")
+            assert !styles.contains("<w:evil")
+        }
+        html_to_docx.support.ran(SUITE, 35, 5)
+    }
+}
+
+test "document-defaults-escaping:42 an ampersand in a font name is kept" {
+    provide { std.sys.Host } {
+        let parts = read_parts("{\"font\":\"Smith & Sons\"}")?
+        let styles = parts.0
+        assert styles.contains("w:ascii=\"Smith &amp; Sons\"")
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "document-defaults-escaping:48 a heading font is escaped once, not twice" {
+    provide { std.sys.Host } {
+        let parts = read_parts("{\"heading\":{\"heading1\":{\"font\":\"Smith & Sons\"}}}")?
+        let styles = parts.0
+        assert styles.contains("w:ascii=\"Smith &amp; Sons\"")
+        html_to_docx.support.ran(SUITE, 48)
+    }
+}
+
+test "document-defaults-escaping:54 a name that looks like an entity keeps its literal text" {
+    provide { std.sys.Host } {
+        let parts = read_parts("{\"font\":\"A &lt; B\"}")?
+        let styles = parts.0
+        assert styles.contains("w:ascii=\"A &amp;lt; B\"")
+        html_to_docx.support.ran(SUITE, 54)
+    }
+}
+
+test "document-defaults-escaping:60 quotes in a list of fonts are kept" {
+    provide { std.sys.Host } {
+        let single = read_parts("{\"font\":\"'Open Sans', Arial\"}")?
+        let double = read_parts("{\"font\":\"\\\"Open Sans\\\", Arial\"}")?
+        assert single.0.contains("w:ascii=\"'Open Sans', Arial\"")
+        assert single.1.contains("typeface=\"'Open Sans', Arial\"")
+        assert double.0.contains("w:ascii=\"&quot;Open Sans&quot;, Arial\"")
+        html_to_docx.support.ran(SUITE, 60)
+    }
+}
+
+test "document-defaults-escaping:70 an escaped apostrophe keeps its literal text" {
+    provide { std.sys.Host } {
+        let parts = read_parts("{\"font\":\"A&apos;B\"}")?
+        let styles = parts.0
+        assert styles.contains("w:ascii=\"A&amp;apos;B\"")
+        html_to_docx.support.ran(SUITE, 70)
+    }
+}
+
+test "document-defaults-escaping:76 a null heading spacing is left out" {
+    provide { std.sys.Host } {
+        let parts = read_parts("{\"heading\":{\"heading1\":{\"spacing\":{\"before\":null,\"after\":null}}}}")?
+        let styles = parts.0
+        assert !styles.contains("\"null\"")
+        html_to_docx.support.ran(SUITE, 76)
+    }
+}
+
+test "document-defaults-escaping:84 ordinary values are written unchanged" {
+    provide { std.sys.Host } {
+        let parts = read_parts("{\"font\":\"Times New Roman\",\"lang\":\"fr-FR\",\"fontSize\":30}")?
+        let styles = parts.0
+        let theme = parts.1
+        assert styles.contains("w:ascii=\"Times New Roman\"")
+        assert styles.contains("<w:lang w:val=\"fr-FR\" w:eastAsia=\"fr-FR\"")
+        assert styles.contains("<w:sz w:val=\"30\"")
+        assert theme.contains("typeface=\"Times New Roman\"")
+        html_to_docx.support.ran(SUITE, 84)
+    }
+}

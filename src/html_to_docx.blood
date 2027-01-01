@@ -1,0 +1,69 @@
+/// Converts HTML to a Word (.docx) document. A port of `@turbodocx/html-to-docx` 1.25.0.
+namespace html_to_docx
+
+/// Why a conversion stopped.
+@derive(Eq, Show)
+pub enum Error {
+    /// The port does not do this yet.
+    NotImplemented
+    /// The converter refused the input, with the message the JavaScript library gives.
+    Failed { message: str }
+}
+
+/// What the JavaScript entry point takes: `HTMLtoDOCX(html, header, options, footer)`.
+///
+/// The values are JSON because the JavaScript library accepts anything and its tests check what it
+/// makes of the wrong type. Three JavaScript values JSON lacks are written as objects:
+/// `{"$date": "2024-01-02T03:04:05.000Z"}` (a Date), `{"$undefined": true}` and
+/// `{"$number": "NaN"}` (also `Infinity`, `-Infinity`).
+pub struct Input {
+    pub html: std.json.Value
+    pub header: std.json.Value = .Null
+    pub options: std.json.Value = .Null
+    pub footer: std.json.Value = .Null
+}
+
+/// An image to download. Unless `allow_private_network`, a host must refuse addresses on this
+/// machine and its private network, on every redirect too.
+@derive(Eq, Show)
+pub struct Request {
+    pub url: str
+    pub timeout_ms: u64
+    pub max_bytes: u64
+    pub allow_private_network: bool
+}
+
+/// One answer to an image request.
+pub struct Download {
+    pub content_type: str
+    pub body: Vec<u8>
+}
+
+/// What a conversion needs from outside: the time, ids, images, SVG rasters and equations.
+/// The package itself does no I/O, so a caller chooses what it may reach.
+pub service Host {
+    /// Milliseconds since 1970, for a document whose options give no dates.
+    fn now_ms() -> i64
+    /// The random part of the `n`th image's file name.
+    fn media_id(n: u64) -> str
+    /// Downloads an image, within the request's limits; `attempt` counts from 1.
+    fn download(request: Request, attempt: u64) -> Download fails { Error }
+    /// Draws an SVG as a PNG at `density` dots per inch. A missing side keeps the picture's proportions.
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Error }
+    /// Turns one MathML equation into OMML (the `math.converter` option).
+    fn math(mathml: str, display: bool) -> std.json.Value fails { Error }
+}
+
+/// A line the JavaScript library writes to the console: `level` is log, info, warn or error.
+@derive(Eq, Show)
+pub struct Log { pub level: str, pub message: str }
+
+/// A .docx file's bytes, and how it was made: what the JavaScript library would have logged, every
+/// image request (retries too) and how many equations went to the host.
+pub struct Converted { pub docx: Vec<u8>, pub logs: Vec<Log>, pub requests: Vec<Request>, pub equations: u64 }
+
+/// Converts the HTML.
+pub fn convert(input: Input) -> Converted needs { Host } fails { Error } {
+    let _ = Host.now_ms()
+    fail .NotImplemented
+}

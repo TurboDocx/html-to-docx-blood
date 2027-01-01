@@ -1,0 +1,554 @@
+/// Ported from reference/tests/html-parser.test.js.
+namespace html_to_docx.html_parser
+
+priv const SUITE: str = "html-parser"
+
+/// The non-breaking space character `\u00a0`.
+priv fn nbsp() -> str fails { html_to_docx.support.Problem } {
+    std.text.from_utf8([0xc2u8, 0xa0u8]) catch { _ => fail html_to_docx.support.Problem { message: "not UTF-8" } }
+}
+
+/// `convertHTML(html)`.
+priv fn convert_html(body: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args: std.json.Value = .List { items: std.buf.one(html_to_docx.support.text_value(body)) }
+    html_to_docx.support.call_value(SUITE, "helpers/html-parser.default()", args)?.out
+}
+
+/// `isVText(result)`.
+priv fn is_vtext(v: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args: std.json.Value = .List { items: std.buf.one(v.clone()) }
+    html_to_docx.support.bool_of(html_to_docx.support.call_value(SUITE, "vdom/index.isVText", args)?.out)?
+}
+
+/// `isVNode(result)`.
+priv fn is_vnode(v: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let args: std.json.Value = .List { items: std.buf.one(v.clone()) }
+    html_to_docx.support.bool_of(html_to_docx.support.call_value(SUITE, "vdom/index.isVNode", args)?.out)?
+}
+
+/// The fields of a recorded VNode (`{"$vnode": {...}}`).
+priv fn node(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(v, "$$vnode")?
+}
+
+/// The text of a recorded VText (`{"$vtext": "..."}`).
+priv fn vtext(v: std.json.Value) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.str_field(v, "$$vtext")?
+}
+
+priv fn tag_name(v: std.json.Value) -> Option<str> {
+    match v.get_view("$$vnode") {
+        .Some(n) => match n.get_view("tagName") { .Some(t) => t.as_str(), .None => .None },
+        .None => .None,
+    }
+}
+
+priv fn tag_of(v: std.json.Value) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.str_field(node(v)?, "tagName")?
+}
+
+priv fn properties_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(node(v)?, "properties")?
+}
+
+priv fn attributes_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(properties_of(v)?, "attributes")?
+}
+
+priv fn children_of(v: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(node(v)?, "children")?
+}
+
+priv fn prop_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.str_field(properties_of(v)?, name)?
+}
+
+priv fn prop_value(v: std.json.Value, name: str) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(properties_of(v)?, name)?
+}
+
+priv fn prop_is_undefined(v: std.json.Value, name: str) -> bool fails { html_to_docx.support.Problem } {
+    properties_of(v)?.get_view(name).is_none()
+}
+
+priv fn attr(v: std.json.Value, name: str) -> Option<str> fails { html_to_docx.support.Problem } {
+    let all = attributes_of(v)?
+    if html_to_docx.support.is_undefined(all, name) { return .None }
+    .Some(html_to_docx.support.str_field(all, name)?)
+}
+
+priv fn attr_str(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    match attr(v, name)? {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+priv fn child_at(v: std.json.Value, i: u64) -> std.json.Value fails { html_to_docx.support.Problem } {
+    children_of(v)?.at(i) catch { _ => fail html_to_docx.support.Problem { message: "no child $i" } }
+}
+
+priv fn child_text(v: std.json.Value, i: u64) -> str fails { html_to_docx.support.Problem } {
+    vtext(child_at(v, i)?)?
+}
+
+priv fn count_tag(v: std.json.Value, tag: str) -> u64 fails { html_to_docx.support.Problem } {
+    let all = children_of(v)?
+    let count: u64 = 0
+    for i in 0..all.len() {
+        let c = all.at(i) catch { _ => fail html_to_docx.support.Problem { message: "bad child" } }
+        if tag_name(c) is .Some(t) { if t == tag { count += 1 } }
+    }
+    count
+}
+
+priv fn child_with_tag(v: std.json.Value, tag: str) -> std.json.Value fails { html_to_docx.support.Problem } {
+    let all = children_of(v)?
+    for i in 0..all.len() {
+        let c = all.at(i) catch { _ => fail html_to_docx.support.Problem { message: "bad child" } }
+        if tag_name(c) is .Some(t) { if t == tag { return c.clone() } }
+    }
+    fail html_to_docx.support.Problem { message: "no child <$tag>" }
+}
+
+test "html-parser:13 should convert plain text to VText" {
+    provide { std.sys.Host } {
+        let result = convert_html("Hello World")?
+        assert is_vtext(result.clone())?
+        assert vtext(result)? == "Hello World"
+        html_to_docx.support.ran(SUITE, 13)
+    }
+}
+
+test "html-parser:20 should decode HTML entities in text" {
+    provide { std.sys.Host } {
+        let result = convert_html("Hello &amp; World")?
+        assert vtext(result)? == "Hello & World"
+        html_to_docx.support.ran(SUITE, 20)
+    }
+}
+
+test "html-parser:26 should decode &nbsp; entities" {
+    provide { std.sys.Host } {
+        let result = convert_html("Hello&nbsp;World")?
+        assert vtext(result)? == "Hello${nbsp()?}World"
+        html_to_docx.support.ran(SUITE, 26)
+    }
+}
+
+test "html-parser:32 should decode &lt; and &gt;" {
+    provide { std.sys.Host } {
+        let result = convert_html("&lt;div&gt;")?
+        assert vtext(result)? == "<div>"
+        html_to_docx.support.ran(SUITE, 32)
+    }
+}
+
+test "html-parser:38 should decode &quot;" {
+    provide { std.sys.Host } {
+        let result = convert_html("&quot;Hello&quot;")?
+        assert vtext(result)? == "\"Hello\""
+        html_to_docx.support.ran(SUITE, 38)
+    }
+}
+
+test "html-parser:46 should convert simple element to VNode" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div></div>")?
+        assert is_vnode(result.clone())?
+        assert tag_of(result.clone())? == "div"
+        assert children_of(result)? == html_to_docx.support.json("[]")?
+        html_to_docx.support.ran(SUITE, 46)
+    }
+}
+
+test "html-parser:54 should convert element with text content" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Hello</p>")?
+        assert tag_of(result.clone())? == "p"
+        assert children_of(result.clone())?.len() == 1
+        assert is_vtext(child_at(result.clone(), 0)?)?
+        assert child_text(result, 0)? == "Hello"
+        html_to_docx.support.ran(SUITE, 54)
+    }
+}
+
+test "html-parser:63 should convert nested elements" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div><p>Hello</p></div>")?
+        assert tag_of(result.clone())? == "div"
+        assert children_of(result.clone())?.len() == 1
+        let p = child_at(result.clone(), 0)?
+        assert tag_of(p.clone())? == "p"
+        assert child_text(p, 0)? == "Hello"
+        html_to_docx.support.ran(SUITE, 63)
+    }
+}
+
+test "html-parser:72 should convert self-closing tags" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img src="test.jpg" />"#)?
+        assert tag_of(result.clone())? == "img"
+        assert prop_str(result, "src")? == "test.jpg"
+        html_to_docx.support.ran(SUITE, 72)
+    }
+}
+
+test "html-parser:81 should return array for multiple root elements" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>First</p><p>Second</p>")?
+        assert result.is_array()
+        assert result.len() == 2
+        let first = result.at(0) catch { _ => fail html_to_docx.support.Problem { message: "no first root" } }
+        let second = result.at(1) catch { _ => fail html_to_docx.support.Problem { message: "no second root" } }
+        assert tag_of(first)? == "p"
+        assert tag_of(second)? == "p"
+        html_to_docx.support.ran(SUITE, 81)
+    }
+}
+
+test "html-parser:90 should return single VNode for one root element" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div><p>First</p><p>Second</p></div>")?
+        assert !result.is_array()
+        assert is_vnode(result.clone())?
+        assert tag_of(result)? == "div"
+        html_to_docx.support.ran(SUITE, 90)
+    }
+}
+
+test "html-parser:102 should set src as property" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img src="image.jpg" />"#)?
+        assert prop_str(result.clone(), "src")? == "image.jpg"
+        assert attr(result, "src")?.is_none()
+        html_to_docx.support.ran(SUITE, 102)
+    }
+}
+
+test "html-parser:109 should set href as property" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<a href="https://example.com">Link</a>"#)?
+        assert prop_str(result.clone(), "href")? == "https://example.com"
+        assert attr(result, "href")?.is_none()
+        html_to_docx.support.ran(SUITE, 109)
+    }
+}
+
+test "html-parser:116 should set alt as property" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img alt="Description" />"#)?
+        assert prop_str(result.clone(), "alt")? == "Description"
+        assert attr(result, "alt")?.is_none()
+        html_to_docx.support.ran(SUITE, 116)
+    }
+}
+
+test "html-parser:123 should set title as property" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div title="Tooltip">Content</div>"#)?
+        assert prop_str(result.clone(), "title")? == "Tooltip"
+        assert attr(result, "title")?.is_none()
+        html_to_docx.support.ran(SUITE, 123)
+    }
+}
+
+test "html-parser:130 should set id as property" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div id="main">Content</div>"#)?
+        assert prop_str(result.clone(), "id")? == "main"
+        assert attr(result, "id")?.is_none()
+        html_to_docx.support.ran(SUITE, 130)
+    }
+}
+
+test "html-parser:137 should set type as property" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<input type="text" />"#)?
+        assert prop_str(result.clone(), "type")? == "text"
+        assert attr(result, "type")?.is_none()
+        html_to_docx.support.ran(SUITE, 137)
+    }
+}
+
+test "html-parser:144 should set name as property" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<input name="username" />"#)?
+        assert prop_str(result.clone(), "name")? == "username"
+        assert attr(result, "name")?.is_none()
+        html_to_docx.support.ran(SUITE, 144)
+    }
+}
+
+test "html-parser:153 should set colspan as property (per html-to-vdom config)" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<td colspan="2">Cell</td>"#)?
+        assert prop_str(result, "colSpan")? == "2"
+        html_to_docx.support.ran(SUITE, 153)
+    }
+}
+
+test "html-parser:160 should set rowspan as property (per html-to-vdom config)" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<td rowspan="3">Cell</td>"#)?
+        assert prop_str(result, "rowSpan")? == "3"
+        html_to_docx.support.ran(SUITE, 160)
+    }
+}
+
+test "html-parser:167 should set width as attribute" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img width="200" />"#)?
+        assert attr_str(result, "width")? == "200"
+        html_to_docx.support.ran(SUITE, 167)
+    }
+}
+
+test "html-parser:173 should set height as attribute" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img height="100" />"#)?
+        assert attr_str(result, "height")? == "100"
+        html_to_docx.support.ran(SUITE, 173)
+    }
+}
+
+test "html-parser:179 should set custom attributes" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div data-custom="value">Content</div>"#)?
+        assert attr_str(result, "data-custom")? == "value"
+        html_to_docx.support.ran(SUITE, 179)
+    }
+}
+
+test "html-parser:187 should map class to className" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div class="test-class">Content</div>"#)?
+        assert attr_str(result.clone(), "class")? == "test-class"
+        assert prop_is_undefined(result, "className")?
+        html_to_docx.support.ran(SUITE, 187)
+    }
+}
+
+test "html-parser:194 should map for to htmlFor" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<label for="input-id">Label</label>"#)?
+        assert prop_str(result, "htmlFor")? == "input-id"
+        html_to_docx.support.ran(SUITE, 194)
+    }
+}
+
+test "html-parser:203 should parse inline styles into object" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div style="color: red; font-size: 16px;">Styled</div>"#)?
+        assert prop_value(result, "style")? ==
+            html_to_docx.support.json(r#"{"color":"red","font-size":"16px"}"#)?
+        html_to_docx.support.ran(SUITE, 203)
+    }
+}
+
+test "html-parser:212 should handle styles with spaces" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div style="  color:  red  ; font-size:   16px  ">Styled</div>"#)?
+        let style = prop_value(result, "style")?
+        assert html_to_docx.support.str_field(style.clone(), "color")? == "red"
+        assert html_to_docx.support.str_field(style, "font-size")? == "16px"
+        html_to_docx.support.ran(SUITE, 212)
+    }
+}
+
+test "html-parser:219 should handle empty style attribute" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div style="">Content</div>"#)?
+        assert prop_value(result, "style")? == html_to_docx.support.json("{}")?
+        html_to_docx.support.ran(SUITE, 219)
+    }
+}
+
+test "html-parser:225 should handle complex CSS values" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div style="background: url(image.jpg); padding: 10px 20px;">Content</div>"#)?
+        let style = prop_value(result, "style")?
+        assert html_to_docx.support.str_field(style.clone(), "background")? == "url(image.jpg)"
+        assert html_to_docx.support.str_field(style, "padding")? == "10px 20px"
+        html_to_docx.support.ran(SUITE, 225)
+    }
+}
+
+test "html-parser:234 should decode entities in text content" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>&lt;tag&gt; &amp; &quot;quotes&quot;</p>")?
+        assert child_text(result, 0)? == "<tag> & \"quotes\""
+        html_to_docx.support.ran(SUITE, 234)
+    }
+}
+
+test "html-parser:240 should decode entities in attributes" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div title="&lt;test&gt;">Content</div>"#)?
+        assert prop_str(result, "title")? == "<test>"
+        html_to_docx.support.ran(SUITE, 240)
+    }
+}
+
+test "html-parser:246 should decode numeric entities" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>&#65; &#x42;</p>")?
+        assert child_text(result, 0)? == "A B"
+        html_to_docx.support.ran(SUITE, 246)
+    }
+}
+
+test "html-parser:252 should preserve already-decoded content" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<p><>&"</p>"#)?
+        assert child_text(result, 0)? == "<>&\""
+        html_to_docx.support.ran(SUITE, 252)
+    }
+}
+
+test "html-parser:258 should decode nbsp correctly" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Hello&nbsp;World</p>")?
+        let expected = "Hello${nbsp()?}World"
+        assert child_text(result.clone(), 0)? == expected
+        assert child_text(result, 0)? != "Hello&nbsp;World"
+        html_to_docx.support.ran(SUITE, 258)
+    }
+}
+
+test "html-parser:266 should handle mixed entities and text" {
+    provide { std.sys.Host } {
+        let result = convert_html("<p>Price: &pound;10.99 &amp; tax</p>")?
+        assert child_text(result, 0)? == "Price: £10.99 & tax"
+        html_to_docx.support.ran(SUITE, 266)
+    }
+}
+
+test "html-parser:274 should convert table structure" {
+    provide { std.sys.Host } {
+        let result = convert_html("<table><tr><td>Cell 1</td><td>Cell 2</td></tr></table>")?
+        assert tag_of(result.clone())? == "table"
+        let tr = child_with_tag(result, "tr")?
+        assert count_tag(tr, "td")? == 2
+        html_to_docx.support.ran(SUITE, 274)
+    }
+}
+
+test "html-parser:287 should convert list structure" {
+    provide { std.sys.Host } {
+        let result = convert_html("<ul><li>Item 1</li><li>Item 2</li></ul>")?
+        assert tag_of(result.clone())? == "ul"
+        assert count_tag(result, "li")? == 2
+        html_to_docx.support.ran(SUITE, 287)
+    }
+}
+
+test "html-parser:297 should handle deeply nested structure" {
+    provide { std.sys.Host } {
+        let result = convert_html("<div><section><article><p><span>Deep</span></p></article></section></div>")?
+        assert tag_of(result.clone())? == "div"
+        let section = child_at(result, 0)?
+        assert tag_of(section.clone())? == "section"
+        let article = child_at(section, 0)?
+        assert tag_of(article.clone())? == "article"
+        let p = child_at(article, 0)?
+        assert tag_of(p.clone())? == "p"
+        let span = child_at(p, 0)?
+        assert tag_of(span.clone())? == "span"
+        assert child_text(span, 0)? == "Deep"
+        html_to_docx.support.ran(SUITE, 297)
+    }
+}
+
+test "html-parser:316 should parse img with data URI src" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img src="data:image/png;base64,abc123" />"#)?
+        assert tag_of(result.clone())? == "img"
+        assert prop_str(result, "src")? == "data:image/png;base64,abc123"
+        html_to_docx.support.ran(SUITE, 316)
+    }
+}
+
+test "html-parser:323 should parse img with width and height" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img src="test.jpg" width="500" height="300" />"#)?
+        assert prop_str(result.clone(), "src")? == "test.jpg"
+        assert attr_str(result.clone(), "width")? == "500"
+        assert attr_str(result, "height")? == "300"
+        html_to_docx.support.ran(SUITE, 323)
+    }
+}
+
+test "html-parser:331 should parse img with style dimensions" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<img src="test.jpg" style="width: 512px; height: 400px;" />"#)?
+        assert prop_str(result.clone(), "src")? == "test.jpg"
+        let style = prop_value(result, "style")?
+        assert html_to_docx.support.str_field(style.clone(), "width")? == "512px"
+        assert html_to_docx.support.str_field(style, "height")? == "400px"
+        html_to_docx.support.ran(SUITE, 331)
+    }
+}
+
+test "html-parser:341 should handle empty HTML" {
+    provide { std.sys.Host } {
+        let result = convert_html("")?
+        assert is_vtext(result.clone())?
+        assert vtext(result)? == ""
+        html_to_docx.support.ran(SUITE, 341)
+    }
+}
+
+test "html-parser:349 should handle whitespace-only HTML" {
+    provide { std.sys.Host } {
+        let result = convert_html("   ")?
+        assert is_vtext(result.clone())?
+        assert vtext(result)? == "   "
+        html_to_docx.support.ran(SUITE, 349)
+    }
+}
+
+test "html-parser:356 should handle comments (ignore them)" {
+    provide { std.sys.Host } {
+        let result = convert_html("<!-- comment --><div>Content</div>")?
+        if result.is_array() {
+            let divs: u64 = 0
+            for i in 0..result.len() {
+                let c = result.at(i) catch { _ => fail html_to_docx.support.Problem { message: "bad result" } }
+                if tag_name(c) is .Some(t) { if t == "div" { divs += 1 } }
+            }
+            assert divs == 1
+        } else {
+            assert tag_of(result)? == "div"
+        }
+        html_to_docx.support.ran(SUITE, 356)
+    }
+}
+
+test "html-parser:368 should handle script tags" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<script>console.log("test")</script>"#)?
+        assert tag_of(result)? == "script"
+        html_to_docx.support.ran(SUITE, 368)
+    }
+}
+
+test "html-parser:374 should handle style tags" {
+    provide { std.sys.Host } {
+        let result = convert_html("<style>.test { color: red; }</style>")?
+        assert tag_of(result)? == "style"
+        html_to_docx.support.ran(SUITE, 374)
+    }
+}
+
+test "html-parser:380 should preserve case in attribute names" {
+    provide { std.sys.Host } {
+        let result = convert_html(r#"<div dataValue="test">Content</div>"#)?
+        let found = match attr(result.clone(), "dataValue")? {
+            .Some(s) => if s.is_empty() { attr_str(result, "datavalue")? } else { s },
+            .None => attr_str(result, "datavalue")?,
+        }
+        assert found == "test"
+        html_to_docx.support.ran(SUITE, 380)
+    }
+}

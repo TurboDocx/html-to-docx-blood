@@ -1,0 +1,178 @@
+// Ported from reference/tests/vtree-iteration.test.js.
+namespace html_to_docx.vtree_iteration
+
+priv const SUITE: str = "vtree-iteration"
+
+/// `HTMLtoDOCX(html)`.
+priv fn conv(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html(body))?
+}
+
+/// `assertParagraphCount(parsed, expectedCount)`.
+priv fn paragraph_count(d: html_to_docx.support.Docx, expected: u64) fails { html_to_docx.support.Problem } {
+    assert d.paragraphs()?.len() == expected
+}
+
+/// `assertParagraphText(parsed, index, expectedText)`.
+priv fn paragraph_text(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    let ps = d.paragraphs()?
+    assert ps[index].text()? == expected
+}
+
+/// `assertParagraphAlignment(parsed, index, expectedAlignment)`.
+priv fn paragraph_alignment(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    let ps = d.paragraphs()?
+    assert ps[index].alignment()? == .Some(expected.clone())
+}
+
+test "vtree-iteration:17 vTree iteration and property inheritance Array vTree handling should create multiple paragraphs from array vTree" {
+    provide { std.sys.Host } {
+        let d = conv("<p>First paragraph</p><p>Second paragraph</p>")?
+        paragraph_count(d, 2)?
+        paragraph_text(d, 0, "First paragraph")?
+        paragraph_text(d, 1, "Second paragraph")?
+        html_to_docx.support.ran(SUITE, 17)
+    }
+}
+
+test "vtree-iteration:30 vTree iteration and property inheritance Array vTree handling should apply inherited properties to all children in array vTree" {
+    provide { std.sys.Host } {
+        let d = html_to_docx.support.convert(
+            SUITE,
+            html_to_docx.support.html_with("<p>Paragraph 1</p><p>Paragraph 2</p>", "{}")?
+        )?
+        let ps = d.paragraphs()?
+        assert ps.len() == 2
+        assert ps[0].text()? == "Paragraph 1"
+        assert ps[1].text()? == "Paragraph 2"
+        html_to_docx.support.ran(SUITE, 30)
+    }
+}
+
+test "vtree-iteration:45 vTree iteration and property inheritance Array vTree handling should handle array vTree with styled divs" {
+    provide { std.sys.Host } {
+        let d = conv("<div style=\"color: red;\"><p>Paragraph 1</p><p>Paragraph 2</p></div>")?
+        paragraph_count(d, 2)?
+        let ps = d.paragraphs()?
+        assert ps[0].text()? == "Paragraph 1"
+        assert ps[1].text()? == "Paragraph 2"
+        html_to_docx.support.ran(SUITE, 45)
+    }
+}
+
+test "vtree-iteration:60 vTree iteration and property inheritance Single object vTree handling should create single paragraph from single vTree object" {
+    provide { std.sys.Host } {
+        let d = conv("<p style=\"text-align: center;\">Single paragraph</p>")?
+        paragraph_count(d, 1)?
+        paragraph_text(d, 0, "Single paragraph")?
+        paragraph_alignment(d, 0, "center")?
+        html_to_docx.support.ran(SUITE, 60)
+    }
+}
+
+test "vtree-iteration:75 vTree iteration and property inheritance Single object vTree handling should handle single vTree node without explicit style" {
+    provide { std.sys.Host } {
+        let d = conv("<p>Plain paragraph</p>")?
+        paragraph_count(d, 1)?
+        paragraph_text(d, 0, "Plain paragraph")?
+        html_to_docx.support.ran(SUITE, 75)
+    }
+}
+
+test "vtree-iteration:84 vTree iteration and property inheritance Single object vTree handling should handle plain text as single vTree node" {
+    provide { std.sys.Host } {
+        let d = conv("Plain text")?
+        paragraph_count(d, 1)?
+        let ps = d.paragraphs()?
+        assert ps[0].text()? == "Plain text"
+        html_to_docx.support.ran(SUITE, 84)
+    }
+}
+
+test "vtree-iteration:96 vTree iteration and property inheritance Edge cases should handle HTML with nested elements" {
+    provide { std.sys.Host } {
+        let d = conv("<div><p>Outer <span>inner</span> text</p></div>")?
+        paragraph_count(d, 1)?
+        paragraph_text(d, 0, "Outer inner text")?
+        html_to_docx.support.ran(SUITE, 96)
+    }
+}
+
+test "vtree-iteration:105 vTree iteration and property inheritance Edge cases should handle mixed content types" {
+    provide { std.sys.Host } {
+        let d = conv("<div><h1>Title</h1><p>Paragraph</p><ul><li>Item 1</li></ul></div>")?
+        let ps = d.paragraphs()?
+        assert ps.len() >= 3
+        let parts: Vec<str> = []
+        for p in ps { parts.push(p.text()?) }
+        let all_text = std.text.join(parts, " ")
+        assert all_text.contains("Title")
+        assert all_text.contains("Paragraph")
+        assert all_text.contains("Item 1")
+        html_to_docx.support.ran(SUITE, 105)
+    }
+}
+
+test "vtree-iteration:120 vTree iteration and property inheritance Edge cases should handle HTML with multiple inline style attributes" {
+    provide { std.sys.Host } {
+        let d = conv("<p style=\"color: blue; font-size: 14px; text-align: justify;\">Styled text</p>")?
+        paragraph_count(d, 1)?
+        paragraph_text(d, 0, "Styled text")?
+        paragraph_alignment(d, 0, "both")?
+        html_to_docx.support.ran(SUITE, 120)
+    }
+}
+
+test "vtree-iteration:133 vTree iteration and property inheritance Property inheritance should inherit properties in array vTree" {
+    provide { std.sys.Host } {
+        let d = conv("<div style=\"font-family: Arial;\"><p>Child 1</p><p>Child 2</p></div>")?
+        paragraph_count(d, 2)?
+        let ps = d.paragraphs()?
+        assert ps[0].text()? == "Child 1"
+        assert ps[1].text()? == "Child 2"
+        assert ps[0].runs()?.len() > 0
+        assert ps[1].runs()?.len() > 0
+        html_to_docx.support.ran(SUITE, 133)
+    }
+}
+
+test "vtree-iteration:152 vTree iteration and property inheritance Property inheritance should preserve child properties over inherited ones" {
+    provide { std.sys.Host } {
+        let d = conv("<div style=\"text-align: left;\"><p style=\"text-align: center;\">Override</p></div>")?
+        paragraph_count(d, 1)?
+        paragraph_text(d, 0, "Override")?
+        paragraph_alignment(d, 0, "center")?
+        html_to_docx.support.ran(SUITE, 152)
+    }
+}
+
+test "vtree-iteration:166 vTree iteration and property inheritance Property inheritance should handle partial property objects" {
+    provide { std.sys.Host } {
+        let d = conv("<p style=\"margin-left: 20px;\">Indented paragraph</p>")?
+        paragraph_count(d, 1)?
+        paragraph_text(d, 0, "Indented paragraph")?
+        let ps = d.paragraphs()?
+        assert ps[0].xml.contains("Indented paragraph")
+        html_to_docx.support.ran(SUITE, 166)
+    }
+}
+
+test "vtree-iteration:180 vTree iteration and property inheritance vTree type detection should correctly identify and process array vTree" {
+    provide { std.sys.Host } {
+        let d = conv("<p>First</p><p>Second</p><p>Third</p>")?
+        paragraph_count(d, 3)?
+        paragraph_text(d, 0, "First")?
+        paragraph_text(d, 1, "Second")?
+        paragraph_text(d, 2, "Third")?
+        html_to_docx.support.ran(SUITE, 180)
+    }
+}
+
+test "vtree-iteration:193 vTree iteration and property inheritance vTree type detection should correctly identify and process single object vTree" {
+    provide { std.sys.Host } {
+        let d = conv("<div><p>Only one top level</p></div>")?
+        paragraph_count(d, 1)?
+        paragraph_text(d, 0, "Only one top level")?
+        html_to_docx.support.ran(SUITE, 193)
+    }
+}

@@ -1,0 +1,153 @@
+/// Ported from reference/tests/line-height-and-weight.test.js.
+namespace html_to_docx.line_height_and_weight
+
+priv const SUITE: str = "line-height-and-weight"
+
+@derive(Eq, Show)
+priv struct Line { pub line: u64, pub rule: str }
+
+/// `parseDOCX(HTMLtoDOCX(html, null, { browserLayout: true }))`.
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index {
+        fail html_to_docx.support.Problem { message: "no paragraph $index" }
+    }
+    all[index].clone()
+}
+
+priv fn parse_u64(s: str) -> u64 fails { html_to_docx.support.Problem } {
+    std.num.parse_u64(s) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $s" } }
+}
+
+/// `lineOf(paragraph)`: the paragraph's spacing line and lineRule, or none.
+priv fn line_of(p: html_to_docx.support.Paragraph) -> Option<Line> fails { html_to_docx.support.Problem } {
+    let pattern = r#"<w:spacing\b[^>]*w:line="(\d+)"[^>]*w:lineRule="(\w+)""#
+    let line = html_to_docx.support.capture(p.xml, pattern, 1)?
+    let rule = html_to_docx.support.capture(p.xml, pattern, 2)?
+    match line {
+        .Some(l) => match rule {
+            .Some(r) => .Some(Line { line: parse_u64(l)?, rule: r.clone() }),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+test "line-height-and-weight:24 line-height as a multiple a list item at 8px keeps a 1.5 multiple" {
+    provide { std.sys.Host } {
+        let rows: [(str, u64); 3] = [("8px", 8), ("16px", 16), ("30px", 30)]
+        for row in rows {
+            let html = "<ul><li style=\"line-height: 1.5\"><span style=\"font-size: ${row.1}px\">Item</span></li></ul>"
+            let d = convert_html(html)?
+            assert line_of(paragraph(d, 0)?)? == .Some(Line { line: 360, rule: "auto" })
+        }
+        html_to_docx.support.ran(SUITE, 24, rows.len())
+    }
+}
+
+test "line-height-and-weight:31 line-height as a multiple a paragraph naming its own font size keeps the multiple too" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"font-size: 30px; line-height: 2\">Big</p>")?
+        assert line_of(paragraph(d, 0)?)? == .Some(Line { line: 480, rule: "auto" })
+        html_to_docx.support.ran(SUITE, 31)
+    }
+}
+
+test "line-height-and-weight:36 line-height as a multiple a percentage is the same multiple, with or without a font size" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"line-height: 150%\">a</p><p style=\"font-size: 24px; line-height: 150%\">b</p>")?
+        assert line_of(paragraph(d, 0)?)? == .Some(Line { line: 360, rule: "auto" })
+        assert line_of(paragraph(d, 1)?)? == .Some(Line { line: 360, rule: "auto" })
+        html_to_docx.support.ran(SUITE, 36)
+    }
+}
+
+test "line-height-and-weight:44 line-height as a multiple an em line-height is a multiple of the line, whatever the font size" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"line-height: 1.5em; font-size: 20px\">a</p><p style=\"line-height: 2em\">b</p>")?
+        assert line_of(paragraph(d, 0)?)? == .Some(Line { line: 360, rule: "auto" })
+        assert line_of(paragraph(d, 1)?)? == .Some(Line { line: 480, rule: "auto" })
+        html_to_docx.support.ran(SUITE, 44)
+    }
+}
+
+test "line-height-and-weight:52 line-height as a multiple a rem line-height is a minimum height of that many default font sizes" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"line-height: 1.5rem\">a</p>")?
+        assert line_of(paragraph(d, 0)?)? == .Some(Line { line: 330, rule: "atLeast" })
+        html_to_docx.support.ran(SUITE, 52)
+    }
+}
+
+test "line-height-and-weight:58 line-height as a multiple an absolute line-height is still a minimum height" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p style=\"line-height: 20px\">a</p>")?
+        assert line_of(paragraph(d, 0)?)? == .Some(Line { line: 300, rule: "atLeast" })
+        html_to_docx.support.ran(SUITE, 58)
+    }
+}
+
+test "line-height-and-weight:65 font-weight normal switches off the bold a heading style carries" {
+    provide { std.sys.Host } {
+        let d = convert_html("<h1><span style=\"font-weight: normal\">Light heading</span></h1>")?
+        assert paragraph(d, 0)?.xml.contains(r#"<w:b w:val="0"/>"#)
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "line-height-and-weight:72 font-weight a bold run inside a heading that is not bold stays bold" {
+    provide { std.sys.Host } {
+        let d = convert_html("<h2><span style=\"font-weight: normal\">plain <strong><span style=\"color: #ff0000\">loud</span></strong></span></h2>")?
+        let runs = html_to_docx.support.matches(paragraph(d, 0)?.xml, r"<w:r>[\s\S]*?</w:r>")?
+        assert runs.len() >= 2
+        assert runs[0].contains(r#"<w:b w:val="0"/>"#)
+        assert runs[1].contains("<w:b/>")
+        assert !runs[1].contains(r#"<w:b w:val="0"/>"#)
+        html_to_docx.support.ran(SUITE, 72)
+    }
+}
+
+test "line-height-and-weight:82 font-weight bold and numeric weights from 600 are bold" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p><span style=\"font-weight: bold\">a</span><span style=\"font-weight: 700\">b</span></p>")?
+        assert html_to_docx.support.count(paragraph(d, 0)?.xml, r"<w:b/>")? == 2
+        html_to_docx.support.ran(SUITE, 82)
+    }
+}
+
+test "line-height-and-weight:89 font-weight a light numeric weight is not bold" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p><span style=\"font-weight: 400\">a</span></p>")?
+        assert !paragraph(d, 0)?.xml.contains("<w:b/>")
+        html_to_docx.support.ran(SUITE, 89)
+    }
+}
+
+test "line-height-and-weight:94 font-weight plain text names no weight at all" {
+    provide { std.sys.Host } {
+        let d = convert_html("<p><span style=\"color: #ff0000\">a</span></p>")?
+        assert !paragraph(d, 0)?.xml.contains("<w:b")
+        html_to_docx.support.ran(SUITE, 94)
+    }
+}
+
+test "line-height-and-weight:105 text-transform: capitalize don't stop" {
+    provide { std.sys.Host } {
+        let rows: [(str, str); 3] = [
+            ("don't stop", "Don't Stop"),
+            ("naïve café", "Naïve Café"),
+            ("état-major (draft)", "État-Major (Draft)"),
+        ]
+        for row in rows {
+            let html = "<p><span style=\"text-transform: capitalize\">${row.0}</span></p>"
+            let d = convert_html(html)?
+            assert paragraph(d, 0)?.text()? == row.1
+        }
+        html_to_docx.support.ran(SUITE, 105, rows.len())
+    }
+}
