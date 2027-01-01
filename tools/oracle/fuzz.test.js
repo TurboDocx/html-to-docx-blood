@@ -125,6 +125,8 @@ test('fuzz', async () => {
   for (let i = 0; i < COUNT; i += 1) {
     const o = options();
     const args = [chance(60) ? flow(3) : changed(inputs), o.header && chance(85) ? flow(1) : null, o, o.footer && chance(85) ? flow(1) : null];
+    // Half an emoji, from a cut: a Blood string is UTF-8 and cannot hold it. JSON.stringify escapes only such halves.
+    if (/\\ud[89a-f]/.test(JSON.stringify(args))) continue;
     const given = JSON.parse(JSON.stringify(args));
     const logs = []; const saved = {};
     for (const level of ['log', 'info', 'warn', 'error']) { saved[level] = console[level]; console[level] = (...words) => logs.push([level, words.map((x) => (typeof x === 'string' ? x : x instanceof Error ? String(x) : JSON.stringify(x) ?? String(x)))]); }
