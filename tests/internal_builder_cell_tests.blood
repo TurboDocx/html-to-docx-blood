@@ -9,6 +9,60 @@ pub fn call_builder_cell(name: str, args: std.json.Value) -> Called needs { html
         "helpers/xml-builder.columnSpanOf" => b.value(.Num(html_to_docx.xml_builder.column_span_of(b.d.heap, b.arg(0))), args),
         "helpers/xml-builder.gridColumnCountOfRow" => b.value(.Num(html_to_docx.xml_builder.grid_column_count_of_row(b.d.heap, b.arg(0))), args),
         "helpers/xml-builder.isEmptyTableRow" => b.value(.Bool(html_to_docx.xml_builder.is_empty_table_row(b.d.heap, b.arg(0))), args),
+        "helpers/xml-builder.buildNestedTableSentinelParagraph" => {
+            let n = html_to_docx.xml_builder.build_nested_table_sentinel_paragraph(mut b.d)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.gridSpanWidth" => {
+            let o = b.arg(0)
+            let attributes = b.d.heap.get(o, "attributes")
+            let start = b.d.heap.number(b.d.heap.get(o, "start"))
+            let span = b.d.heap.number(b.d.heap.get(o, "span"))
+            let v = html_to_docx.xml_builder.grid_span_width(b.d.heap, attributes, start, span)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.cellContentWidth" => {
+            let a = b.arg(0)
+            let v = html_to_docx.xml_builder.cell_content_width(b.d.heap, a)
+            b.value(v, args)
+        }
+        "helpers/xml-builder.buildTableCell" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let row_span_map = b.arg(2)
+            let column_index = b.arg(3)
+            let row_index_equivalent = b.d.heap.text(b.arg(5))
+            let column_index_equivalent = b.d.heap.text(b.arg(6))
+            let parent_width = b.arg(7)
+            let n = html_to_docx.xml_builder.build_table_cell(mut b.d, v_node, attributes, row_span_map, column_index, row_index_equivalent, column_index_equivalent, parent_width)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildRowSpanCell" => {
+            let row_span_map = b.arg(0)
+            let column_index = b.arg(1)
+            let attributes = b.arg(2)
+            let table_border_options = b.arg(3)
+            let parent_width = b.arg(4)
+            let exact_pixel_borders = b.arg(5).truthy()
+            let nodes = html_to_docx.xml_builder.build_row_span_cell(mut b.d, row_span_map, column_index, attributes, table_border_options, parent_width, exact_pixel_borders)?
+            b.xml_list(nodes, args)?
+        }
+        "helpers/xml-builder.buildTableRowProperties" => {
+            let attributes = b.arg(0)
+            let n = html_to_docx.xml_builder.build_table_row_properties(mut b.d, attributes)?
+            b.xml(n, args)?
+        }
+        "helpers/xml-builder.buildTableRow" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let row_span_map = b.arg(2)
+            let row_index_equivalent = b.d.heap.text(b.arg(4))
+            let result = html_to_docx.xml_builder.build_table_row(mut b.d, v_node, attributes, row_span_map, row_index_equivalent)?
+            match result {
+                .Some(n) => b.xml(n, args)?,
+                .None => b.value(.Null, args),
+            }
+        }
         _ => fail .NotImplemented
     }
 }

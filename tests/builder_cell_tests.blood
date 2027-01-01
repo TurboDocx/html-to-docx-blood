@@ -1,0 +1,149 @@
+/// Direct checks of src/xml_builder/cell.blood: branches and helpers no recording calls.
+namespace html_to_docx.builder_cell_checks
+
+priv fn new_doc() -> html_to_docx.docx_document.Docx {
+    html_to_docx.docx_document.Docx {
+        heap: html_to_docx.js.Heap.new(),
+        xml: html_to_docx.xml.Xml.new(),
+        this: html_to_docx.js.Val.Undefined,
+    }
+}
+
+priv layer html_to_docx.Host.CellTest(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        fail .Failed { message: "no network" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "no raster" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        fail .Failed { message: "no math" }
+    }
+}
+
+test "builder cell: gridSpanWidth rejects missing, empty and short grids and follows JavaScript addition" {
+    let h = html_to_docx.js.Heap.new()
+    let attributes = h.object()
+    assert html_to_docx.xml_builder.grid_span_width(h, attributes.clone(), 0.0, 1.0) == html_to_docx.js.Val.Undefined
+    h.set(attributes.clone(), "tableGridColumnWidths", h.list([]))
+    assert html_to_docx.xml_builder.grid_span_width(h, attributes.clone(), 0.0, 1.0) == html_to_docx.js.Val.Undefined
+    let widths: Vec<html_to_docx.js.Val> = [.Num { value: 10.0 }, .Num { value: 20.0 }, .Num { value: 30.0 }]
+    h.set(attributes.clone(), "tableGridColumnWidths", h.list(widths))
+    assert html_to_docx.xml_builder.grid_span_width(h, attributes.clone(), 0.0, 2.0) == .Num { value: 30.0 }
+    assert html_to_docx.xml_builder.grid_span_width(h, attributes.clone(), 0.0, 4.0) == html_to_docx.js.Val.Undefined
+    assert html_to_docx.xml_builder.grid_span_width(h, attributes.clone(), 0.5, 1.5) == .Num { value: 30.0 }
+    assert html_to_docx.xml_builder.grid_span_width(h, attributes.clone(), std.f64.NAN, 1.0) == .Num { value: 0.0 }
+    let strings: Vec<html_to_docx.js.Val> = [.Str { value: "10".clone() }, .Str { value: "20".clone() }]
+    h.set(attributes.clone(), "tableGridColumnWidths", h.list(strings))
+    assert html_to_docx.xml_builder.grid_span_width(h, attributes, 0.0, 2.0) == html_to_docx.js.str_val("01020")
+}
+
+test "builder cell: cellContentWidth reads own margins, ignores non-numbers and refuses empty widths" {
+    let h = html_to_docx.js.Heap.new()
+    let attributes = h.object()
+    h.set(attributes.clone(), "maximumWidth", .Num { value: 1000.0 })
+    assert html_to_docx.xml_builder.cell_content_width(h, attributes.clone()) == .Num { value: 680.0 }
+    let margin = h.object()
+    h.set(margin.clone(), "top", .Num { value: 5.0 })
+    h.set(margin.clone(), "left", .Num { value: 10.0 })
+    h.set(margin.clone(), "right", .Num { value: 20.0 })
+    h.set(margin.clone(), "bottom", .Num { value: 30.0 })
+    h.set(attributes.clone(), "cellMargin", margin)
+    assert html_to_docx.xml_builder.cell_content_width(h, attributes.clone()) == .Num { value: 970.0 }
+    let odd = h.object()
+    h.set(odd.clone(), "left", .Str { value: "50".clone() })
+    h.set(odd.clone(), "right", .Num { value: 50.0 })
+    h.set(attributes.clone(), "cellMargin", odd)
+    assert html_to_docx.xml_builder.cell_content_width(h, attributes.clone()) == .Num { value: 790.0 }
+    h.set(attributes.clone(), "maximumWidth", .Num { value: 100.0 })
+    h.set(attributes.clone(), "cellMargin", h.object())
+    assert html_to_docx.xml_builder.cell_content_width(h, attributes.clone()) == html_to_docx.js.Val.Undefined
+    h.set(attributes, "maximumWidth", .Num { value: 0.0 })
+    assert html_to_docx.xml_builder.cell_content_width(h, .Null) == html_to_docx.js.Val.Undefined
+}
+
+test "builder cell: buildTableRowProperties deletes only consumed keys and skips non-finite heights" {
+    let d = new_doc()
+    let attributes = d.heap.object()
+    d.heap.set(attributes.clone(), "tableRowHeight", .Str { value: "auto".clone() })
+    d.heap.set(attributes.clone(), "tableHeaderRow", .Bool { value: false })
+    d.heap.set(attributes.clone(), "rowCantSplit", .Bool { value: false })
+    let node = html_to_docx.xml_builder.build_table_row_properties(mut d, attributes.clone())?
+    assert d.xml.local_name(node) == "trPr"
+    assert d.xml.children(node).len() == 0
+    assert !d.heap.has(attributes.clone(), "tableRowHeight")
+    assert !d.heap.has(attributes.clone(), "tableHeaderRow")
+    assert d.heap.has(attributes.clone(), "rowCantSplit")
+
+    let full = d.heap.object()
+    d.heap.set(full.clone(), "tableRowHeight", .Num { value: 120.0 })
+    d.heap.set(full.clone(), "tableHeaderRow", .Bool { value: true })
+    d.heap.set(full.clone(), "rowCantSplit", .Bool { value: true })
+    let node2 = html_to_docx.xml_builder.build_table_row_properties(mut d, full.clone())?
+    let children = d.xml.children(node2)
+    assert children.len() == 3
+    assert d.xml.local_name(children[0]) == "trHeight"
+    assert d.xml.local_name(children[1]) == "tblHeader"
+    assert d.xml.local_name(children[2]) == "cantSplit"
+    assert d.xml.to_string(children[0])?.contains("val=\"120\"")
+    assert !d.heap.has(full.clone(), "tableRowHeight")
+    assert !d.heap.has(full.clone(), "tableHeaderRow")
+    assert !d.heap.has(full, "rowCantSplit")
+
+    let list = d.heap.list([.Str { value: "x".clone() }])
+    let node3 = html_to_docx.xml_builder.build_table_row_properties(mut d, list.clone())?
+    assert d.xml.children(node3).len() == 0
+    assert d.heap.len(list) == 1
+}
+
+test "builder cell: buildNestedTableSentinelParagraph is a hairline paragraph" {
+    let d = new_doc()
+    let node = html_to_docx.xml_builder.build_nested_table_sentinel_paragraph(mut d)?
+    let xml = d.xml.to_string(node)?
+    assert xml.contains("<p ")
+    assert xml.contains("ns1:before=\"0\"")
+    assert xml.contains("ns1:after=\"0\"")
+    assert xml.contains("ns1:line=\"20\"")
+    assert xml.contains("ns1:lineRule=\"exact\"")
+}
+
+test "builder cell: buildRowSpanCell does nothing without an active row span" {
+    let d = new_doc()
+    let map = d.heap.instance(.Map)
+    let column_index = d.heap.object()
+    d.heap.set(column_index.clone(), "index", .Num { value: 0.0 })
+    let attributes = d.heap.object()
+    let nodes = html_to_docx.xml_builder.build_row_span_cell(mut d, map.clone(), column_index.clone(), attributes.clone(), .Undefined, .Undefined, false)?
+    assert nodes.len() == 0
+    assert d.heap.number(d.heap.get(column_index.clone(), "index")) == 0.0
+
+    let entry = d.heap.object()
+    d.heap.set(entry.clone(), "rowSpan", .Num { value: 0.0 })
+    d.heap.set(entry.clone(), "colSpan", .Num { value: 0.0 })
+    d.heap.set(map.clone(), "0", entry)
+    let nodes2 = html_to_docx.xml_builder.build_row_span_cell(mut d, map.clone(), column_index.clone(), attributes, .Undefined, .Undefined, false)?
+    assert nodes2.len() == 0
+    assert d.heap.keys(map).len() == 1
+    assert d.heap.number(d.heap.get(column_index, "index")) == 0.0
+}
+
+test "builder cell: buildTableRow skips a row that has no cells" {
+    provide { html_to_docx.Host.CellTest() } {
+        let d = new_doc()
+        let map = d.heap.instance(.Map)
+        let attributes = d.heap.object()
+        let missing = html_to_docx.xml_builder.build_table_row(mut d, .Undefined, attributes.clone(), map.clone(), "first")?
+        assert missing.is_none()
+
+        let text = d.heap.object()
+        d.heap.set(text.clone(), "text", .Str { value: " ".clone() })
+        let children = d.heap.list([text])
+        let row = d.heap.object()
+        d.heap.set(row.clone(), "children", children)
+        let whitespace = html_to_docx.xml_builder.build_table_row(mut d, row, attributes, map.clone(), "first")?
+        assert whitespace.is_none()
+        assert d.heap.keys(map).len() == 0
+    }
+}
