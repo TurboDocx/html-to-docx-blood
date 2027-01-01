@@ -1,0 +1,265 @@
+/// Reading XML parts in tests: nodes as `parseStrict` gives them, and the JavaScript helpers of
+/// tests/helpers/docx-validator.js, docx-assertions.js and render.js under the same names.
+namespace html_to_docx.support
+
+// ---------------------------------------------------------------- nodes
+
+pub struct Attr { pub name: str, pub value: str }
+
+/// An element. Names carry the usual prefix of their namespace (`w:p`), whatever the part wrote.
+pub struct Node { pub name: str, pub attributes: Vec<Attr>, pub children: Vec<Node>, pub text: str }
+
+priv struct Scope { prefix: str, uri: str, depth: u64 }
+
+priv const PREFIXES: [(str, str); 16] = [
+    ("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "w"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/main", "a"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "wp"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/picture", "pic"),
+    ("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "r"),
+    ("http://schemas.openxmlformats.org/officeDocument/2006/math", "m"),
+    ("http://schemas.openxmlformats.org/package/2006/relationships", "rel"),
+    ("http://schemas.openxmlformats.org/package/2006/content-types", "ct"),
+    ("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", "wps"),
+    ("http://schemas.openxmlformats.org/markup-compatibility/2006", "mc"),
+    ("urn:schemas-microsoft-com:vml", "v"),
+    ("urn:schemas-microsoft-com:office:office", "o"),
+    ("http://www.w3.org/XML/1998/namespace", "xml"),
+    ("http://schemas.openxmlformats.org/package/2006/metadata/core-properties", "cp"),
+    ("http://purl.org/dc/elements/1.1/", "dc"),
+    ("http://purl.org/dc/terms/", "dcterms"),
+]
+
+priv fn bytes_str(b: [u8]) -> str fails { Problem } {
+    std.text.from_utf8_slice(b) catch { _ => fail problem("XML is not UTF-8") }
+}
+
+priv fn usual(scopes: Vec<Scope>, prefix: str, local: str, is_attr: bool) -> str fails { Problem } {
+    if prefix == "xml" { return "xml:$local" }
+    if prefix.is_empty() && is_attr { return local.clone() }
+    let n = scopes.len()
+    while n > 0 {
+        n -= 1
+        if scopes[n].prefix == prefix {
+            let uri = scopes[n].uri.clone()
+            if uri.is_empty() { return local.clone() }
+            for known in PREFIXES { if known.0 == uri { return "${known.1}:$local" } }
+            return "$uri:$local"
+        }
+    }
+    if prefix.is_empty() { return local.clone() }
+    fail problem("unbound namespace prefix: $prefix")
+}
+
+/// `parseStrict`: the root node, or a refusal when the XML is not well formed.
+pub fn parse_strict(text: str) -> Node fails { Problem } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(text))
+    s.finish()
+    let open: Vec<Node> = [Node { name: "", attributes: [], children: [], text: "" }]
+    let names: Vec<str> = []
+    let scopes: Vec<Scope> = []
+    while true {
+        let step = s.next() catch { e => fail problem("malformed XML: $e") }
+        let .Token { token } = step else { break }
+        let buf = s.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                let depth = open.len()
+                let raw: Vec<(str, str, str)> = []
+                let it = token.attrs(buf)
+                while it.next(buf) is .Some(a) {
+                    let prefix = bytes_str(a.prefix(buf))?
+                    let local = bytes_str(a.local(buf))?
+                    strict_entities(bytes_str(a.raw_value(buf))?)?
+                    let value = a.value(buf)
+                    if prefix == "xmlns" { scopes.push(Scope { prefix: local, uri: value, depth }) }
+                    else if prefix.is_empty() && local == "xmlns" { scopes.push(Scope { prefix: "", uri: value, depth }) }
+                    else { raw.push((prefix, local, value)) }
+                }
+                let node = Node {
+                    name: usual(scopes, bytes_str(token.prefix(buf))?, bytes_str(token.local(buf))?, false)?,
+                    attributes: [], children: [], text: "",
+                }
+                for r in raw { node.attributes.push(Attr { name: usual(scopes, r.0, r.1, true)?, value: r.2.clone() }) }
+                names.push(bytes_str(token.qualified(buf))?)
+                open.push(move node)
+                if token.kind is .EmptyTag { close(mut open, mut names, mut scopes)? }
+            }
+            .EndTag => {
+                let name = bytes_str(token.qualified(buf))?
+                if names.len() == 0 || names[names.len() - 1] != name { fail problem("unexpected close tag: $name") }
+                close(mut open, mut names, mut scopes)?
+            }
+            .Text => {
+                let raw = bytes_str(token.content(buf))?
+                strict_entities(raw)?
+                let t = xml.decode(token.content(buf))
+                let at = open.len() - 1
+                open[at].text.push(t)
+            }
+            .Cdata => {
+                let t = bytes_str(token.content(buf))?
+                let at = open.len() - 1
+                open[at].text.push(t)
+            }
+            .Comment | .Pi | .Declaration => {}
+        }
+    }
+    if open.len() != 1 { fail problem("unclosed tag: ${names[names.len() - 1]}") }
+    let top = open.pop() catch { _ => fail problem("empty document") }
+    if top.children.len() != 1 { fail problem("document must contain one root element") }
+    top.children[0].clone()
+}
+
+/// Refuses what saxes refuses: an `&` that starts no predefined or numeric reference.
+priv fn strict_entities(raw: str) fails { Problem } {
+    if !raw.contains("&") { return }
+    if is_match(raw, r"&(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9A-Fa-f]+);")? {
+        if count(raw, "&")? == count(raw, r"&(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9A-Fa-f]+);")? { return }
+    }
+    fail problem("disallowed or undefined entity in: $raw")
+}
+
+priv fn close(mut open: Vec<Node>, mut names: Vec<str>, mut scopes: Vec<Scope>) fails { Problem } {
+    let depth = open.len() - 1
+    while scopes.len() > 0 && scopes[scopes.len() - 1].depth >= depth { let _ = scopes.pop() catch { _ => fail problem("scope") } }
+    let _ = names.pop() catch { _ => fail problem("no open tag") }
+    let node = open.pop() catch { _ => fail problem("no open node") }
+    let at = open.len() - 1
+    open[at].children.push(move node)
+}
+
+/// The attribute's value, as `node.attributes[name]`.
+pub fn Node.attr(n: Node, name: str) -> Option<str> {
+    for a in n.attributes { if a.name == name { return .Some(a.value.clone()) } }
+    .None
+}
+
+/// Every descendant called `name`, in document order.
+pub fn Node.descendants(n: Node, name: str) -> Vec<Node> {
+    let out: Vec<Node> = []
+    collect(n, name, mut out)
+    out
+}
+
+priv fn collect(n: Node, name: str, mut out: Vec<Node>) {
+    for c in n.children {
+        if c.name == name { out.push(c.clone()) }
+        collect(c, name, mut out)
+    }
+}
+
+priv fn short(name: str) -> str { if name.starts_with("w:") { name[2..name.len()].clone() } else { name.clone() } }
+
+/// `brief(node)`: the node on one line, `r{rPr{b sz[val=24]} t"a"}`.
+pub fn Node.brief(n: Node) -> str {
+    let attrs: Vec<str> = []
+    for a in n.attributes { if a.name != "xml:space" { attrs.push("${short(a.name)}=${a.value}") } }
+    let kids: Vec<str> = []
+    for c in n.children { kids.push(c.brief()) }
+    let out = short(n.name)
+    if attrs.len() > 0 { out.push("[${std.text.join(attrs, " ")}]") }
+    if kids.len() > 0 { out.push("{${std.text.join(kids, " ")}}") }
+    else if !n.text.is_empty() { out.push(std.json.encode(n.text)) }
+    out
+}
+
+/// `briefs(node, name)`: every descendant called `name`, each on one line.
+pub fn Node.briefs(n: Node, name: str) -> Vec<str> { n.descendants(name).map { d => d.brief() } }
+
+/// The text of every `w:t` under the node, in order.
+pub fn Node.texts(n: Node) -> Vec<str> { n.descendants("w:t").map { d => d.text.clone() } }
+
+// ---------------------------------------------------------------- regexes
+
+priv fn matcher(pattern: str) -> regex.Matcher fails { Problem } {
+    regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch { _ => fail problem("regex not supported: $pattern") }
+}
+
+/// `new RegExp(pattern).test(text)`. Write JavaScript's pattern; flags go inline, as `(?i)`.
+pub fn is_match(text: str, pattern: str) -> bool fails { Problem } { matcher(pattern)?.captures(text) is .Some(_) }
+
+/// `(text.match(/pattern/g) || []).length`.
+pub fn count(text: str, pattern: str) -> u64 fails { Problem } { matcher(pattern)?.captures_all(text).len() }
+
+/// `text.match(/pattern/g) || []`.
+pub fn matches(text: str, pattern: str) -> Vec<str> fails { Problem } { groups(text, pattern, 0)? }
+
+/// Group `group` of every match: `[...text.matchAll(/pattern/g)].map((m) => m[group])`; a group
+/// that took no part gives "".
+pub fn groups(text: str, pattern: str, group: u64) -> Vec<str> fails { Problem } {
+    let m = matcher(pattern)?
+    m.captures_all(text).map { c => c.text(text, group) ?? "" }
+}
+
+/// Group `group` of the first match: `text.match(/pattern/)?.[group]`.
+pub fn capture(text: str, pattern: str, group: u64 = 1) -> Option<str> fails { Problem } {
+    match matcher(pattern)?.captures(text) { .Some(c) => c.text(text, group), .None => .None }
+}
+
+/// `text.search(/pattern/)`, in bytes: only compare it with another offset in the same text.
+pub fn index_of(text: str, pattern: str) -> Option<u64> fails { Problem } {
+    match matcher(pattern)?.captures(text) {
+        .Some(c) => match c.group(0) { .Some(g) => .Some(g.0), .None => .None },
+        .None => .None,
+    }
+}
+
+// ---------------------------------------------------------------- docx-validator.js
+
+/// `decodeXMLEntities`.
+pub fn decode_entities(text: str) -> str {
+    text.replace("&quot;", "\"").replace("&apos;", "'").replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&")
+}
+
+/// One of `parseDOCX(buffer).paragraphs`: the raw XML of a `w:p`.
+pub struct Paragraph { pub xml: str }
+
+/// One of `paragraph.runs`. A missing property is `.None` or `false`.
+pub struct Run {
+    pub font: Option<str>, pub color: Option<str>, pub bold: bool, pub italic: bool, pub strike: bool,
+    pub font_size: Option<i64>, pub text: Option<str>,
+}
+
+/// `parseDOCX(buffer).paragraphs`.
+pub fn Docx.paragraphs(d: Docx) -> Vec<Paragraph> fails { Problem } { find_paragraphs(d.document()?)? }
+
+/// `findParagraphs(xml)`.
+pub fn find_paragraphs(text: str) -> Vec<Paragraph> fails { Problem } {
+    matches(text, r"<w:p\b[^>]*>[\s\S]*?</w:p>")?.map { x => Paragraph { xml: x.clone() } }
+}
+
+pub fn Paragraph.text(p: Paragraph) -> str fails { Problem } {
+    decode_entities(std.text.join(groups(p.xml, r"<w:t[^>]*>(.*?)</w:t>", 1)?, ""))
+}
+
+pub fn Paragraph.alignment(p: Paragraph) -> Option<str> fails { Problem } { capture(p.xml, "<w:jc w:val=\"([^\"]+)\"")? }
+
+pub fn Paragraph.spacing_before(p: Paragraph) -> Option<i64> fails { Problem } {
+    int_of(capture(p.xml, "<w:spacing[^>]*w:before=\"([^\"]+)\"")?)
+}
+
+pub fn Paragraph.spacing_after(p: Paragraph) -> Option<i64> fails { Problem } {
+    int_of(capture(p.xml, "<w:spacing[^>]*w:after=\"([^\"]+)\"")?)
+}
+
+priv fn int_of(s: Option<str>) -> Option<i64> {
+    match s { .Some(t) => try std.num.parse_i64(t), .None => .None }
+}
+
+pub fn Paragraph.runs(p: Paragraph) -> Vec<Run> fails { Problem } {
+    let out: Vec<Run> = []
+    for x in groups(p.xml, r"<w:r\b[^>]*>([\s\S]*?)</w:r>", 1)? {
+        out.push(Run {
+            font: capture(x, "<w:rFonts[^>]*w:ascii=\"([^\"]+)\"")?,
+            color: capture(x, "<w:color w:val=\"([^\"]+)\"")?,
+            bold: x.contains("<w:b />") || x.contains("<w:b/>"),
+            italic: x.contains("<w:i />") || x.contains("<w:i/>"),
+            strike: x.contains("<w:strike ") || x.contains("<w:strike/>"),
+            font_size: int_of(capture(x, "<w:sz w:val=\"([^\"]+)\"")?),
+            text: match capture(x, "<w:t[^>]*>(.*?)</w:t>")? { .Some(t) => .Some(decode_entities(t)), .None => .None },
+        })
+    }
+    out
+}

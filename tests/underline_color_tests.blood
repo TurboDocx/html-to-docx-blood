@@ -1,0 +1,38 @@
+/// Ported from reference/tests/underline-color.test.js.
+namespace html_to_docx.underline_color
+
+priv const SUITE: str = "underline-color"
+
+priv fn underlines(body: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    html_to_docx.support.matches(d.document()?, r"<w:u\b[^>]*/>")?
+}
+
+test "underline-color:20 an underline the CSS gives no colour is drawn in the text colour" {
+    provide { std.sys.Host } {
+        let found = underlines("<p><span style=\"color: #FFFFFF; text-decoration: underline\">A1</span></p>")?
+        assert found.len() == 1
+        assert found[0].contains("w:val=\"single\"")
+        assert !found[0].contains("w:color")
+        html_to_docx.support.ran(SUITE, 20)
+    }
+}
+
+test "underline-color:29 underline and strike-through together name no colour either" {
+    provide { std.sys.Host } {
+        let found = underlines("<p><span style=\"color: #C0392B; text-decoration: underline line-through\">both</span></p>")?
+        assert found.len() == 1
+        assert !found[0].contains("w:color")
+        html_to_docx.support.ran(SUITE, 29)
+    }
+}
+
+test "underline-color:37 a colour the CSS names is kept" {
+    provide { std.sys.Host } {
+        let found = underlines("<p><span style=\"text-decoration: underline; text-decoration-color: #2E86C1\">blue line</span></p>")?
+        assert found.len() == 1
+        assert found[0].contains("w:color=\"2E86C1\"")
+        html_to_docx.support.ran(SUITE, 37)
+    }
+}
