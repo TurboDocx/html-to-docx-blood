@@ -134,65 +134,65 @@
   {
    "line": 109,
    "name": "container styles in LibreOffice \"bare text\" looks as it does in a browser",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   }
  ],
  "libreoffice-east-asian-fonts": [
   {
    "line": 117,
    "name": "East Asian fonts in LibreOffice browserLayout: a heading sets the font of 标题",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   },
   {
    "line": 124,
    "name": "East Asian fonts in LibreOffice default options: a heading leaves the East Asian font of 标题 alone",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   },
   {
    "line": 134,
    "name": "East Asian fonts in LibreOffice text without a font of its own keeps the document font",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   }
  ],
  "libreoffice-math": [
   {
    "line": 91,
    "name": "equations in LibreOffice the header equation is a real equation with a fraction",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   },
   {
    "line": 98,
    "name": "equations in LibreOffice the text around an equation stays in its paragraph",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   },
   {
    "line": 105,
    "name": "equations in LibreOffice there are no equations without a converter",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   }
  ],
  "libreoffice-render": [
   {
    "line": 94,
    "name": "LibreOffice render should convert a document using all four features to a PDF with a red header band",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   }
  ],
  "libreoffice-wrap-render": [
   {
    "line": 171,
    "name": "LibreOffice render: pictures and tables against their text draws the wrapped picture at the column edge, the text beside it",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   },
   {
    "line": 186,
    "name": "LibreOffice render: pictures and tables against their text draws the picture behind the text at its spot on the page",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   },
   {
    "line": 196,
    "name": "LibreOffice render: pictures and tables against their text draws the wrapped table at the right margin",
-   "reason": "Renders with LibreOffice, and is optional in the JavaScript suite too. To port once the converter writes documents."
+   "reason": "Renders with LibreOffice. tools/mirror/run.mjs runs the JavaScript test itself on the port."
   }
  ],
  "page-options": [

@@ -1,0 +1,31 @@
+# Opens an issue when html-to-docx has tests that this port does not mirror yet.
+name: Watch html-to-docx
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          report="$RUNNER_TEMP/report.md"
+          if node tools/mirror/lockstep.mjs > "$report" 2>&1; then cat "$report"; exit 0; fi
+          cat "$report"
+          title="Port the changes of html-to-docx"
+          number=$(gh issue list --repo "$REPO" --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then gh issue edit "$number" --repo "$REPO" --body-file "$report"
+          else gh issue create --repo "$REPO" --title "$title" --body-file "$report"; fi

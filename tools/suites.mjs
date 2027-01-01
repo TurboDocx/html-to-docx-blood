@@ -39,3 +39,10 @@ export const recordings = (suite) => {
   try { return { file, ...JSON.parse(readZip(file, 'index.json').toString('utf8')) }; }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 };
+
+// These read a regular expression that a JavaScript module exports. The port has a scanner in its place, so they can pass
+// on the recordings only. tests/values_tests.blood checks the scanners on the same values.
+export const ONLY_JAVASCRIPT = new Set([
+  'lengths:395 unit conversions gives the fallback font for a missing font-family',
+  'option-and-text-values:88 long values %s is read as before',
+]);

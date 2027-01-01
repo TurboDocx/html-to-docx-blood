@@ -1,0 +1,69 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fidelity:
+    name: Same bytes as html-to-docx
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/blood
+      - run: blood check --all-errors
+      - run: blood test html_to_docx.golden --timeout 900
+
+  tests:
+    name: Ported tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: ./.github/actions/blood
+      - run: node tools/ported.mjs
+
+  original-tests:
+    name: html-to-docx's own tests, LibreOffice too
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: ./.github/actions/blood
+      - run: sudo apt-get install -y -qq --no-install-recommends libreoffice-writer libreoffice-math ghostscript
+      - run: node tools/mirror/run.mjs
+
+  lockstep:
+    name: In step with html-to-docx
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: ./.github/actions/blood
+      - run: node tools/mirror/lockstep.mjs
+      - if: always()
+        run: node tools/mirror/shared.mjs
+      - name: Random documents
+        if: always()
+        env:
+          SEED: ${{ github.run_id }}
+        run: node tools/mirror/random.mjs "$SEED"
