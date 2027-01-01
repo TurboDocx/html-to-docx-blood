@@ -1,4 +1,4 @@
-/// A port of htmlparser2 10.0.0 (MIT, Copyright 2010-2024 Felix Böhm and contributors), its
+/// A port of htmlparser2 10.0.0 (MIT, Copyright 2010, 2011 Chris Winberry), its
 /// `Tokenizer.js` and `Parser.js`, together with `DomHandler` of domhandler 5.0.3 (BSD-2-Clause,
 /// Copyright (c) Felix Böhm), used as `src/helpers/html-parser.js` uses them: `lowerCaseAttributeNames: false`,
 /// `decodeEntities: false`, and one `parseComplete` call with the whole text.

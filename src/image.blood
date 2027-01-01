@@ -436,3 +436,27 @@ pub fn download_image_to_base64(
     if answer.body.is_empty() { fail failed("Empty response data received") }
     std.enc.base64_str(answer.body, .Standard)
 }
+
+/// What `measureImage` gives, as the object that the original passes on.
+pub fn measurement_val(mut h: html_to_docx.js.Heap, m: html_to_docx.probe_image_size.Measurement) -> html_to_docx.js.Val {
+    let out = h.object()
+    h.set(out, "width", .Num(m.width))
+    h.set(out, "height", .Num(m.height))
+    h.set(out, "type", .Str(m.kind.clone()))
+    h.set(out, "mime", .Str(m.mime.clone()))
+    h.set(out, "wUnits", .Str(m.w_units.clone()))
+    h.set(out, "hUnits", .Str(m.h_units.clone()))
+    if m.include_variants {
+        let list: Vec<html_to_docx.js.Val> = []
+        for v in m.variants {
+            let item = h.object()
+            h.set(item, "width", .Num(v.width))
+            h.set(item, "height", .Num(v.height))
+            list.push(item)
+        }
+        let value = h.list(list)
+        h.set(out, "variants", value)
+    }
+    if m.orientation is .Some(o) { h.set(out, "orientation", .Num(o.to_f64())) }
+    out
+}

@@ -1,29 +1,6 @@
 /// The recorded calls of src/utils/image.js. See internal_tests.blood.
 namespace html_to_docx.support
 
-priv fn measurement_val(mut h: html_to_docx.js.Heap, m: html_to_docx.probe_image_size.Measurement) -> html_to_docx.js.Val {
-    let out = h.object()
-    h.set(out, "width", .Num(m.width))
-    h.set(out, "height", .Num(m.height))
-    h.set(out, "type", .Str(m.kind.clone()))
-    h.set(out, "mime", .Str(m.mime.clone()))
-    h.set(out, "wUnits", .Str(m.w_units.clone()))
-    h.set(out, "hUnits", .Str(m.h_units.clone()))
-    if m.include_variants {
-        let list: Vec<html_to_docx.js.Val> = []
-        for v in m.variants {
-            let item = h.object()
-            h.set(item, "width", .Num(v.width))
-            h.set(item, "height", .Num(v.height))
-            list.push(item)
-        }
-        let value = h.list(list)
-        h.set(out, "variants", value)
-    }
-    if m.orientation is .Some(o) { h.set(out, "orientation", .Num(o.to_f64())) }
-    out
-}
-
 /// A MIME type, or `false`.
 priv fn kind_called(kind: Option<str>) -> Called {
     match kind { .Some(k) => Called { out: text_value(k) }, .None => Called { out: .Bool { value: false } } }
@@ -91,7 +68,7 @@ pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_doc
             match html_to_docx.image.measure_image(bytes) {
                 .Some(m) => {
                     let out_h = html_to_docx.js.Heap.new()
-                    let out = measurement_val(mut out_h, m)
+                    let out = html_to_docx.image.measurement_val(mut out_h, m)
                     Called { out: val_out(out_h, out) }
                 },
                 .None => Called { out: .Null },

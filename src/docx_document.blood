@@ -295,7 +295,7 @@ pub fn Docx.create_media_file(mut d: Docx, data_url: str) -> MediaFile needs { h
     let slash = parsed.mime_type.find("/") catch { _ => parsed.mime_type.len() }
     let after = if slash < parsed.mime_type.len() { parsed.mime_type[slash + 1..parsed.mime_type.len()].clone() } else { "octet-stream" }
     let extension = if after == "octet-stream" { "png" } else { after }
-    let content = html_to_docx.image.buffer_from_base64(base64)
+    let content = html_to_docx.image.bytes_from_base64(base64)
     let handling = d.heap.get(d.get("imageProcessing"), "svgHandling")
     if html_to_docx.image.is_svg(.Str(parsed.mime_type.clone())) {
         extension = "svg"
@@ -320,7 +320,7 @@ priv fn Docx.rasterize(mut d: Docx, base64: str, width: f64, height: f64) -> Res
     let options = d.heap.object()
     d.heap.set(options, "width", .Num(width))
     d.heap.set(options, "height", .Num(height))
-    .Ok(html_to_docx.image.convert_svg_to_png(mut d.heap, .Text { value: base64.clone() }, options) catch {
+    .Ok(html_to_docx.image.convert_svg_to_png(d.heap, .Text { value: base64.clone() }, options) catch {
         html_to_docx.Error.Failed { message } => return .Err(message.clone()),
         _ => return .Err("not implemented"),
     })

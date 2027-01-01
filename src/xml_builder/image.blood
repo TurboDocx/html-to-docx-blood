@@ -396,7 +396,7 @@ pub fn process_image_source(
             return .Null
         },
     }
-    let image_buffer = html_to_docx.image.buffer_from_base64(decoded)
+    let image_buffer = html_to_docx.image.bytes_from_base64(decoded)
     if image_buffer.len() == 0 {
         d.log("warn", "[${log_context}] Empty image buffer for: ${d.heap.text(image_source)}")
         return .Null

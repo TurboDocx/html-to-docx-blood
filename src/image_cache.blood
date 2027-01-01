@@ -171,6 +171,10 @@ priv fn js_min(a: f64, b: f64) -> f64 {
     if a <= b { a } else { b }
 }
 
+priv fn try_download(mut d: html_to_docx.docx_document.Docx, url: str, timeout_ms: u64, max_bytes: u64, allow_private: bool, attempt: u64) -> Result<str, html_to_docx.Error> needs { html_to_docx.Host } {
+    .Ok(html_to_docx.image.download_image_to_base64(url, timeout_ms, max_bytes, allow_private, attempt, mut d.requests) catch { e => return .Err(e) })
+}
+
 /// `downloadAndCacheImage(docxDocumentInstance, imageSource, options)`: a data URL, or nothing.
 pub fn download_and_cache_image(
     mut d: html_to_docx.docx_document.Docx,
@@ -229,13 +233,7 @@ pub fn download_and_cache_image(
         let max_size_bytes = js_max(1024.0, max_size)
         let allow_private = is_private_network_allowed(d, options.clone())
 
-        let downloaded = html_to_docx.image.download_image_to_base64_result(
-            image_source.clone(),
-            safe_u64(timeout_ms),
-            safe_u64(max_size_bytes),
-            allow_private,
-            mut d.requests,
-        )
+        let downloaded: Result<str, html_to_docx.Error> = try_download(mut d, image_source, safe_u64(timeout_ms), safe_u64(max_size_bytes), allow_private, attempt)
         match downloaded {
             .Ok(base64) => {
                 base64_string = .Some(base64.clone())
@@ -274,7 +272,7 @@ pub fn download_and_cache_image(
     }
     if success {
         let base64 = match base64_string { .Some(value) => value, .None => "" }
-        let mime_type = match html_to_docx.image.get_mime_type_result(image_source.clone(), base64.clone())? {
+        let mime_type = match html_to_docx.image.get_mime_type(image_source.clone(), base64.clone())? {
             .Some(kind) => kind,
             .None => "false".clone(),
         }

@@ -70,7 +70,7 @@ pub fn convert(input: Input) -> Converted needs { Host } fails { Error } {
     let now = iso(Host.now_ms())
     let h = html_to_docx.js.Heap.new()
     let given = html_to_docx.js.from_json(mut h, input.options)
-    let options = html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, given, now)
+    let options = html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, given, now)?
     let keep_math = h.get(h.get(options, "math"), "converter") is .Function
     let html = html_to_docx.js.from_json(mut h, input.html)
     let header = html_to_docx.js.from_json(mut h, input.header)
