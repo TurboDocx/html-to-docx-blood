@@ -545,9 +545,7 @@ pub fn build_row_span_cell(mut d: html_to_docx.docx_document.Docx, row_span_map:
             } else if key == "border-top-color" {
                 let fixed = apply_border_color(d.heap, value.clone())
                 d.heap.set(tcb_group(mut d.heap, border.clone(), "colors"), "top", fixed)
-            } else if key == "border-bottom-color" {
-                let fixed = apply_border_color(d.heap, value.clone())
-                d.heap.set(tcb_group(mut d.heap, border.clone(), "colors"), "bottom", fixed)
+                // The original has no case for border-bottom-color.
             } else if key == "border-style" {
                 let stroke = border_style_parser(d.heap, value.clone())
                 d.heap.set(border.clone(), "strokes", set_up_directional_border_stroke(mut d.heap, stroke))

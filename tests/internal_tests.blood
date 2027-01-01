@@ -106,7 +106,8 @@ pub fn val_out(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> std.json.Valu
                 let pairs: buf<std.json.Value> = std.buf.new()
                 for key in h.keys(v) {
                     let pair: buf<std.json.Value> = std.buf.new()
-                    pair.push(.Number { value: std.json.Number { text: key.clone() } })
+                    let n = html_to_docx.js.text_number(key)
+                    pair.push(if n == n { .Number { value: std.json.Number { text: key.clone() } } } else { .Str { value: key.clone() } })
                     pair.push(val_out(h, h.get(v, key)))
                     pairs.push(.List { items: pair })
                 }

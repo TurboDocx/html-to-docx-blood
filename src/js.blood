@@ -443,7 +443,7 @@ priv fn is_case_ignorable(c: u32) -> bool {
 
 // ---------------------------------------------------------------- JSON
 
-/// The value of an `html_to_docx.Input`, with its `$undefined`, `$date`, `$number` and `$function`.
+/// The value of an `html_to_docx.Input`, with its `$undefined`, `$date`, `$number`, `$String` (a `String` object) and `$function`.
 pub fn from_json(mut h: Heap, v: std.json.Value) -> Val {
     match v {
         .Null => .Null,
@@ -463,6 +463,7 @@ pub fn from_json(mut h: Heap, v: std.json.Value) -> Val {
                     "$$function" => return .Function,
                     "$$number" => return .Num(text_number(text)),
                     "$$date" => return .Date(text),
+                    "$$String" => return .Str(text),
                     _ => {}
                 }
             }

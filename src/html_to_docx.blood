@@ -52,6 +52,7 @@ pub service Host {
     /// `<host> is on a private network (see imageProcessing.allowPrivateNetwork)` or `Network error: <why>`.
     fn download(request: Request, attempt: u64) -> Download fails { Error }
     /// Draws an SVG as a PNG at `density` dots per inch. A missing side keeps the picture's proportions.
+    /// A host that cannot draw fails with `Sharp is not installed`, and the document holds the SVG itself.
     fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Error }
     /// Turns one MathML equation into OMML (the `math.converter` option).
     fn math(mathml: str, display: bool) -> std.json.Value fails { Error }

@@ -208,13 +208,16 @@ priv fn download_failure(case: std.json.Value, url: str, error: str) -> str {
 
 priv fn replay_raster(g: Golden, case: std.json.Value, svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Problem } {
     let fetches = field(case, "fetches")?
+    // Some recordings were made without sharp: they have no raster at all.
+    let drawn = false
     for i in 0..fetches.len() {
         let f = fetches.at(i) catch { _ => fail problem("bad raster") }
         if f.get_view("raster") is .None { continue }
+        drawn = true
         if field(f, "width")?.as_u64() != width || field(f, "height")?.as_u64() != height || field(f, "density")?.as_u64() != .Some(density) { continue }
         if g.blob(str_field(f, "raster")?)?.view_of() == svg { return g.blob(str_field(f, "png")?)? }
     }
-    fail problem("v1.25.0 never rasterized this SVG at this size")
+    fail problem(if drawn { "v1.25.0 never rasterized this SVG at this size" } else { "Sharp is not installed" })
 }
 
 priv fn replay_math(case: std.json.Value, mathml: str, display: bool) -> std.json.Value fails { Problem } {

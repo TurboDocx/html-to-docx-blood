@@ -78,7 +78,7 @@ priv fn tb_capitalize_words_browser(text: str) -> str {
         let d = std.text.decode_char(text, at)
         let c: u32 = d.c
         if at == 0 && tb_is_letter(d.c) {
-            out.push(std.text.upper(text[at..at + d.len]))
+            out.push(html_to_docx.js.upper(text[at..at + d.len]))
             at += d.len
             continue
         }
@@ -87,7 +87,7 @@ priv fn tb_capitalize_words_browser(text: str) -> str {
             let nxt = std.text.decode_char(text, next_at)
             if tb_is_letter(nxt.c) {
                 out.push(text[at..next_at])
-                out.push(std.text.upper(text[next_at..next_at + nxt.len]))
+                out.push(html_to_docx.js.upper(text[next_at..next_at + nxt.len]))
                 at = next_at + nxt.len
                 continue
             }
@@ -210,8 +210,8 @@ pub fn layout_of(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_do
 pub fn transform_text(h: html_to_docx.js.Heap, text: str, transformation: html_to_docx.js.Val, options: html_to_docx.js.Val) -> str {
     let browser_layout = h.get(options, "browserLayout").truthy()
     match transformation.as_str() ?? "" {
-        "uppercase" => std.text.upper(text),
-        "lowercase" => std.text.lower(text),
+        "uppercase" => html_to_docx.js.upper(text),
+        "lowercase" => html_to_docx.js.lower(text),
         "capitalize" => if !browser_layout { tb_capitalize_ascii_words(text) } else { tb_capitalize_words_browser(text) },
         _ => text.clone(),
     }

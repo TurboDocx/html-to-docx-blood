@@ -51,3 +51,13 @@ pub fn Bench.written(mut b: Bench, given: html_to_docx.js.Val, at: html_to_docx.
     let text = b.d.xml.to_string(at)?
     b.d.heap.set(given, "$$xml", .Str(text))
 }
+
+/// Takes the object as the document, with the pictures in its `_imageCache`.
+pub fn Bench.load_image_cache(mut b: Bench, this: html_to_docx.js.Val) {
+    b.d.this = this.clone()
+    let cache = b.d.heap.get(this, "_imageCache")
+    for url in b.d.heap.keys(cache) {
+        let data = b.d.heap.get(cache, url)
+        b.d.image_cache.insert(url.clone(), if data is .Str(uri) { uri.clone() } else { "FAILED" })
+    }
+}

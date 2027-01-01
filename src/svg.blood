@@ -140,23 +140,17 @@ priv fn width_truthy(value: Option<f64>) -> bool {
     }
 }
 
-/// `String.prototype.substring(0, 200)`: UTF-16 units; a cut surrogate becomes replacement.
+/// `text.substring(0, limit)`, in UTF-16 units. Half a character is left out.
 priv fn substring_utf16(text: str, limit: u64) -> str {
-    let out = std.text.Builder.with_capacity(text.len())
     let units: u64 = 0
     let at: u64 = 0
     while at < text.len() {
         let d = std.text.decode_char(text, at)
-        let width: u64 = if d.c > 65535 { 2 } else { 1 }
-        if units + width > limit {
-            let _ = out.push_scalar(0xfffd)
-            break
-        }
-        out.push_char(d.c)
-        units += width
+        units += if d.c > 65535 { 2 } else { 1 }
+        if units > limit { break }
         at += d.len
     }
-    out.finish()
+    text[0..at].clone()
 }
 
 priv fn error_display(e: html_to_docx.Error) -> str {
@@ -212,8 +206,8 @@ priv fn build_svg_element_checked(mut d: html_to_docx.docx_document.Docx, v_node
     if svg_sanitization {
         let warnings = html_to_docx.svg_sanitizer.validate_svg_string(.Str { value: svg_string.clone() })
         if !warnings.is_empty() && verbose_logging {
-            let comma = ","
-            d.log("warn", "[SVG] Validation warnings: ${std.text.join(warnings, comma)}")
+            let quoted = [std.json.encode(std.json.Value.Str { value: warning.clone() }) for warning in warnings]
+            d.log("warn", "[SVG] Validation warnings: [${std.text.join(quoted, ",")}]")
         }
     }
 

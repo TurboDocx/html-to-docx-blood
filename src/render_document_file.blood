@@ -72,6 +72,17 @@ pub fn get_image_cache_stats(mut d: html_to_docx.docx_document.Docx) -> html_to_
     out
 }
 
+/// `clearImageCache(docxDocumentInstance)`: how many pictures it forgot.
+pub fn clear_image_cache(mut d: html_to_docx.docx_document.Docx) -> f64 {
+    let size = d.image_cache.len().to_f64()
+    d.image_cache = std.OrderedMap.new()
+    d.image_cache_size = 0
+    let stats = d.heap.object()
+    for key in ["totalAttempts", "successAfterRetry", "finalFailures"] { d.heap.set(stats, key, .Num(0.0)) }
+    d.set("_retryStats", stats)
+    size
+}
+
 // ---------------------------------------------------------------- lists
 
 pub fn without_list_container_styles(mut h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val {
@@ -618,8 +629,12 @@ pub fn render_document_file(mut d: html_to_docx.docx_document.Docx) -> html_to_d
     for key in ["totalAttempts", "successAfterRetry", "finalFailures"] { d.heap.set(stats, key, .Num(0.0)) }
     d.set("_retryStats", stats)
     if is_verbose {
-        let entries = d.heap.text(d.heap.get(options, "maxCacheEntries"))
-        let megabytes = html_to_docx.js.number_text(html_to_docx.js.round(d.heap.number(d.heap.get(options, "maxCacheSize")) / 1024.0 / 1024.0))
+        let now = d.now.clone()
+        let defaults = html_to_docx.constants.default_document_options(mut d.heap, now)
+        let standard = d.heap.get(defaults, "imageProcessing")
+        let entries = d.heap.text(html_to_docx.docx_document.either(d.heap.get(options, "maxCacheEntries"), d.heap.get(standard, "maxCacheEntries")))
+        let size = d.heap.number(html_to_docx.docx_document.either(d.heap.get(options, "maxCacheSize"), d.heap.get(standard, "maxCacheSize")))
+        let megabytes = html_to_docx.js.number_text(html_to_docx.js.round(size / 1024.0 / 1024.0))
         d.log("log", "[CACHE] Initialized LRU cache: $entries entries, ${megabytes}MB max")
     }
 
@@ -627,8 +642,9 @@ pub fn render_document_file(mut d: html_to_docx.docx_document.Docx) -> html_to_d
     html_to_docx.xml_builder.reset_span_allowance(mut d.heap, this)
     let parser_options = d.get("parserOptions")
     let html = d.get("htmlString")
-    let tree = if html is .Str(text) { html_to_docx.html_parser.convert_html(mut d.heap, parser_options, text)? } else { html_to_docx.js.Val.Null }
-    if !tree.truthy() { fail .Failed { message: "Failed to convert HTML to VDOM tree. No VTree generated." } }
+    // What is no text makes an empty document.
+    let text = if html is .Str(given) { given.clone() } else { "" }
+    let tree = html_to_docx.html_parser.convert_html(mut d.heap, parser_options, text)?
     // Every element at the top has a style object.
     let top: Vec<html_to_docx.js.Val> = if tree is .List(_) { d.heap.items(tree) } else { [tree.clone()] }
     for node in top {
@@ -644,10 +660,13 @@ pub fn render_document_file(mut d: html_to_docx.docx_document.Docx) -> html_to_d
     fragment
 }
 
-/// As `console.log` shows the object.
 priv fn log_cache_statistics(mut d: html_to_docx.docx_document.Docx) {
     let stats = get_image_cache_stats(mut d)
     let retries = d.heap.get(stats, "retryStats")
-    if d.heap.number(d.heap.get(stats, "size")) == 0.0 && d.heap.number(d.heap.get(retries, "totalAttempts")) == 0.0 { return }
-    d.log("log", "[CACHE] Image processing statistics: [object Object]")
+    let size = d.heap.number(d.heap.get(stats, "size"))
+    if size == 0.0 && d.heap.number(d.heap.get(retries, "totalAttempts")) == 0.0 { return }
+    let ratio = if size > 1.0 { "Cache prevented duplicate downloads" } else { "No duplicates found" }
+    let counts = "\"totalImages\":${d.heap.text(d.heap.get(stats, "size"))},\"successful\":${d.heap.text(d.heap.get(stats, "successCount"))},\"failed\":${d.heap.text(d.heap.get(stats, "failureCount"))},\"cacheHitRatio\":\"$ratio\""
+    let tried = "\"totalAttempts\":${d.heap.text(d.heap.get(retries, "totalAttempts"))},\"successAfterRetry\":${d.heap.text(d.heap.get(retries, "successAfterRetry"))},\"finalFailures\":${d.heap.text(d.heap.get(retries, "finalFailures"))}"
+    d.log("log", "[CACHE] Image processing statistics: {$counts,\"retries\":{$tried}}")
 }

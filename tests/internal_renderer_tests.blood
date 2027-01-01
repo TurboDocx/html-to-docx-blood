@@ -9,7 +9,15 @@ pub fn call_renderer(name: str, args: std.json.Value) -> Called needs { html_to_
     let node = if b.field("vNode") is .Undefined { b.field("listNode") } else { b.field("vNode") }
     let none: html_to_docx.js.Val = .Undefined
     match name {
-        "helpers/render-document-file.getImageCacheStats" => { let v = html_to_docx.render_document_file.get_image_cache_stats(mut b.d); b.value(v, args) }
+        "helpers/render-document-file.clearImageCache" => {
+            b.load_image_cache(a)
+            if !b.d.heap.get(a, "_imageCache").truthy() { return b.value(.Num(0.0), args) }
+            let size = html_to_docx.render_document_file.clear_image_cache(mut b.d)
+            let empty = b.d.heap.instance(.Map)
+            b.d.heap.set(a, "_imageCache", empty)
+            b.value(.Num(size), args)
+        }
+        "helpers/render-document-file.getImageCacheStats" => { b.load_image_cache(a); let v = html_to_docx.render_document_file.get_image_cache_stats(mut b.d); b.value(v, args) }
         "helpers/render-document-file.withoutListContainerStyles" => { let v = html_to_docx.render_document_file.without_list_container_styles(mut b.d.heap, a); b.value(v, args) }
         "helpers/render-document-file.listAttribute" => b.value(html_to_docx.render_document_file.list_attribute(b.d.heap, b.field("listNode"), b.d.heap.text(b.field("name"))), args),
         "helpers/render-document-file.isTrueAttribute" => b.value(.Bool(html_to_docx.render_document_file.is_true_attribute(a)), args),
