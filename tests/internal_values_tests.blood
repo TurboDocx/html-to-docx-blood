@@ -48,8 +48,9 @@ pub fn call_values(name: str, args: std.json.Value) -> Called needs { html_to_do
             }
             Called { out: val_out(h, .Num(html_to_docx.color_conversion.contrast_of(colors))) }
         }
-        "utils/options-utils.default" => Called { out: val_out(h, html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, a, "2027-01-01T00:00:00.000Z")) },
+        "utils/options-utils.default" => Called { out: val_out(h, html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, a, "2027-01-01T00:00:00.000Z")?) },
         "utils/style.pickInheritedStyles" => Called { out: val_out(h, html_to_docx.style.pick_inherited_styles(mut h, a)) },
+        "utils/style.hasNoValue" => Called { out: .Bool { value: html_to_docx.style.has_no_value(h.text(a)) } },
         "utils/style.applyInheritedStyles" => {
             let v_node = h.get(a, "vNode")
             let inherited = h.get(a, "inherited")

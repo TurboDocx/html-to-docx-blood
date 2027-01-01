@@ -219,17 +219,9 @@ priv fn exif_orientation(data: [u8]) -> (u8, u64) {
 }
 
 priv fn with_orientation(m: Measurement, orientation: u64) -> Measurement {
-    Measurement {
-        width: m.width,
-        height: m.height,
-        kind: m.kind.clone(),
-        mime: m.mime.clone(),
-        w_units: m.w_units.clone(),
-        h_units: m.h_units.clone(),
-        orientation: .Some(orientation),
-        variants: m.variants.clone(),
-        include_variants: m.include_variants,
-    }
+    let out = m.clone()
+    out.orientation = .Some(orientation)
+    out
 }
 
 // ---------------------------------------------------------------- jpeg
@@ -750,13 +742,13 @@ priv fn parse_ftyp(data: [u8], ftyp_size: u64) -> Option<FtypInfo> {
         let brand = latin1(data, g * 4, g * 4 + 4)
         if g == 0 {
             major = brand.clone()
-            if is_compatible_brand(brand.clone()) && !has_brand(brands.clone(), brand.clone()) { brands.push(brand.clone()) }
+            if is_compatible_brand(brand) && !has_brand(brands, brand) { brands.push(brand.clone()) }
         } else if g >= 2 {
-            if is_compatible_brand(brand.clone()) && !has_brand(brands.clone(), brand.clone()) { brands.push(brand.clone()) }
+            if is_compatible_brand(brand) && !has_brand(brands, brand) { brands.push(brand.clone()) }
         }
         g += 1
     }
-    if !has_brand(brands.clone(), "mif1") && !has_brand(brands.clone(), "msf1") && !has_brand(brands.clone(), "miaf") { return .None }
+    if !has_brand(brands, "mif1") && !has_brand(brands, "msf1") && !has_brand(brands, "miaf") { return .None }
     if major == "avif" || major == "avis" || major == "avio" {
         return .Some(FtypInfo { kind: "avif", mime: "image/avif" })
     }
@@ -766,10 +758,10 @@ priv fn parse_ftyp(data: [u8], ftyp_size: u64) -> Option<FtypInfo> {
     if major == "hevc" || major == "hevx" {
         return .Some(FtypInfo { kind: "heic", mime: "image/heic-sequence" })
     }
-    if has_brand(brands.clone(), "avif") || has_brand(brands.clone(), "avis") {
+    if has_brand(brands, "avif") || has_brand(brands, "avis") {
         return .Some(FtypInfo { kind: "avif", mime: "image/avif" })
     }
-    if has_brand(brands.clone(), "heic") || has_brand(brands.clone(), "heix") || has_brand(brands.clone(), "hevc") || has_brand(brands.clone(), "hevx") || has_brand(brands.clone(), "heis") {
+    if has_brand(brands, "heic") || has_brand(brands, "heix") || has_brand(brands, "hevc") || has_brand(brands, "hevx") || has_brand(brands, "heis") {
         if has_brand(brands, "msf1") {
             return .Some(FtypInfo { kind: "heif", mime: "image/heif-sequence" })
         }

@@ -65,9 +65,9 @@ pub fn fixup_color_code(color_code_string: str) -> str {
         return rgb_to_hex(channels[0], channels[1], channels[2])
     }
     if rgb_match(color_code_string) is .Some(parts) {
-        let red = html_to_docx.js.text_number(parts.red)
-        let green = html_to_docx.js.text_number(parts.green)
-        let blue = html_to_docx.js.text_number(parts.blue)
+        let red = parse_int(parts.red)
+        let green = parse_int(parts.green)
+        let blue = parse_int(parts.blue)
         return rgb_to_hex(red, green, blue)
     }
     if hsl_match(color_code_string) is .Some(parts) {
@@ -81,6 +81,13 @@ pub fn fixup_color_code(color_code_string: str) -> str {
         return hex3_to_hex(parts.red, parts.green, parts.blue)
     }
     "000000"
+}
+
+/// `parseInt` of digits and dots: what is before the first dot.
+priv fn parse_int(s: str) -> f64 {
+    let end: u64 = 0
+    while end < s.len() && s.byte(end) != 46u8 { end += 1 }
+    if end == 0 { std.f64.NAN } else { html_to_docx.js.text_number(s[0..end]) }
 }
 
 pub fn is_light_color(hex_color: str) -> bool {
@@ -253,32 +260,12 @@ priv fn parse_hex_int(s: str) -> f64 {
 
 // ---------------------------------------------------------------- pattern scans
 
-priv fn ascii_lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
-
 priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
 
 priv fn is_digit_or_dot(b: u8) -> bool { (b >= 48 && b <= 57) || b == 46 }
 
 priv fn is_hex_byte(b: u8) -> bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
-}
-
-priv fn match_ci_at(s: str, at: u64, word: str) -> bool {
-    if at + word.len() > s.len() { return false }
-    for k in 0..word.len() {
-        if ascii_lower(s.byte(at + k)) != word.byte(k) { return false }
-    }
-    true
-}
-
-priv fn skip_spaces_at(s: str, from: u64) -> u64 {
-    let i = from
-    while i < s.len() {
-        let d = std.text.decode_char(s, i)
-        if !html_to_docx.js.is_space(d.c) { break }
-        i += d.len
-    }
-    i
 }
 
 priv struct RgbParts { red: str, green: str, blue: str }
@@ -289,20 +276,20 @@ priv struct Hex3Parts { red: str, green: str, blue: str }
 priv fn rgb_match(s: str) -> Option<RgbParts> {
     let i: u64 = 0
     while i < s.len() {
-        if match_ci_at(s, i, "rgb(") {
+        if html_to_docx.js.word_at(s, i, "rgb(") {
             let p = i + 4
             let r_start = p
             while p < s.len() && is_digit(s.byte(p)) { p += 1 }
             if p > r_start && p < s.len() && s.byte(p) == 44u8 {
                 let red = s[r_start..p].clone()
                 p += 1
-                p = skip_spaces_at(s, p)
+                p = html_to_docx.js.skip_space(s, p)
                 let g_start = p
                 while p < s.len() && is_digit_or_dot(s.byte(p)) { p += 1 }
                 if p > g_start && p < s.len() && s.byte(p) == 44u8 {
                     let green = s[g_start..p].clone()
                     p += 1
-                    p = skip_spaces_at(s, p)
+                    p = html_to_docx.js.skip_space(s, p)
                     let b_start = p
                     while p < s.len() && is_digit_or_dot(s.byte(p)) { p += 1 }
                     if p > b_start && p < s.len() && s.byte(p) == 41u8 {
@@ -320,14 +307,14 @@ priv fn rgb_match(s: str) -> Option<RgbParts> {
 priv fn hsl_match(s: str) -> Option<HslParts> {
     let i: u64 = 0
     while i < s.len() {
-        if match_ci_at(s, i, "hsl(") {
+        if html_to_docx.js.word_at(s, i, "hsl(") {
             let p = i + 4
             let h_start = p
             while p < s.len() && is_digit(s.byte(p)) { p += 1 }
             if p > h_start && p < s.len() && s.byte(p) == 44u8 {
                 let hue = s[h_start..p].clone()
                 p += 1
-                p = skip_spaces_at(s, p)
+                p = html_to_docx.js.skip_space(s, p)
                 let ss_start = p
                 while p < s.len() && is_digit_or_dot(s.byte(p)) { p += 1 }
                 if p > ss_start && p < s.len() && s.byte(p) == 37u8 {
@@ -335,7 +322,7 @@ priv fn hsl_match(s: str) -> Option<HslParts> {
                     p += 1
                     if p < s.len() && s.byte(p) == 44u8 {
                         p += 1
-                        p = skip_spaces_at(s, p)
+                        p = html_to_docx.js.skip_space(s, p)
                         let l_start = p
                         while p < s.len() && is_digit_or_dot(s.byte(p)) { p += 1 }
                         if p > l_start && p < s.len() && s.byte(p) == 37u8 {

@@ -1,11 +1,32 @@
 /// The recorded calls of src/utils/image.js. See internal_tests.blood.
 namespace html_to_docx.support
 
-priv fn error_text(e: html_to_docx.Error) -> str {
-    match e {
-        .Failed { message } => message.clone(),
-        .NotImplemented => "NotImplemented",
+priv fn measurement_val(mut h: html_to_docx.js.Heap, m: html_to_docx.probe_image_size.Measurement) -> html_to_docx.js.Val {
+    let out = h.object()
+    h.set(out, "width", .Num(m.width))
+    h.set(out, "height", .Num(m.height))
+    h.set(out, "type", .Str(m.kind.clone()))
+    h.set(out, "mime", .Str(m.mime.clone()))
+    h.set(out, "wUnits", .Str(m.w_units.clone()))
+    h.set(out, "hUnits", .Str(m.h_units.clone()))
+    if m.include_variants {
+        let list: Vec<html_to_docx.js.Val> = []
+        for v in m.variants {
+            let item = h.object()
+            h.set(item, "width", .Num(v.width))
+            h.set(item, "height", .Num(v.height))
+            list.push(item)
+        }
+        let value = h.list(list)
+        h.set(out, "variants", value)
     }
+    if m.orientation is .Some(o) { h.set(out, "orientation", .Num(o.to_f64())) }
+    out
+}
+
+/// A MIME type, or `false`.
+priv fn kind_called(kind: Option<str>) -> Called {
+    match kind { .Some(k) => Called { out: text_value(k) }, .None => Called { out: .Bool { value: false } } }
 }
 
 priv fn number_arg(mut h: html_to_docx.js.Heap, args: std.json.Value, i: u64, fallback: u64) -> u64 {
@@ -24,12 +45,7 @@ pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_doc
     match name {
         "utils/image.guessMimeTypeFromBase64" => {
             let .Str(base64) = a else { fail .Failed { message: "Invalid character" } }
-            let outcome = html_to_docx.image.guess_mime_type_from_base64_result(base64)
-            match outcome {
-                .Ok(.Some(kind)) => Called { out: text_value(kind) },
-                .Ok(.None) => Called { out: .Bool { value: false } },
-                .Err(e) => Called { throws: .Some(error_text(e)) },
-            }
+            kind_called(html_to_docx.image.guess_mime_type_from_base64(base64)?)
         }
         "utils/image.getMimeType" => {
             let source = match a {
@@ -40,12 +56,7 @@ pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_doc
                 .Str(s) => if s.is_empty() { "" } else { s.clone() },
                 _ => "",
             }
-            let outcome = html_to_docx.image.get_mime_type_result(source, base64)
-            match outcome {
-                .Ok(.Some(kind)) => Called { out: text_value(kind) },
-                .Ok(.None) => Called { out: .Bool { value: false } },
-                .Err(e) => Called { throws: .Some(error_text(e)) },
-            }
+            kind_called(html_to_docx.image.get_mime_type(source, base64)?)
         }
         "utils/image.parseDataUrl" => {
             let .Str(url) = a else { return Called { out: .Null } }
@@ -80,7 +91,7 @@ pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_doc
             match html_to_docx.image.measure_image(bytes) {
                 .Some(m) => {
                     let out_h = html_to_docx.js.Heap.new()
-                    let out = html_to_docx.image.measurement_val(mut out_h, m)
+                    let out = measurement_val(mut out_h, m)
                     Called { out: val_out(out_h, out) }
                 },
                 .None => Called { out: .Null },
@@ -96,15 +107,10 @@ pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_doc
                 _ => .Invalid,
             }
             let options = arg(mut h, args, 1)
-            match html_to_docx.image.convert_svg_to_png_result(mut h, input, options) {
-                .Ok(bytes) => {
-                    let out_h = html_to_docx.js.Heap.new()
-                    let out = out_h.object()
-                    out_h.set(out, "$$bytes", html_to_docx.js.str_val(std.enc.base64_str(bytes, .Standard)))
-                    Called { out: val_out(out_h, out) }
-                },
-                .Err(e) => Called { throws: .Some(error_text(e)) },
-            }
+            let bytes = html_to_docx.image.convert_svg_to_png(h, input, options)?
+            let out = h.object()
+            h.set(out, "$$bytes", html_to_docx.js.str_val(std.enc.base64_str(bytes, .Standard)))
+            Called { out: val_out(h, out) }
         }
         "utils/image.buildImage" => {
             let b = bench(args)
@@ -125,11 +131,11 @@ pub fn call_image(name: str, args: std.json.Value) -> Called needs { html_to_doc
             let max_size = number_arg(mut h, args, 2, 10485760)
             let allow = arg(mut h, args, 3).truthy()
             let requests: Vec<html_to_docx.Request> = []
-            let outcome = html_to_docx.image.download_image_to_base64_result(url, timeout, max_size, allow, mut requests)
-            match outcome {
-                .Ok(value) => Called { out: text_value(value), requests },
-                .Err(e) => Called { throws: .Some(error_text(e)), requests },
+            let value = html_to_docx.image.download_image_to_base64(url, timeout, max_size, allow, 1, mut requests) catch {
+                html_to_docx.Error.Failed { message } => return Called { throws: .Some(message), requests },
+                e => fail e,
             }
+            Called { out: text_value(value), requests }
         }
         _ => fail .NotImplemented,
     }

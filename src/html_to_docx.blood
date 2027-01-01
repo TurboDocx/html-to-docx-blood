@@ -46,7 +46,9 @@ pub service Host {
     fn now_ms() -> i64
     /// The random part of the `n`th image's file name.
     fn media_id(n: u64) -> str
-    /// Downloads an image, within the request's limits; `attempt` counts from 1.
+    /// Downloads an image, within the request's limits; `attempt` counts from 1. Only status 200 is an answer.
+    /// The message of a failure is logged as it is: `Request timeout after 5000ms`, `HTTP 404: Not Found`,
+    /// `<host> is on a private network (see imageProcessing.allowPrivateNetwork)` or `Network error: <why>`.
     fn download(request: Request, attempt: u64) -> Download fails { Error }
     /// Draws an SVG as a PNG at `density` dots per inch. A missing side keeps the picture's proportions.
     fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Error }

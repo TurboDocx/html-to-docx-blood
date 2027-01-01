@@ -93,10 +93,24 @@ pub fn Heap.assign(mut h: Heap, to: Val, from: Val) {
     for key in h.keys(from) { let v = h.get(from, key); h.set(to, key, move v) }
 }
 
-/// `{ ...o }`: what it holds stays shared, and the copy has no class.
+/// `{ ...o }`: what it holds stays shared, and the copy has no class. An array or text gives its items.
 pub fn Heap.spread(mut h: Heap, o: Val) -> Val {
     let out = h.object()
     h.assign(out, o)
+    if o is .List(_) {
+        let items = h.items(o)
+        for i in 0..items.len() { h.set(out, "$i", items[i].clone()) }
+    }
+    if o is .Str(s) {
+        let at: u64 = 0
+        for c in s.chars() {
+            let u: u32 = c
+            let one = ""
+            one.push_char(c)
+            h.set(out, "$at", .Str(one))
+            at += if u > 65535 { 2 } else { 1 }
+        }
+    }
     out
 }
 
@@ -338,15 +352,28 @@ pub fn is_space(c: u32) -> bool {
     c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279
 }
 
-pub fn trim_start(s: str) -> str {
-    let at: u64 = 0
+/// Where the white space that starts at `from` ends.
+pub fn skip_space(s: str, from: u64) -> u64 {
+    let at = from
     while at < s.len() {
         let d = std.text.decode_char(s, at)
         if !is_space(d.c) { break }
         at += d.len
     }
-    s[at..s.len()].clone()
+    at
 }
+
+/// Whether `word`, in lower case ASCII, is in `s` at `at`, in any case: a pattern's letters with the `i` flag.
+pub fn word_at(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    for k in 0..word.len() {
+        let b = s.byte(at + k)
+        if (if b >= 65 && b <= 90 { b + 32 } else { b }) != word.byte(k) { return false }
+    }
+    true
+}
+
+pub fn trim_start(s: str) -> str { s[skip_space(s, 0)..s.len()].clone() }
 
 pub fn trim_end(s: str) -> str {
     let end = s.len()

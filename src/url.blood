@@ -9,8 +9,6 @@ pub fn is_valid_url(url_string: html_to_docx.js.Val) -> bool {
     }
 }
 
-priv fn ascii_lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
-
 priv fn word_byte(b: u8) -> bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b >= 97 && b <= 122 || b == 95
 }
@@ -36,24 +34,13 @@ priv fn text_has_url(text: str) -> bool {
 priv fn part_has_url(text: str, from: u64, to: u64) -> bool {
     let i = from
     while i < to {
-        if ascii_lower(text.byte(i)) == 104u8 && starts_with_at(text, i, to, "http") {
-            let after = i + 4
-            if after < to && ascii_lower(text.byte(after)) == 115u8 { after += 1 }
-            if starts_with_at(text, after, to, "://") {
-                return has_dot_word(text, i, to)
-            }
+        // No word holds white space, so none goes past `to`.
+        if html_to_docx.js.word_at(text, i, "http://") || html_to_docx.js.word_at(text, i, "https://") {
+            return has_dot_word(text, i, to)
         }
         i += 1
     }
     false
-}
-
-priv fn starts_with_at(text: str, at: u64, to: u64, word: str) -> bool {
-    if at + word.len() > to { return false }
-    for k in 0..word.len() {
-        if ascii_lower(text.byte(at + k)) != word.byte(k) { return false }
-    }
-    true
 }
 
 /// `/\.\w/` in `text[start..to]`.

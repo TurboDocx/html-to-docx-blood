@@ -176,7 +176,7 @@ priv fn replay_download(g: Golden, case: std.json.Value, url: str, attempt: u64)
         if (f.get_view("url") is .None) || str_field(f, "url")? != url { continue }
         seen += 1
         if seen < attempt { continue }
-        if f.get_view("error") is .Some(e) { fail problem(e.as_str() ?? "") }
+        if f.get_view("error") is .Some(e) { fail problem(download_failure(case, url, e.as_str() ?? "")) }
         let content_type = match f.get_view("headers") {
             .Some(h) => match h.get_view("content-type") { .Some(t) => t.as_str() ?? "", .None => "" },
             .None => "",
@@ -184,6 +184,24 @@ priv fn replay_download(g: Golden, case: std.json.Value, url: str, attempt: u64)
         return html_to_docx.Download { content_type, body: g.blob(str_field(f, "data")?)? }
     }
     fail problem("v1.25.0 never requested $url (attempt $attempt)")
+}
+
+/// The recording has the error axios threw; a Host gives what `downloadImageToBase64` made of it, which the
+/// recorded call threw or logged.
+priv fn download_failure(case: std.json.Value, url: str, error: str) -> str {
+    if case.get_view("throws") is .Some(t) { return t.as_str() ?? "" }
+    let logs = recorded_logs(case) catch { _ => return error.clone() }
+    for log in logs {
+        for start in [" failed for $url: ", "[ERROR] downloadAndCacheImage: Failed to convert URL to base64 after "] {
+            let at = log.message.find(start) catch { _ => continue }
+            let rest = log.message[at + start.len()..log.message.len()].clone()
+            if !start.starts_with("[ERROR]") { return rest }
+            let from = rest.find(" attempts: ") catch { _ => continue }
+            let to = rest.find(" - will skip duplicates") catch { _ => continue }
+            if from + 11 <= to { return rest[from + 11..to].clone() }
+        }
+    }
+    error.clone()
 }
 
 priv fn replay_raster(g: Golden, case: std.json.Value, svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Problem } {

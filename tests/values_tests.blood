@@ -194,3 +194,29 @@ test "applyInheritedStyles ignores inherited keys that are Object.prototype name
     let style = style_of(h, node)
     assert !h.has(style, "toString")
 }
+
+test "the channels of rgb() end at their first dot" {
+    assert html_to_docx.color_conversion.fixup_color_code("rgb(1,1.2.3,5)") == "010105"
+    assert html_to_docx.color_conversion.fixup_color_code("rgb(1,.5,2)") == "01NaN02"
+}
+
+priv fn option_error(mut h: html_to_docx.js.Heap, key: str, value: html_to_docx.js.Val) -> str {
+    let options = h.object()
+    h.set(options, key, value.clone())
+    let _done = html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, options, "") catch {
+        html_to_docx.Error.Failed { message } => return message.clone(),
+        _ => return "not implemented",
+    }
+    ""
+}
+
+test "a size in an array is an error, as in the original" {
+    let h = html_to_docx.js.Heap.new()
+    let size = h.list([.Str("12pt")])
+    assert option_error(mut h, "fontSize", size) == "fontSize.match is not a function"
+    let margins = h.object()
+    let top = h.list([.Str("10px")])
+    h.set(margins, "top", top)
+    assert option_error(mut h, "margins", margins) == "dimensioningObject[key].match is not a function"
+    assert option_error(mut h, "fontSize", .Str("12pt")) == ""
+}

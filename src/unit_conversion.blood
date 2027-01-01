@@ -16,17 +16,7 @@ pub fn cm_match(s: str) -> Option<str> { unit_match(s, "cm") }
 /// `/([\d.]{1,30})in/i`
 pub fn inch_match(s: str) -> Option<str> { unit_match(s, "in") }
 
-priv fn ascii_lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
-
 priv fn is_number_dot(b: u8) -> bool { (b >= 48 && b <= 57) || b == 46 }
-
-priv fn unit_at(s: str, at: u64, unit: str) -> bool {
-    if at + unit.len() > s.len() { return false }
-    for i in 0..unit.len() {
-        if ascii_lower(s.byte(at + i)) != unit.byte(i) { return false }
-    }
-    true
-}
 
 /// Leftmost match of `[\d.]{1,30}` followed by `unit`, case-insensitively. Each run of digits and dots
 /// has at most one candidate end, so this is one pass over the text.
@@ -38,7 +28,7 @@ priv fn unit_match(s: str, unit: str) -> Option<str> {
             while i < s.len() && is_number_dot(s.byte(i)) { i += 1 }
             let end = i
             let count = end - start
-            if unit_at(s, end, unit) {
+            if html_to_docx.js.word_at(s, end, unit) {
                 let from = if count > 30 { end - 30 } else { start }
                 return .Some(s[from..end].clone())
             }

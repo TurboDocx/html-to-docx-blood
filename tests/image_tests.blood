@@ -162,3 +162,80 @@ test "image checks: measureImage converts SVG units to pixels" {
         html_to_docx.support.ran("image-checks", 2, rows.len() + 1)
     }
 }
+
+/// Answers every download with five bytes and every drawing with what it was asked for.
+pub layer html_to_docx.Host.Echo(): html_to_docx.Host {
+    fn now_ms() -> i64 { 0 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        html_to_docx.Download { body: std.bytes.of_str("try-$attempt"), content_type: "" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        std.bytes.of_str("${width ?? 0}x${height ?? 0}@$density")
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } { fail .NotImplemented }
+}
+
+priv fn downloaded(url: str, max_size: u64, allow_private_network: bool) -> str {
+    provide { html_to_docx.Host.Echo() } {
+        let requests: Vec<html_to_docx.Request> = []
+        html_to_docx.image.download_image_to_base64(url, 100, max_size, allow_private_network, 2, mut requests) catch {
+            html_to_docx.Error.Failed { message } => message.clone(),
+            _ => "not implemented",
+        }
+    }
+}
+
+test "a download asks the Host only for http, https and data" {
+    let ok = "dHJ5LTI="
+    for url in ["http://a.b/c.png", "HTTPS://8.8.8.8/", " data:image/png;base64,AA"] { assert downloaded(url, 100, false) == ok }
+    for allow in [false, true] {
+        assert downloaded("file:///etc/passwd#http://a.b", 100, allow) == "protocol mismatch"
+        assert downloaded("ftp://a.b/c.png", 100, allow) == "Unsupported protocol ftp:"
+    }
+    assert downloaded("c.png", 100, false) == "Invalid image URL"
+    assert downloaded("c.png", 100, true) == "Invalid URL"
+    assert downloaded("http:/127.0.0.1/", 100, true) == "Invalid URL: missing \"//\" after protocol"
+}
+
+test "a download refuses every way to write a private address" {
+    for host in ["127.1", "0x7f000001", "2130706433", "0177.0.0.1", "u:p@10.0.0.1", "[::1]", "[::ffff:127.0.0.1]", "169.254.169.254", "LOCALHOST.", "a.localhost"] {
+        assert downloaded("http://$host/a.png", 100, false).contains(" is on a private network ")
+        assert downloaded("http://$host/a.png", 100, true) == "dHJ5LTI="
+    }
+}
+
+test "a download larger than the limit is refused" {
+    assert downloaded("http://a.b/", 5, false) == "dHJ5LTI="
+    assert downloaded("http://a.b/", 4, false) == "Network error: maxContentLength size of 4 exceeded"
+    assert downloaded("data:,hello", 4, false) == "maxContentLength size of 4 exceeded"
+}
+
+priv fn drawn(width: f64, density: f64) -> str {
+    provide { html_to_docx.Host.Echo() } {
+        let h = html_to_docx.js.Heap.new()
+        let options = h.object()
+        h.set(options, "width", .Num(width))
+        h.set(options, "density", .Num(density))
+        let png = html_to_docx.image.convert_svg_to_png(h, .Text { value: "<svg/>" }, options) catch {
+            html_to_docx.Error.Failed { message } => return message.clone(),
+            _ => return "not implemented",
+        }
+        std.text.from_utf8(png) ?? ""
+    }
+}
+
+test "sizes no picture can have are refused, and do not trap" {
+    assert drawn(20.0, 300.0) == "20x0@300"
+    assert drawn(1e23, 72.0) == "0x0@72"
+    assert drawn(-5.0, 72.0) == "Failed to convert SVG to PNG: Expected positive integer for width but received -5 of type number"
+    assert drawn(1.5, 72.0) == "Failed to convert SVG to PNG: Expected positive integer for width but received 1.5 of type number"
+    assert drawn(20.0, 1e300) == "Failed to convert SVG to PNG: Expected number between 1 and 100000 for density but received 1e+300 of type number"
+}
+
+test "sizes of an odd svg" {
+    let first = html_to_docx.image.parse_svg_dimensions("viewBox= x viewBox=\"0 0 10 20\"")
+    assert first.width == 300.0 && first.height == 150.0
+    let named = html_to_docx.image.parse_svg_dimensions("width=\"100constructor\" viewBox=\"0 0 10 20\"")
+    assert named.width == 10.0 && named.height == 20.0
+}
