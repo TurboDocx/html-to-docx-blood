@@ -1,0 +1,243 @@
+/// Ported from reference/tests/option-and-text-values.test.js.
+namespace html_to_docx.option_and_text_values
+
+priv const SUITE: str = "option-and-text-values"
+priv const MARKUP_JSON: str = r#"1\" x=\"2\"/><w:t>y</w:t><w:x y=\""#
+priv const BROWSER: str = r#"{"browserLayout": true}"#
+priv const XML_CHARS_OPTIONS: str = r#"{"header": true, "footer": true, "font": "A\u0001B"}"#
+priv const MATH_STUB: str = r#"{"math": {"converter": {"$function": true}}}"#
+
+/// `HTMLtoDOCX(html, null, options)`, parsed.
+priv fn convert(body: str, options: str, variant: u64 = 0) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?, variant)?
+}
+
+/// `partsOf(buffer)`: every .xml and .rels part, joined with a newline.
+priv fn parts_of(d: html_to_docx.support.Docx) -> str fails { html_to_docx.support.Problem } {
+    let texts: Vec<str> = []
+    for name in d.names() {
+        if !name.ends_with(".xml") && !name.ends_with(".rels") { continue }
+        texts.push(d.text(name)?)
+    }
+    std.text.join(texts, "\n")
+}
+
+/// The control characters XML does not allow.
+priv fn has_forbidden_xml_char(text: str) -> bool {
+    for c in text.chars() {
+        let u: u32 = c
+        if u <= 0x08 || u == 0x0B || u == 0x0C || (u >= 0x0E && u <= 0x1F) || u == 0xFFFE || u == 0xFFFF { return true }
+    }
+    false
+}
+
+priv fn next_at(text: str, needle: str, at: u64) -> Option<u64> {
+    let pos = text.find_from(needle, at) catch { _ => return .None }
+    .Some(pos)
+}
+
+/// The pattern of a recorded RegExp, `/([\d.]{1,30})px/i`, with its flags inline.
+priv fn regexp_pattern(v: std.json.Value) -> str fails { html_to_docx.support.Problem } {
+    let text = html_to_docx.support.str_field(v, "$$regexp")?
+    if !text.starts_with("/") { fail html_to_docx.support.Problem { message: "not a RegExp: $text" } }
+    let at = 1u64
+    let last = 0u64
+    let more = true
+    while more {
+        match next_at(text, "/", at) {
+            .Some(pos) => {
+                last = pos
+                at = pos + 1
+            }
+            .None => more = false,
+        }
+    }
+    let source = text[1..last].clone()
+    let flags = text[last + 1..text.len()].clone()
+    if flags.contains("i") { "(?i)${source}" } else { source }
+}
+
+/// `quickly(html, options)`: the conversion takes less than two seconds, and its parts.
+priv fn quickly(body: str, options: str, variant: u64 = 0) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let start = std.sync.wait_clock_ns()
+    let d = convert(body, options, variant)?
+    let elapsed_ms = (std.sync.wait_clock_ns() - start) / 1000000
+    assert elapsed_ms < 2000
+    parts_of(d)?
+}
+
+test "option-and-text-values:38 page options are written as text %s" {
+    provide { std.sys.Host } {
+        let body = "<div data-docx-section=\"0\"><p>a</p></div><p>b</p>"
+        let options: Vec<str> = [
+            "{\"orientation\": \"${MARKUP_JSON}\"}",
+            "{\"pageSize\": {\"width\": \"${MARKUP_JSON}\", \"height\": 15840}}",
+            "{\"pageSize\": {\"width\": 12240, \"height\": \"${MARKUP_JSON}\"}}",
+        ]
+        for side in ["top", "right", "bottom", "left", "header", "footer", "gutter"] {
+            options.push("{\"margins\": {\"${side}\": \"${MARKUP_JSON}\"}}")
+        }
+        options.push("{\"header\": true, \"headerType\": \"${MARKUP_JSON}\"}")
+        options.push("{\"footer\": true, \"footerType\": \"${MARKUP_JSON}\"}")
+        options.push("{\"header\": true, \"headerType\": \"${MARKUP_JSON}\", \"sections\": [{}]}")
+        for o in options.clone() {
+            let input = html_to_docx.support.html_bands(body, .Some("<p>h</p>".clone()), o, .Some("<p>f</p>".clone()))?
+            let d = html_to_docx.support.convert(SUITE, input)?
+            assert !parts_of(d)?.contains("<w:t>y</w:t>")
+        }
+        html_to_docx.support.ran(SUITE, 38, options.len())
+    }
+}
+
+test "option-and-text-values:51 characters XML does not allow are left out of %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "<p>a\u{0001}b\u{000B}&#2;&#x1F;\u{FFFF}c</p>",
+            "<p><a href=\"https://a.co/\u{0001}x\">abc</a></p>",
+            "<p style=\"font-family:A\u{0001}B\">abc</p>",
+            "<p>abc</p><img alt=\"a\u{0001}\" src=\"data:image/png;base64,iVBORw0KGgo=\">",
+        ]
+        for html in rows.clone() {
+            let input = html_to_docx.support.html_bands(html, .Some(html.clone()), XML_CHARS_OPTIONS, .Some(html.clone()))?
+            let xml = parts_of(html_to_docx.support.convert(SUITE, input)?)?
+            assert !has_forbidden_xml_char(xml)
+            assert html_to_docx.support.is_match(xml, "abc")?
+        }
+        html_to_docx.support.ran(SUITE, 51, rows.len())
+    }
+}
+
+test "option-and-text-values:59 characters XML does not allow tabs, line ends and characters outside the basic plane stay" {
+    provide { std.sys.Host } {
+        let xml = parts_of(html_to_docx.support.convert(SUITE, html_to_docx.support.html("<pre>a\tb</pre><p>\u{1F600}é</p>"))?)?
+        assert xml.contains("\u{1F600}é")
+        html_to_docx.support.ran(SUITE, 59)
+    }
+}
+
+test "option-and-text-values:76 long values %s are read quickly" {
+    provide { std.sys.Host } {
+        let long: u64 = 200000
+        let spaces = std.text.repeat(" ", long)
+        let digits = std.text.repeat("1", long)
+        let rows: Vec<str> = [
+            "<p style=\"text-align:${spaces}x\">t</p>",
+            "<p>a${spaces}b</p>",
+            "<p><span style=\"font-size:${digits}x\">t</span></p>",
+            "<p style=\"line-height:${digits}x\">t</p>",
+            "<p style=\"border:${digits}x solid\">t</p>",
+            "<p style=\"text-indent:${digits}x\">t</p>",
+            "<p style=\"margin-left:${digits}x\">t</p>",
+        ]
+        for html in rows.clone() {
+            let start = std.sync.wait_clock_ns()
+            let _ = convert(html, BROWSER)?
+            let elapsed_ms = (std.sync.wait_clock_ns() - start) / 1000000
+            assert elapsed_ms < 2000
+        }
+        html_to_docx.support.ran(SUITE, 76, rows.len())
+    }
+}
+
+test "option-and-text-values:88 long values %s is read as before" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("12.5px", "utils/unit-conversion.pixelRegex"),
+            ("a 12.5pt", "utils/unit-conversion.pointRegex"),
+            (".5in", "utils/unit-conversion.inchRegex"),
+            ("1.5cm", "utils/unit-conversion.cmRegex"),
+            ("33.3%", "utils/unit-conversion.percentageRegex"),
+        ]
+        for row in rows.clone() {
+            let c = html_to_docx.support.call(SUITE, row.1.clone(), "[]")?
+            let pattern = regexp_pattern(c.out)?
+            let captured = html_to_docx.support.capture(row.0.clone(), pattern, 1)?
+            let numeric = html_to_docx.support.capture(row.0.clone(), r"[\d.]+", 0)?
+            assert captured == numeric
+        }
+        html_to_docx.support.ran(SUITE, 88, rows.len())
+    }
+}
+
+test "option-and-text-values:107 values of the newer options %s is left out quickly" {
+    provide { std.sys.Host } {
+        let first = "${std.text.repeat("#a", 100000)}${std.text.repeat(".a", 100000)}"
+        let second = "p:not(${std.text.repeat("#b", 100000)}${std.text.repeat(".b", 100000)})"
+        let rows: Vec<str> = [first, second]
+        for selector in rows.clone() {
+            let css = "${selector} { color: #ff0000 } p { color: #0000ff }"
+            let xml = quickly("<p id=\"a\" class=\"a\">t</p>", "{\"css\": \"${css}\"}")?
+            assert html_to_docx.support.is_match(xml, "(?i)0000ff")?
+            assert !html_to_docx.support.is_match(xml, "(?i)ff0000")?
+        }
+        html_to_docx.support.ran(SUITE, 107, rows.len())
+    }
+}
+
+test "option-and-text-values:114 values of the newer options a long border of a line is read quickly" {
+    provide { std.sys.Host } {
+        let html = "<p>t</p><hr style=\"border-style:${std.text.repeat("a(", 200000)}\">"
+        assert quickly(html, BROWSER)?.contains(">t<")
+        html_to_docx.support.ran(SUITE, 114)
+    }
+}
+
+test "option-and-text-values:119 values of the newer options a long equation is read quickly" {
+    provide { std.sys.Host } {
+        assert quickly("<p>t<math><mi>x</mi></math></p>", MATH_STUB)?.contains("t")
+        html_to_docx.support.ran(SUITE, 119)
+    }
+}
+
+test "option-and-text-values:142 values of the newer options %s from a converter gives the text of the equation" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "<w:fldSimple w:instr=\"DATE\"/>",
+            "<w:p/>",
+            "<![CDATA[]]&gt;&lt;w:fldSimple w:instr=\"DATE\"/&gt;&lt;![CDATA[]]>",
+            "<!--DATE-->",
+            "<?word DATE?>",
+            "<q:oMath xmlns:q=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"/>",
+            "<m:r><w:rPr><w:fldSimple w:instr=\"DATE\"/></w:rPr></m:r>",
+            "<m:r><w:rPr><w:b><w:p/></w:b></w:rPr></m:r>",
+            "<x:fldSimple xmlns:x=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>",
+        ]
+        for i in 0..rows.len() {
+            let xml = quickly("<p>t <math><mi>plain</mi></math></p>", MATH_STUB, i)?
+            assert xml.contains("plain")
+            assert !html_to_docx.support.is_match(xml, "fldSimple|oMath>|DATE")?
+        }
+        html_to_docx.support.ran(SUITE, 142, rows.len())
+    }
+}
+
+test "option-and-text-values:149 values of the newer options run properties from a converter are kept" {
+    provide { std.sys.Host } {
+        let xml = quickly("<p>t <math><mi>x</mi></math></p>", MATH_STUB)?
+        assert xml.contains("<m:oMath")
+        assert xml.contains("<w:b/>")
+        html_to_docx.support.ran(SUITE, 149)
+    }
+}
+
+test "option-and-text-values:158 values of the newer options an element named <%s> in a styled container is kept" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["constructor", "toString", "valueOf"]
+        for name in rows.clone() {
+            let html = "<p>keep</p><div style=\"color:red\"><${name}>text</${name}></div>"
+            let xml = quickly(html, BROWSER)?
+            assert xml.contains("keep")
+            assert xml.contains("text")
+        }
+        html_to_docx.support.ran(SUITE, 158, rows.len())
+    }
+}
+
+test "option-and-text-values:168 values of the newer options a long font name on a container is cut" {
+    provide { std.sys.Host } {
+        let html = "<div style=\"font-family:${std.text.repeat("a", 20000)}\">${std.text.repeat("<p>t</p>", 200)}</div>"
+        let xml = quickly(html, BROWSER)?
+        assert !xml.contains(std.text.repeat("a", 101))
+        html_to_docx.support.ran(SUITE, 168)
+    }
+}

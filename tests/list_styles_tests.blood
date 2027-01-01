@@ -1,0 +1,558 @@
+/// Ported from reference/tests/list-styles.test.js.
+namespace html_to_docx.list_styles
+
+priv const SUITE: str = "list-styles"
+priv const OPTIONS: str = r#"{"browserLayout": true}"#
+priv const OUTLINE_HTML: str = "\n    <ol style=\"list-style-type: decimal\" data-numbering=\"outline\">\n      <li>A\n        <ol style=\"list-style-type: decimal\" data-numbering=\"outline\">\n          <li>A.1\n            <ol style=\"list-style-type: decimal\" data-numbering=\"outline\"><li>A.1.1</li></ol>\n          </li>\n          <li>A.2</li>\n        </ol>\n      </li>\n      <li>B\n        <ol style=\"list-style-type: decimal\" data-numbering=\"outline\"><li>B.1</li></ol>\n      </li>\n    </ol>\n  "
+
+priv struct Level {
+    pub start: Option<str>,
+    pub num_fmt: Option<str>,
+    pub lvl_text: Option<str>,
+    pub ind: Vec<(str, str)>,
+    pub r_fonts: Vec<(str, str)>,
+}
+
+priv struct Levels { pub entries: Vec<(i64, Level)> }
+
+priv struct Numbering { pub num_id: Option<str>, pub ilvl: Option<i64> }
+
+/// `HTMLtoDOCX(html, null, { browserLayout: true })`, parsed.
+priv fn convert(body: str, options: str = OPTIONS) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `attributesOf(elementXml)`: `w:name="value"` pairs.
+priv fn attributes_of(element_xml: Option<str>) -> Vec<(str, str)> fails { html_to_docx.support.Problem } {
+    let out: Vec<(str, str)> = []
+    let xml = match element_xml {
+        .Some(x) => x.clone(),
+        .None => return out,
+    }
+    let pattern = r#"w:(\w+)="([^"]*)""#
+    let names = html_to_docx.support.groups(xml, pattern, 1)?
+    let values = html_to_docx.support.groups(xml, pattern, 2)?
+    for i in 0..names.len() {
+        let replaced = false
+        for j in 0..out.len() {
+            if out[j].0 == names[i] {
+                out[j].1 = values[i].clone()
+                replaced = true
+            }
+        }
+        if !replaced { out.push((names[i].clone(), values[i].clone())) }
+    }
+    out
+}
+
+priv fn attr_of(attrs: Vec<(str, str)>, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for a in attrs { if a.0 == name { found = .Some(a.1.clone()) } }
+    found
+}
+
+/// `expect(attrs).toMatchObject(expected)`: every pair is there with that value.
+priv fn attrs_include(attrs: Vec<(str, str)>, expected: Vec<(str, str)>) {
+    for e in expected { assert attr_of(attrs.clone(), e.0.clone()) == .Some(e.1.clone()) }
+}
+
+/// `expect(attrs).toEqual(expected)`: exactly those pairs.
+priv fn attrs_equal(attrs: Vec<(str, str)>, expected: Vec<(str, str)>) {
+    assert attrs.len() == expected.len()
+    attrs_include(attrs, expected)
+}
+
+/// `attributesOf` of the first match of `pattern` in `body`, or {} when absent.
+priv fn fragment_attrs(body: str, pattern: str) -> Vec<(str, str)> fails { html_to_docx.support.Problem } {
+    attributes_of(html_to_docx.support.capture(body, pattern, 0)?)?
+}
+
+/// `levelsOf(numberingXml, numId)`.
+priv fn levels_of(numbering_xml: str, num_id: Option<str>) -> Levels fails { html_to_docx.support.Problem } {
+    let id = match num_id { .Some(s) => s.clone(), .None => "undefined".clone() }
+    let num_pattern = "<w:num w:numId=\"${id}\">[\\s\\S]*?<w:abstractNumId w:val=\"(\\d+)\""
+    let abstract_id = match html_to_docx.support.capture(numbering_xml, num_pattern, 1)? {
+        .Some(v) => v,
+        .None => fail html_to_docx.support.Problem { message: "no w:num for numId $id" },
+    }
+    let abstract_pattern = "<w:abstractNum w:abstractNumId=\"${abstract_id}\">([\\s\\S]*?)</w:abstractNum>"
+    let body = match html_to_docx.support.capture(numbering_xml, abstract_pattern, 1)? {
+        .Some(v) => v,
+        .None => fail html_to_docx.support.Problem { message: "no w:abstractNum $abstract_id" },
+    }
+    let level_pattern = r#"<w:lvl w:ilvl="(\d+)">([\s\S]*?)</w:lvl>"#
+    let ilvls = html_to_docx.support.groups(body, level_pattern, 1)?
+    let bodies = html_to_docx.support.groups(body, level_pattern, 2)?
+    let entries: Vec<(i64, Level)> = []
+    for i in 0..ilvls.len() {
+        let ilvl = std.num.parse_i64(ilvls[i].clone()) catch { _ => continue }
+        let text = bodies[i].clone()
+        let ind = fragment_attrs(text, r"<w:ind [^>]*\/>")?
+        let r_fonts = fragment_attrs(text, r"<w:rPr>\s*<w:rFonts [^>]*\/>\s*<\/w:rPr>")?
+        let level = Level {
+            start: attr_of(fragment_attrs(text, r"<w:start [^>]*\/>")?, "val".clone()),
+            num_fmt: attr_of(fragment_attrs(text, r"<w:numFmt [^>]*\/>")?, "val".clone()),
+            lvl_text: attr_of(fragment_attrs(text, r"<w:lvlText [^>]*\/>")?, "val".clone()),
+            ind,
+            r_fonts,
+        }
+        let replaced = false
+        for j in 0..entries.len() {
+            if entries[j].0 == ilvl {
+                entries[j].1 = level.clone()
+                replaced = true
+            }
+        }
+        if !replaced { entries.push((ilvl, level)) }
+    }
+    assert entries.len() == 9
+    Levels { entries }
+}
+
+/// `levels[ilvl]`, refusing a missing level.
+priv fn level_at(levels: Levels, ilvl: i64) -> Level fails { html_to_docx.support.Problem } {
+    for e in levels.entries {
+        if e.0 == ilvl { return e.1.clone() }
+    }
+    fail html_to_docx.support.Problem { message: "no level $ilvl" }
+}
+
+/// `levels[i]` for a numeric literal index.
+priv fn level_of(levels: Levels, ilvl: i64) -> Level fails { html_to_docx.support.Problem } { level_at(levels, ilvl)? }
+
+/// `numberingOf(paragraph)`.
+priv fn numbering_of(p: html_to_docx.support.Paragraph) -> Numbering fails { html_to_docx.support.Problem } {
+    let num_id = html_to_docx.support.capture(p.xml, r#"<w:numId w:val="(\d+)""#, 1)?
+    let ilvl_text = html_to_docx.support.capture(p.xml, r#"<w:ilvl w:val="(\d+)""#, 1)?
+    let ilvl: Option<i64> = match ilvl_text {
+        .Some(t) => .Some(std.num.parse_i64(t) catch { _ => -1 }),
+        .None => .None,
+    }
+    Numbering { num_id, ilvl }
+}
+
+/// `levelOfParagraph(parsed, paragraph)`.
+priv fn level_of_paragraph(d: html_to_docx.support.Docx, p: html_to_docx.support.Paragraph) -> Level fails { html_to_docx.support.Problem } {
+    let n = numbering_of(p)?
+    let levels = levels_of(d.text("word/numbering.xml")?, n.num_id.clone())?
+    level_at(levels, n.ilvl ?? -1)?
+}
+
+/// `assertParagraphCount(parsed, expectedCount)`.
+priv fn assert_paragraph_count(d: html_to_docx.support.Docx, expected: u64) fails { html_to_docx.support.Problem } {
+    assert d.paragraphs()?.len() == expected
+}
+
+/// `xml.replace(/>\n\s*</g, '><')`.
+priv fn compact(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let out = ""
+    let at = 0u64
+    for found in html_to_docx.support.matches(xml, r">\n\s*<")? {
+        let gap = xml.find_from(found, at) catch { _ => continue }
+        out.push(xml[at..gap])
+        out.push("><")
+        at = gap + found.len()
+    }
+    out.push(xml[at..xml.len()])
+    out
+}
+
+/// `${level[key]}` as JavaScript prints it.
+priv fn value_or_undefined(v: Option<str>) -> str {
+    match v { .Some(s) => s.clone(), .None => "undefined".clone() }
+}
+
+/// `numberingOf(paragraph).numId` and `.ilvl` of every paragraph.
+priv fn numbering_all(d: html_to_docx.support.Docx) -> Vec<Numbering> fails { html_to_docx.support.Problem } {
+    let out: Vec<Numbering> = []
+    for p in d.paragraphs()? { out.push(numbering_of(p)?) }
+    out
+}
+
+/// The `<ul style="list-style-type: TYPE">` template of line 246.
+priv fn numbering_html(kind: str) -> str {
+    "\n      <ol style=\"list-style-type: ${kind}\">\n        <li>One\n          <ol style=\"list-style-type: ${kind}\">\n            <li>One.one\n              <ol style=\"list-style-type: ${kind}\"><li>One.one.one</li></ol>\n            </li>\n          </ol>\n        </li>\n        <li>Two</li>\n      </ol>\n    "
+}
+
+test "list-styles:70 list-style-type: %s uses %s with a text font at every level" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("disc", "\u{2022}"),
+            ("circle", "\u{25E6}"),
+            ("square", "\u{25AA}"),
+        ]
+        for row in rows.clone() {
+            let parsed = convert("<ul style=\"list-style-type: ${row.0}\"><li>Item</li></ul>")?
+            let n = numbering_of(parsed.paragraphs()?[0].clone())?
+            let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+            for i in 0..levels.entries.len() {
+                let level = levels.entries[i].1.clone()
+                assert level.num_fmt == .Some("bullet".clone())
+                assert level.lvl_text == .Some(row.1.clone())
+                attrs_include(level.r_fonts, [("ascii".clone(), "Arial".clone()), ("hAnsi".clone(), "Arial".clone())].to_vec())
+            }
+        }
+        html_to_docx.support.ran(SUITE, 70, rows.len())
+    }
+}
+
+test "list-styles:81 nested lists that declare the style keep the glyph at their level" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ul style=\"list-style-type: square\">\n        <li>Level 0\n          <ul style=\"list-style-type: square\">\n            <li>Level 1\n              <ul style=\"list-style-type: square\"><li>Level 2</li></ul>\n            </li>\n          </ul>\n        </li>\n      </ul>\n    ")?
+        assert_paragraph_count(parsed, 3)?
+        let paragraphs = parsed.paragraphs()?
+        for depth in 0..paragraphs.len() {
+            let p = paragraphs[depth].clone()
+            assert numbering_of(p.clone())?.ilvl == .Some(depth.to_i64())
+            assert level_of_paragraph(parsed, p)?.lvl_text == .Some("\u{25AA}".clone())
+        }
+        html_to_docx.support.ran(SUITE, 81)
+    }
+}
+
+test "list-styles:101 accepts the value in any case" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul style=\"list-style-type: Circle\"><li>Item</li></ul>")?
+        let p = parsed.paragraphs()?[0].clone()
+        assert level_of_paragraph(parsed, p)?.lvl_text == .Some("\u{25E6}".clone())
+        html_to_docx.support.ran(SUITE, 101)
+    }
+}
+
+test "list-styles:107 a <ul> without list-style-type keeps the Symbol-font bullet" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul><li>Item<ul><li>Nested</li></ul></li></ul>")?
+        let paragraphs = parsed.paragraphs()?
+        for p in paragraphs {
+            let n = numbering_of(p)?
+            let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+            for i in 0..levels.entries.len() {
+                let level = levels.entries[i].1.clone()
+                assert level.num_fmt == .Some("bullet".clone())
+                assert level.lvl_text == .Some("\u{F0B7}".clone())
+                attrs_equal(level.r_fonts, [("ascii".clone(), "Symbol".clone()), ("hAnsi".clone(), "Symbol".clone()), ("hint".clone(), "default".clone())].to_vec())
+            }
+        }
+        html_to_docx.support.ran(SUITE, 107)
+    }
+}
+
+test "list-styles:120 an unsupported list-style-type on <ul> keeps the Symbol-font bullet" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul style=\"list-style-type: lower-roman\"><li>Item</li></ul>")?
+        let p = parsed.paragraphs()?[0].clone()
+        let level = level_of_paragraph(parsed, p)?
+        assert level.lvl_text == .Some("\u{F0B7}".clone())
+        assert attr_of(level.r_fonts, "ascii".clone()) == .Some("Symbol".clone())
+        html_to_docx.support.ran(SUITE, 120)
+    }
+}
+
+test "list-styles:140 data-bullet %s draws that glyph in %s at every level" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("\u{25CF}", "Arial"),
+            ("\u{25CB}", "Arial"),
+            ("\u{25A0}", "Arial"),
+            ("\u{2756}", "DejaVu Sans"),
+            ("\u{27A2}", "DejaVu Sans"),
+            ("\u{274F}", "DejaVu Sans"),
+            ("\u{2794}", "DejaVu Sans"),
+            ("\u{25C6}", "DejaVu Sans"),
+            ("\u{2605}", "DejaVu Sans"),
+        ]
+        for row in rows.clone() {
+            let parsed = convert("<ul data-bullet=\"${row.0}\"><li>Item</li></ul>")?
+            let n = numbering_of(parsed.paragraphs()?[0].clone())?
+            let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+            for i in 0..levels.entries.len() {
+                let level = levels.entries[i].1.clone()
+                assert level.num_fmt == .Some("bullet".clone())
+                assert level.lvl_text == .Some(row.0.clone())
+                attrs_include(level.r_fonts, [
+                    ("ascii".clone(), row.1.clone()),
+                    ("hAnsi".clone(), row.1.clone()),
+                    ("eastAsia".clone(), row.1.clone()),
+                    ("cs".clone(), row.1.clone()),
+                ].to_vec())
+            }
+        }
+        html_to_docx.support.ran(SUITE, 140, rows.len())
+    }
+}
+
+test "list-styles:154 lists the symbol font a bullet is drawn in, once, with a Segoe UI Symbol fallback" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-bullet=\"\u{2756}\"><li>One</li></ul><ul data-bullet=\"\u{2605}\"><li>Two</li></ul>")?
+        let font_table_xml = compact(parsed.text("word/fontTable.xml")?)?
+        assert html_to_docx.support.count(font_table_xml, r#"<w:font w:name="DejaVu Sans">"#)? == 1
+        assert font_table_xml.contains("<w:font w:name=\"DejaVu Sans\"><w:altName w:val=\"Segoe UI Symbol\"/>")
+        html_to_docx.support.ran(SUITE, 154)
+    }
+}
+
+test "list-styles:169 symbolFont.glyph names the font for symbol bullets" {
+    provide { std.sys.Host } {
+        let parsed = convert(
+            "<ul data-bullet=\"\u{2756}\"><li>Item</li></ul>",
+            r#"{"browserLayout": true, "symbolFont": {"glyph": "TurboDocx Symbols"}}"#,
+        )?
+        let numbering_xml = parsed.text("word/numbering.xml")?
+        let font_table_xml = parsed.text("word/fontTable.xml")?
+        assert numbering_xml.contains("w:ascii=\"TurboDocx Symbols\"")
+        assert !numbering_xml.contains("DejaVu Sans")
+        assert font_table_xml.contains("w:name=\"TurboDocx Symbols\"")
+        assert !font_table_xml.contains("w:name=\"DejaVu Sans\"")
+        html_to_docx.support.ran(SUITE, 169)
+    }
+}
+
+test "list-styles:184 symbolFont.glyph leaves Arial bullets alone" {
+    provide { std.sys.Host } {
+        let parsed = convert(
+            "<ul data-bullet=\"\u{25CF}\"><li>Item</li></ul>",
+            r#"{"browserLayout": true, "symbolFont": {"glyph": "TurboDocx Symbols"}}"#,
+        )?
+        let font_table_xml = parsed.text("word/fontTable.xml")?
+        assert !font_table_xml.contains("w:name=\"DejaVu Sans\"")
+        html_to_docx.support.ran(SUITE, 184)
+    }
+}
+
+test "list-styles:195 does not list the symbol font for a list of Arial bullets" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-bullet=\"\u{25CF}\"><li>Item</li></ul>")?
+        let font_table_xml = parsed.text("word/fontTable.xml")?
+        assert !font_table_xml.contains("TurboDocx Symbols")
+        html_to_docx.support.ran(SUITE, 195)
+    }
+}
+
+test "list-styles:202 data-bullet wins over list-style-type" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-bullet=\"\u{25A0}\" style=\"list-style-type: disc\"><li>Item</li></ul>")?
+        let p = parsed.paragraphs()?[0].clone()
+        assert level_of_paragraph(parsed, p)?.lvl_text == .Some("\u{25A0}".clone())
+        html_to_docx.support.ran(SUITE, 202)
+    }
+}
+
+test "list-styles:210 a data-bullet that is not one glyph falls back to list-style-type" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-bullet=\"ab\" style=\"list-style-type: circle\"><li>Item</li></ul>")?
+        let p = parsed.paragraphs()?[0].clone()
+        assert level_of_paragraph(parsed, p)?.lvl_text == .Some("\u{25E6}".clone())
+        html_to_docx.support.ran(SUITE, 210)
+    }
+}
+
+test "list-styles:218 nested lists each draw their own glyph at their own level" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ul data-bullet=\"\u{2756}\">\n        <li>Level 0\n          <ul data-bullet=\"\u{27A2}\">\n            <li>Level 1\n              <ul data-bullet=\"\u{25A0}\"><li>Level 2</li></ul>\n            </li>\n          </ul>\n        </li>\n      </ul>\n    ")?
+        assert_paragraph_count(parsed, 3)?
+        let texts: Vec<Option<str>> = []
+        for p in parsed.paragraphs()? {
+            texts.push(level_of_paragraph(parsed, p)?.lvl_text.clone())
+        }
+        assert texts == [.Some("\u{2756}".clone()), .Some("\u{27A2}".clone()), .Some("\u{25A0}".clone())]
+        html_to_docx.support.ran(SUITE, 218)
+    }
+}
+
+test "list-styles:246 list-style-type: %s uses numFmt %s at every level of each nested list" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("decimal", "decimal"),
+            ("decimal-leading-zero", "decimalZero"),
+            ("upper-roman", "upperRoman"),
+            ("lower-roman", "lowerRoman"),
+            ("upper-alpha", "upperLetter"),
+            ("lower-alpha", "lowerLetter"),
+        ]
+        for row in rows.clone() {
+            let parsed = convert(numbering_html(row.0.clone()))?
+            assert_paragraph_count(parsed, 4)?
+            let paragraphs = parsed.paragraphs()?
+            for p in paragraphs {
+                let n = numbering_of(p)?
+                let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+                for i in 0..levels.entries.len() {
+                    assert levels.entries[i].1.num_fmt == .Some(row.1.clone())
+                }
+                let ilvl = n.ilvl ?? -1
+                assert level_at(levels, ilvl)?.lvl_text == .Some("%${ilvl + 1}.".clone())
+            }
+            let ilvls: Vec<Option<i64>> = numbering_all(parsed)?.map { n => n.ilvl }
+            assert ilvls == [.Some(0), .Some(1), .Some(2), .Some(0)]
+        }
+        html_to_docx.support.ran(SUITE, 246, rows.len())
+    }
+}
+
+test "list-styles:272 hangs 01. as far out as an outline 1.1., so it clears its text" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ol style=\"list-style-type: decimal-leading-zero\"><li>One</li></ol>")?
+        let n = numbering_of(parsed.paragraphs()?[0].clone())?
+        let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+        attrs_equal(level_of(levels.clone(), 0)?.ind, [("left".clone(), "720".clone()), ("hanging".clone(), "540".clone())].to_vec())
+        attrs_equal(level_of(levels, 1)?.ind, [("left".clone(), "1440".clone()), ("hanging".clone(), "540".clone())].to_vec())
+        html_to_docx.support.ran(SUITE, 272)
+    }
+}
+
+test "list-styles:284 data-suffix ) closes each count with a bracket" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ol data-suffix=\")\" style=\"list-style-type: lower-alpha\"><li>a</li><li>b</li></ol>")?
+        let n = numbering_of(parsed.paragraphs()?[0].clone())?
+        let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+        let zero = level_of(levels.clone(), 0)?
+        assert zero.num_fmt == .Some("lowerLetter".clone())
+        assert zero.lvl_text == .Some("%1)".clone())
+        assert level_of(levels, 3)?.lvl_text == .Some("%4)".clone())
+        html_to_docx.support.ran(SUITE, 284)
+    }
+}
+
+test "list-styles:294 any other data-suffix keeps the full stop" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ol data-suffix=\"]\" style=\"list-style-type: decimal\"><li>1</li></ol>")?
+        let p = parsed.paragraphs()?[0].clone()
+        assert level_of_paragraph(parsed, p)?.lvl_text == .Some("%1.".clone())
+        html_to_docx.support.ran(SUITE, 294)
+    }
+}
+
+test "list-styles:302 a Google Docs 1) a) i) list numbers each level in its own format" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ol data-suffix=\")\" style=\"list-style-type: decimal\">\n        <li>One\n          <ol data-suffix=\")\" style=\"list-style-type: lower-alpha\">\n            <li>a\n              <ol data-suffix=\")\" style=\"list-style-type: lower-roman\"><li>i</li></ol>\n            </li>\n          </ol>\n        </li>\n      </ol>\n    ")?
+        let texts: Vec<str> = []
+        for p in parsed.paragraphs()? {
+            let level = level_of_paragraph(parsed, p)?
+            texts.push("${value_or_undefined(level.num_fmt)} ${value_or_undefined(level.lvl_text)}")
+        }
+        assert texts == ["decimal %1)", "lowerLetter %2)", "lowerRoman %3)"]
+        html_to_docx.support.ran(SUITE, 302)
+    }
+}
+
+test "list-styles:341 builds multilevel decimal level text %1. / %1.%2. / %1.%2.%3." {
+    provide { std.sys.Host } {
+        let parsed = convert(OUTLINE_HTML)?
+        let n = numbering_of(parsed.paragraphs()?[0].clone())?
+        let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+        assert level_of(levels.clone(), 0)?.lvl_text == .Some("%1.".clone())
+        assert level_of(levels.clone(), 1)?.lvl_text == .Some("%1.%2.".clone())
+        assert level_of(levels.clone(), 2)?.lvl_text == .Some("%1.%2.%3.".clone())
+        assert level_of(levels.clone(), 8)?.lvl_text == .Some("%1.%2.%3.%4.%5.%6.%7.%8.%9.".clone())
+        for i in 0..levels.entries.len() {
+            let level = levels.entries[i].1.clone()
+            assert level.num_fmt == .Some("decimal".clone())
+            assert level.start == .Some("1".clone())
+        }
+        html_to_docx.support.ran(SUITE, 341)
+    }
+}
+
+test "list-styles:355 nested outline lists share one numbering definition so counters continue" {
+    provide { std.sys.Host } {
+        let parsed = convert(OUTLINE_HTML)?
+        assert_paragraph_count(parsed, 6)?
+        let numbering = numbering_all(parsed)?
+        let num_ids: Vec<Option<str>> = numbering.map { n => n.num_id.clone() }
+        for i in 1..num_ids.len() { assert num_ids[i] == num_ids[0] }
+        let ilvls: Vec<Option<i64>> = numbering.map { n => n.ilvl.clone() }
+        assert ilvls == [.Some(0), .Some(1), .Some(2), .Some(1), .Some(0), .Some(1)]
+        assert html_to_docx.support.count(parsed.text("word/numbering.xml")?, "<w:abstractNum ")? == 1
+        html_to_docx.support.ran(SUITE, 355)
+    }
+}
+
+test "list-styles:365 widens the hanging indent at deeper levels to fit the longer numbers" {
+    provide { std.sys.Host } {
+        let parsed = convert(OUTLINE_HTML)?
+        let n = numbering_of(parsed.paragraphs()?[0].clone())?
+        let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+        attrs_equal(level_of(levels.clone(), 0)?.ind, [("left".clone(), "720".clone()), ("hanging".clone(), "360".clone())].to_vec())
+        attrs_equal(level_of(levels.clone(), 1)?.ind, [("left".clone(), "1440".clone()), ("hanging".clone(), "540".clone())].to_vec())
+        attrs_equal(level_of(levels, 2)?.ind, [("left".clone(), "2160".clone()), ("hanging".clone(), "720".clone())].to_vec())
+        html_to_docx.support.ran(SUITE, 365)
+    }
+}
+
+test "list-styles:374 a nested <ol> without its own numbering attributes joins the outline" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ol data-numbering=\"outline\"><li>A<ol><li>A.1</li></ol></li></ol>\n    ")?
+        let numbering = numbering_all(parsed)?
+        let first = numbering[0].clone()
+        let second = numbering[1].clone()
+        assert second.num_id == first.num_id
+        assert second.ilvl == .Some(1)
+        html_to_docx.support.ran(SUITE, 374)
+    }
+}
+
+test "list-styles:384 data-start applies to the first outline level only" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ol data-numbering=\"outline\" data-start=\"3\"><li>C<ol data-numbering=\"outline\"><li>C.1</li></ol></li></ol>\n    ")?
+        let n = numbering_of(parsed.paragraphs()?[0].clone())?
+        let levels = levels_of(parsed.text("word/numbering.xml")?, n.num_id)?
+        assert level_of(levels.clone(), 0)?.start == .Some("3".clone())
+        assert level_of(levels, 1)?.start == .Some("1".clone())
+        html_to_docx.support.ran(SUITE, 384)
+    }
+}
+
+test "list-styles:394 an outline list nested in a bullet list numbers from its own level" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ul><li>Bullet\n        <ol data-numbering=\"outline\"><li>One<ol data-numbering=\"outline\"><li>One.one</li></ol></li></ol>\n      </li></ul>\n    ")?
+        let numbering = numbering_all(parsed)?
+        let outline_item = numbering[1].clone()
+        let nested_item = numbering[2].clone()
+        let levels = levels_of(parsed.text("word/numbering.xml")?, outline_item.num_id.clone())?
+        assert nested_item.num_id == outline_item.num_id
+        assert [outline_item.ilvl, nested_item.ilvl] == [.Some(1), .Some(2)]
+        assert level_of(levels.clone(), 1)?.lvl_text == .Some("%2.".clone())
+        assert level_of(levels.clone(), 2)?.lvl_text == .Some("%2.%3.".clone())
+        attrs_equal(level_of(levels, 1)?.ind, [("left".clone(), "1440".clone()), ("hanging".clone(), "360".clone())].to_vec())
+        html_to_docx.support.ran(SUITE, 394)
+    }
+}
+
+test "list-styles:410 a bullet list inside an outline item stays a separate bullet list" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ol data-numbering=\"outline\"><li>A\n        <ul><li>Bullet<ol><li>Under bullet</li></ol></li></ul>\n      </li></ol>\n    ")?
+        let numbering = numbering_all(parsed)?
+        let outline_item = numbering[0].clone()
+        let bullet_item = numbering[1].clone()
+        let ordered_item = numbering[2].clone()
+        assert bullet_item.num_id != outline_item.num_id
+        assert ordered_item.num_id != outline_item.num_id
+        let levels = levels_of(parsed.text("word/numbering.xml")?, ordered_item.num_id)?
+        assert level_of(levels, 2)?.lvl_text == .Some("%3.".clone())
+        html_to_docx.support.ran(SUITE, 410)
+    }
+}
+
+test "list-styles:423 two sibling outline lists get separate numbering definitions" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ol data-numbering=\"outline\"><li>First list</li></ol>\n      <ol data-numbering=\"outline\"><li>Second list</li></ol>\n    ")?
+        let numbering = numbering_all(parsed)?
+        let first = numbering[0].clone()
+        let second = numbering[1].clone()
+        assert second.num_id != first.num_id
+        html_to_docx.support.ran(SUITE, 423)
+    }
+}
+
+test "list-styles:433 a nested <ol> with a different numbering keeps its own definition" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ol data-numbering=\"outline\"><li>A<ol style=\"list-style-type: lower-alpha\"><li>a</li></ol></li></ol>\n    ")?
+        let numbering = numbering_all(parsed)?
+        let outline_item = numbering[0].clone()
+        let nested_item = numbering[1].clone()
+        assert nested_item.num_id != outline_item.num_id
+        let levels = levels_of(parsed.text("word/numbering.xml")?, nested_item.num_id)?
+        assert level_of(levels, 1)?.num_fmt == .Some("lowerLetter".clone())
+        html_to_docx.support.ran(SUITE, 433)
+    }
+}
