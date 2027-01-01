@@ -1,0 +1,158 @@
+/// Ported from reference/tests/tab-characters.test.js.
+namespace html_to_docx.tab_characters
+
+priv const SUITE: str = "tab-characters"
+priv const TAB: str = "<tab>"
+
+/// `compact(xml)`: drop pretty-print indentation between tags, keeping whitespace-only text.
+priv fn compact(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let out = ""
+    let at = 0u64
+    for found in html_to_docx.support.matches(xml, r">\n\s*<")? {
+        let gap = xml.find_from(found, at) catch { _ => continue }
+        out.push(xml[at..gap])
+        out.push("><")
+        at = gap + found.len()
+    }
+    out.push(xml[at..xml.len()])
+    out
+}
+
+/// `select('word/document.xml')`: the recorded document XML.
+priv fn convert_html(body: str, options: str = r#"{"browserLayout": true}"#) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, options)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `parsed.paragraphs[index]`.
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index { fail html_to_docx.support.Problem { message: "no paragraph $index" } }
+    all[index].clone()
+}
+
+/// `runsOf(paragraph)`.
+priv fn runs_of(p: html_to_docx.support.Paragraph) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let xml = compact(p.xml)?
+    html_to_docx.support.matches(xml, r"<w:r>[\s\S]*?</w:r>")?
+}
+
+/// `runs[0]`.
+priv fn first_run(runs: Vec<str>) -> str fails { html_to_docx.support.Problem } {
+    if runs.len() == 0 { fail html_to_docx.support.Problem { message: "no run" } }
+    runs[0].clone()
+}
+
+/// `contentOf(runXml)`: the sequence of text and `<tab>` content in a run.
+priv fn content_of(run_xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let out: Vec<str> = []
+    for element in html_to_docx.support.matches(run_xml, r"<w:t [^>]*>([^<]*)</w:t>|<w:tab/>")? {
+        if element == "<w:tab/>" {
+            out.push(TAB.clone())
+        } else {
+            out.push(html_to_docx.support.capture(element, r"<w:t [^>]*>([^<]*)</w:t>", 1)? ?? "")
+        }
+    }
+    out
+}
+
+/// `expectNoLiteralTabs(parsed)`.
+priv fn expect_no_literal_tabs(d: html_to_docx.support.Docx) fails { html_to_docx.support.Problem } {
+    assert !(html_to_docx.support.is_match(d.document()?, r"<w:t [^>]*>[^<]*\t[^<]*</w:t>")?)
+}
+
+/// `assertParagraphText(parsed, paragraphIndex, expectedText)`.
+priv fn assert_paragraph_text(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    let p = paragraph(d, index)?
+    assert p.text()? == expected
+}
+
+/// `runs.find((run) => run.includes(needle))`.
+priv fn find_run(runs: Vec<str>, needle: str) -> str fails { html_to_docx.support.Problem } {
+    for run in runs { if run.contains(needle) { return run.clone() } }
+    fail html_to_docx.support.Problem { message: "no run contains $needle" }
+}
+
+test "tab-characters:31 splits a raw tab into <w:tab/> within the same run" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>a\tb</p>")?
+        let runs = runs_of(paragraph(parsed, 0)?)?
+        assert runs.len() == 1
+        assert content_of(first_run(runs)?)? == ["a", TAB, "b"]
+        assert_paragraph_text(parsed, 0, "ab")?
+        expect_no_literal_tabs(parsed)?
+        html_to_docx.support.ran(SUITE, 31)
+    }
+}
+
+test "tab-characters:41 handles &#9; entities, consecutive tabs and several tabs in one text" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>a&#9;b&#9;&#9;c</p>")?
+        let runs = runs_of(paragraph(parsed, 0)?)?
+        assert content_of(first_run(runs)?)? == ["a", TAB, "b", TAB, TAB, "c"]
+        expect_no_literal_tabs(parsed)?
+        html_to_docx.support.ran(SUITE, 41)
+    }
+}
+
+test "tab-characters:48 handles leading and trailing tabs without empty text elements" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>&#9;Indented&#9;</p>")?
+        let runs = runs_of(paragraph(parsed, 0)?)?
+        let run = first_run(runs)?
+        assert content_of(run)? == [TAB, "Indented", TAB]
+        assert !(html_to_docx.support.is_match(run, r"<w:t [^>]*></w:t>|<w:t [^>]*/>")?)
+        html_to_docx.support.ran(SUITE, 48)
+    }
+}
+
+test "tab-characters:56 splits tabs when HTML minification is skipped" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Name:\tValue</p>", r#"{"browserLayout": true, "preprocessing": {"skipHTMLMinify": true}}"#)?
+        let runs = runs_of(paragraph(parsed, 0)?)?
+        assert content_of(first_run(runs)?)? == ["Name:", TAB, "Value"]
+        expect_no_literal_tabs(parsed)?
+        html_to_docx.support.ran(SUITE, 56)
+    }
+}
+
+test "tab-characters:65 keeps run formatting around tabs in inline elements" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><strong>Bold&#9;text</strong> and <span style=\"color: #ff0000\">red&#9;span</span></p>")?
+        let runs = runs_of(paragraph(parsed, 0)?)?
+        let bold_run = find_run(runs.clone(), "<w:b/>")?
+        let red_run = find_run(runs, "w:val=\"ff0000\"")?
+        assert content_of(bold_run)? == ["Bold", TAB, "text"]
+        assert content_of(red_run)? == ["red", TAB, "span"]
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "tab-characters:77 splits tabs in headings, list items and hyperlinks" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<h2>Title&#9;2</h2><ul><li>Item&#9;1</li></ul><p><a href=\"https://example.com\">Link&#9;text</a></p>")?
+        assert content_of(first_run(runs_of(paragraph(parsed, 0)?)?)?)? == ["Title", TAB, "2"]
+        assert content_of(first_run(runs_of(paragraph(parsed, 1)?)?)?)? == ["Item", TAB, "1"]
+        assert content_of(first_run(runs_of(paragraph(parsed, 2)?)?)?)? == ["Link", TAB, "text"]
+        expect_no_literal_tabs(parsed)?
+        html_to_docx.support.ran(SUITE, 77)
+    }
+}
+
+test "tab-characters:88 applies text-transform to the text around tabs" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"text-transform: uppercase\">left&#9;right</p>")?
+        assert content_of(first_run(runs_of(paragraph(parsed, 0)?)?)?)? == ["LEFT", TAB, "RIGHT"]
+        html_to_docx.support.ran(SUITE, 88)
+    }
+}
+
+test "tab-characters:94 text without tabs keeps a single text element" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>No tabs here</p>")?
+        let runs = runs_of(paragraph(parsed, 0)?)?
+        let run = first_run(runs)?
+        assert run == "<w:r><w:rPr/><w:t xml:space=\"preserve\">No tabs here</w:t></w:r>"
+        html_to_docx.support.ran(SUITE, 94)
+    }
+}
