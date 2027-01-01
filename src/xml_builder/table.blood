@@ -1,6 +1,862 @@
 /// Lines 5153 to 5988 of src/helpers/xml-builder.js, ported. Tables: their grid, spans and properties.
 namespace html_to_docx.xml_builder
 
-pub fn reset_span_allowance(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val) {  }
+// ---------------------------------------------------------------- big and small numbers, tags
 
-pub fn build_table(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+priv fn tbl_js_max(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a >= b { a } else { b }
+}
+
+priv fn tbl_js_min(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a <= b { a } else { b }
+}
+
+priv fn tbl_abs(n: f64) -> f64 { if n < 0.0 { -n } else { n } }
+
+/// `Math.floor(depth / 5)`, and zero for what is not a number.
+priv fn tbl_number_truthy(n: f64) -> bool { n == n && n != 0.0 }
+
+priv fn tbl_some_truthy(v: Option<f64>) -> bool {
+    match v { .Some(n) => tbl_number_truthy(n), .None => false }
+}
+
+priv fn tbl_some(v: Option<f64>) -> f64 { match v { .Some(n) => n, .None => 0.0 } }
+
+priv fn tbl_is_str(v: html_to_docx.js.Val, s: str) -> bool {
+    match v { .Str(text) => text == s, _ => false }
+}
+
+priv fn tbl_is_listed(s: str, names: [str]) -> bool {
+    for name in names { if name == s { return true } }
+    false
+}
+
+priv fn tbl_tag_is(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, tag: str) -> bool {
+    tbl_is_str(h.get(v_node, "tagName"), tag)
+}
+
+priv fn tbl_tag_is_listed(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, names: [str]) -> bool {
+    match h.get(v_node, "tagName") { .Str(tag) => tbl_is_listed(tag, names), _ => false }
+}
+
+priv fn tbl_list_has(h: html_to_docx.js.Heap, list: html_to_docx.js.Val, target: html_to_docx.js.Val) -> bool {
+    for item in h.items(list) { if item == target { return true } }
+    false
+}
+
+/// VNodes of `v_node.children` called one of `names`, in order.
+priv fn tbl_named_children(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, names: [str]) -> Vec<html_to_docx.js.Val> {
+    let out: Vec<html_to_docx.js.Val> = []
+    for child in h.items(h.get(v_node, "children")) {
+        if !html_to_docx.vdom.is_vnode(h, child.clone()) { continue }
+        if tbl_tag_is_listed(h, child.clone(), names) { out.push(child.clone()) }
+    }
+    out
+}
+
+priv fn tbl_named_children_list(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, names: html_to_docx.js.Val) -> Vec<html_to_docx.js.Val> {
+    let out: Vec<html_to_docx.js.Val> = []
+    for child in h.items(h.get(v_node, "children")) {
+        if !html_to_docx.vdom.is_vnode(h, child.clone()) { continue }
+        if tbl_list_has(h, names.clone(), h.get(child.clone(), "tagName")) { out.push(child.clone()) }
+    }
+    out
+}
+
+/// `tableChildrenInRenderOrder`, without a heap list.
+priv fn tbl_render_order(h: html_to_docx.js.Heap, table_vnode: html_to_docx.js.Val) -> Vec<html_to_docx.js.Val> {
+    let out: Vec<html_to_docx.js.Val> = []
+    let children = h.items(h.get(table_vnode, "children"))
+    for child in children.clone() { if !tbl_tag_is(h, child.clone(), "tfoot") { out.push(child.clone()) } }
+    for child in children { if tbl_tag_is(h, child.clone(), "tfoot") { out.push(child.clone()) } }
+    out
+}
+
+/// `Object.assign({}, base, { [key]: value })` for an object
+priv fn tbl_spread_set(mut h: html_to_docx.js.Heap, base: html_to_docx.js.Val, key: str, value: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.spread(base)
+    h.set(out, key.clone(), value.clone())
+    out
+}
+
+/// `parseInt(text)`, with JavaScript's radix when it is written: base 16 for `0x`.
+priv fn tbl_parse_int_auto(s: str) -> f64 {
+    let t = html_to_docx.js.trim_start(s)
+    let sign: f64 = 1.0
+    let at: u64 = 0
+    if at < t.len() && (t.byte(at) == 45u8 || t.byte(at) == 43u8) {
+        if t.byte(at) == 45u8 { sign = -1.0 }
+        at += 1
+    }
+    let base: u64 = 10
+    if at + 1 < t.len() && t.byte(at) == 48u8 && (t.byte(at + 1) == 120u8 || t.byte(at + 1) == 88u8) {
+        base = 16
+        at += 2
+    }
+    let start = at
+    let out = 0.0
+    while at < t.len() {
+        let c = t.byte(at).to_u64()
+        let d: u64 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 99 }
+        if d >= base { break }
+        out = out * base.to_f64() + d.to_f64()
+        at += 1
+    }
+    if at == start { std.f64.NAN } else { sign * out }
+}
+
+/// `/^\d+(\.\d+)?$/` on its text.
+priv fn tbl_is_pixel_number(s: str) -> bool {
+    let at: u64 = 0
+    while at < s.len() && s.byte(at) >= 48u8 && s.byte(at) <= 57u8 { at += 1 }
+    if at == 0 { return false }
+    if at == s.len() { return true }
+    if s.byte(at) != 46u8 { return false }
+    at += 1
+    let after = at
+    while at < s.len() && s.byte(at) >= 48u8 && s.byte(at) <= 57u8 { at += 1 }
+    at > after && at == s.len()
+}
+
+/// An array length `new Array(count)` can have.
+priv fn tbl_count_u64(n: f64) -> Option<u64> {
+    if !std.f64.is_finite(n) || n < 0.0 || std.f64.floor(n) != n || n > 1000000000.0 { return .None }
+    .Some(n.to_u64())
+}
+
+// ---------------------------------------------------------------- a table's grid and properties
+
+pub fn build_table_grid(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let grid = d.w_ele(f, "tblGrid")?
+    if html_to_docx.vnode.vnode_has_children(d.heap, v_node.clone()) {
+        let columns: Vec<html_to_docx.js.Val> = []
+        for child in d.heap.items(d.heap.get(v_node, "children")) {
+            if tbl_tag_is(d.heap, child.clone(), "col") { columns.push(child.clone()) }
+        }
+        let grid_width = d.heap.number(d.heap.get(attributes.clone(), "maximumWidth")) / columns.len().to_f64()
+        let widths = d.heap.get(attributes, "tableGridColumnWidths")
+        let known = widths is .List(_) && d.heap.len(widths.clone()) == columns.len()
+        for index in 0..columns.len() {
+            let e = d.w_ele(grid, "gridCol")?
+            let value: html_to_docx.js.Val = if known { d.heap.at(widths.clone(), index) } else { .Num { value: grid_width } }
+            d.w_att_str(e, "w", d.heap.text(value))?
+        }
+    }
+    f
+}
+
+pub fn build_table_grid_from_table_row(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let grid = d.w_ele(f, "tblGrid")?
+    if html_to_docx.vnode.vnode_has_children(d.heap, v_node.clone()) {
+        let count = grid_column_count_of_row(d.heap, v_node)
+        let grid_width = d.heap.number(d.heap.get(attributes.clone(), "maximumWidth")) / count
+        let widths = d.heap.get(attributes, "tableGridColumnWidths")
+        let known = widths is .List(_) && d.heap.len(widths.clone()).to_f64() == count
+        if std.f64.is_finite(count) {
+            let index = 0.0
+            while index < count {
+                let e = d.w_ele(grid, "gridCol")?
+                let value: html_to_docx.js.Val = if known { d.heap.at(widths.clone(), index.to_u64()) } else { .Num { value: grid_width } }
+                d.w_att_str(e, "w", d.heap.text(value))?
+                index += 1.0
+            }
+        }
+    }
+    f
+}
+
+pub fn build_table_borders(mut d: html_to_docx.docx_document.Docx, table_border: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let borders = d.w_ele(f, "tblBorders")?
+    let strokes = d.heap.get(table_border.clone(), "strokes")
+    let colors = d.heap.get(table_border.clone(), "colors")
+    for border in d.heap.keys(table_border) {
+        if border == "strokes" || border == "colors" { continue }
+        let size = d.heap.get(table_border.clone(), border.clone())
+        if !size.truthy() { continue }
+        let bf = build_border(mut d, .Str { value: border.clone() }, size, .Num { value: 0.0 }, d.heap.get(colors.clone(), border.clone()), d.heap.get(strokes.clone(), border.clone()))?
+        d.import(borders, bf)?
+    }
+    f
+}
+
+pub fn build_table_width(mut d: html_to_docx.docx_document.Docx, table_width: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tblW")?
+    d.w_att_str(e, "type", "dxa")?
+    d.w_att_str(e, "w", d.heap.text(table_width))?
+    f
+}
+
+pub fn build_table_cell_margins(mut d: html_to_docx.docx_document.Docx, margin: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tblCellMar")?
+    let half = d.heap.number(margin.clone()) / 2.0
+    for side in ["top", "bottom"] {
+        let mf = build_cell_margin(mut d, side.clone(), .Num { value: half })?
+        d.import(e, mf)?
+    }
+    for side in ["left", "right"] {
+        let mf = build_cell_margin(mut d, side.clone(), margin.clone())?
+        d.import(e, mf)?
+    }
+    f
+}
+
+pub fn build_table_indent(mut d: html_to_docx.docx_document.Docx, table_indent: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let e = d.w_ele(f, "tblInd")?
+    d.w_att_str(e, "w", d.heap.text(table_indent))?
+    d.w_att_str(e, "type", "dxa")?
+    f
+}
+
+/// ECMA-376 CT_TblPrBase child element sequence (§17.4.60).
+pub const TBLPR_ELEMENT_ORDER: [str; 15] = [
+    "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize",
+    "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook",
+]
+
+pub fn build_table_properties(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let properties = d.w_ele(f, "tblPr")?
+    let children: Vec<Child> = []
+    let has_table_indent = false
+    let has_table_layout = false
+
+    let is_plain = attributes is .Object(_) && d.heap.class_of(attributes.clone()) == .Plain
+    if is_plain {
+        for key in d.heap.keys(attributes.clone()) {
+            match key {
+                "tableIndent" => {
+                    let fragment = build_table_indent(mut d, d.heap.get(attributes.clone(), key.clone()))?
+                    children.push(Child { name: "tblInd".clone(), fragment })
+                    has_table_indent = true
+                    d.heap.delete(attributes.clone(), key.clone())
+                },
+                "tableBorder" => {
+                    let value = d.heap.get(attributes.clone(), key.clone())
+                    let top = d.heap.get(value.clone(), "top")
+                    let bottom = d.heap.get(value.clone(), "bottom")
+                    let left = d.heap.get(value.clone(), "left")
+                    let right = d.heap.get(value.clone(), "right")
+                    if top.truthy() || bottom.truthy() || left.truthy() || right.truthy() {
+                        let fragment = build_table_borders(mut d, value.clone())?
+                        children.push(Child { name: "tblBorders".clone(), fragment })
+                    }
+                },
+                "tableCellSpacing" => {
+                    let value = d.heap.get(attributes.clone(), key.clone())
+                    if value.truthy() {
+                        let fragment = build_table_cell_spacing(mut d, value.clone())?
+                        children.push(Child { name: "tblCellSpacing".clone(), fragment })
+                    }
+                    d.heap.delete(attributes.clone(), key.clone())
+                },
+                "width" => {
+                    let value = d.heap.get(attributes.clone(), key.clone())
+                    if value.truthy() {
+                        let fragment = build_table_width(mut d, value.clone())?
+                        children.push(Child { name: "tblW".clone(), fragment })
+                    }
+                    d.heap.delete(attributes.clone(), key.clone())
+                },
+                "tableFloat" => {
+                    let value = d.heap.get(attributes.clone(), key.clone())
+                    let side = d.heap.get(value.clone(), "side")
+                    let gap = d.heap.get(value.clone(), "gap")
+                    let from_text = html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_twip(d.heap.number(gap)))
+                    let pf = d.w_fragment()?
+                    let e = d.w_ele(pf, "tblpPr")?
+                    d.w_att_str(e, "leftFromText", if tbl_is_str(side.clone(), "right") { from_text.clone() } else { "0".clone() })?
+                    d.w_att_str(e, "rightFromText", if tbl_is_str(side.clone(), "left") { from_text.clone() } else { "0".clone() })?
+                    d.w_att_str(e, "topFromText", "0")?
+                    d.w_att_str(e, "bottomFromText", from_text)?
+                    d.w_att_str(e, "vertAnchor", "text")?
+                    d.w_att_str(e, "horzAnchor", "margin")?
+                    d.w_att(e, "tblpXSpec", side)?
+                    d.w_att_str(e, "tblpY", "0")?
+                    children.push(Child { name: "tblpPr".clone(), fragment: pf })
+
+                    let of = d.w_fragment()?
+                    let overlap = d.w_ele(of, "tblOverlap")?
+                    d.w_att_str(overlap, "val", "never")?
+                    children.push(Child { name: "tblOverlap".clone(), fragment: of })
+                    has_table_layout = true
+                    d.heap.delete(attributes.clone(), key.clone())
+                },
+                "tableLayout" => {
+                    let value = d.heap.get(attributes.clone(), key.clone())
+                    let lf = d.w_fragment()?
+                    let e = d.w_ele(lf, "tblLayout")?
+                    d.w_att(e, "type", value)?
+                    children.push(Child { name: "tblLayout".clone(), fragment: lf })
+                    has_table_layout = true
+                },
+                _ => {},
+            }
+        }
+    }
+
+    let margin = build_table_cell_margins(mut d, .Num { value: DEFAULT_TABLE_CELL_MARGIN })?
+    children.push(Child { name: "tblCellMar".clone(), fragment: margin })
+
+    let table_align: html_to_docx.js.Val = if attributes.truthy() && d.heap.get(attributes.clone(), "tableAlign").truthy() {
+        d.heap.get(attributes.clone(), "tableAlign")
+    } else {
+        .Str { value: "center".clone() }
+    }
+    let alignment = build_horizontal_alignment(mut d, table_align)?
+    children.push(Child { name: "jc".clone(), fragment: alignment })
+    if attributes.truthy() && d.heap.get(attributes.clone(), "tableAlign").truthy() {
+        d.heap.delete(attributes.clone(), "tableAlign")
+    }
+
+    build_ordered_properties(mut d, properties, children, TBLPR_ELEMENT_ORDER, has_table_indent || has_table_layout)?
+    f
+}
+
+// ---------------------------------------------------------------- the children of a table
+
+pub fn table_children_in_render_order(mut h: html_to_docx.js.Heap, table_vnode: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    h.list(tbl_render_order(h, table_vnode))
+}
+
+pub fn children_named(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, tag_names: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    h.list(tbl_named_children_list(h, v_node, tag_names))
+}
+
+pub fn table_grid_column_count_of(h: html_to_docx.js.Heap, table_vnode: html_to_docx.js.Val) -> f64 {
+    if !html_to_docx.vnode.vnode_has_children(h, table_vnode.clone()) { return 0.0 }
+    let colgroup: html_to_docx.js.Val = .Undefined
+    for child in h.items(h.get(table_vnode.clone(), "children")) {
+        if tbl_tag_is(h, child.clone(), "colgroup") { colgroup = child.clone(); break }
+    }
+    if colgroup.truthy() && html_to_docx.vnode.vnode_has_children(h, colgroup.clone()) {
+        let count: u64 = 0
+        for child in h.items(h.get(colgroup.clone(), "children")) {
+            if tbl_tag_is(h, child.clone(), "col") { count += 1 }
+        }
+        return count.to_f64()
+    }
+    let rows: Vec<html_to_docx.js.Val> = []
+    for child in tbl_render_order(h, table_vnode) {
+        if tbl_tag_is_listed(h, child.clone(), ["thead", "tbody", "tfoot"]) && html_to_docx.vnode.vnode_has_children(h, child.clone()) {
+            for grand_child in h.items(h.get(child.clone(), "children")) { rows.push(grand_child.clone()) }
+        } else {
+            rows.push(child.clone())
+        }
+    }
+    for row in rows {
+        if tbl_tag_is(h, row.clone(), "tr") { return grid_column_count_of_row(h, row) }
+    }
+    0.0
+}
+
+pub fn limit_column_span(mut h: html_to_docx.js.Heap, cell_vnode: html_to_docx.js.Val, limit: html_to_docx.js.Val) -> f64 {
+    let declared = declared_column_span_of(h, cell_vnode.clone())
+    if !declared.truthy() { return 1.0 }
+    let parsed = html_to_docx.js.parse_int(h.text(declared.clone()))
+    let at_least_one = if parsed == 0.0 || std.f64.is_nan(parsed) { 1.0 } else { parsed }
+    let span = tbl_js_min(tbl_js_max(at_least_one, 1.0), h.number(limit))
+    if html_to_docx.js.number_text(span) != h.text(declared) {
+        h.set(h.get(cell_vnode, "properties"), "colSpan", .Str { value: html_to_docx.js.number_text(span) })
+    }
+    span
+}
+
+// ---------------------------------------------------------------- how much a document's spans may add
+
+pub fn span_allowance_of(mut h: html_to_docx.js.Heap, owner: html_to_docx.js.Val, cell_count: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let existing = h.get(owner.clone(), "_spanAllowance")
+    let allowance = if existing.truthy() {
+        existing
+    } else {
+        let made = h.object()
+        h.set(made, "columns", .Num { value: 50000.0 })
+        h.set(made, "cells", .Num { value: 20000.0 })
+        made
+    }
+    let add = 8.0 * h.number(cell_count)
+    let columns = h.number(h.get(allowance.clone(), "columns")) + add
+    let cells = h.number(h.get(allowance.clone(), "cells")) + add
+    h.set(allowance.clone(), "columns", .Num { value: columns })
+    h.set(allowance.clone(), "cells", .Num { value: cells })
+    h.set(owner, "_spanAllowance", allowance.clone())
+    allowance
+}
+
+pub fn reset_span_allowance(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val) {
+    h.delete(docx_document_instance, "_spanAllowance")
+}
+
+pub fn limit_spans(mut h: html_to_docx.js.Heap, table_vnode: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val, depth: html_to_docx.js.Val) {
+    if !html_to_docx.vnode.vnode_has_children(h, table_vnode.clone()) { return }
+    let parents: Vec<html_to_docx.js.Val> = [table_vnode.clone()]
+    for child in tbl_named_children(h, table_vnode.clone(), ["thead", "tbody", "tfoot"]) { parents.push(child.clone()) }
+    let rows: Vec<Vec<html_to_docx.js.Val>> = []
+    for parent in parents {
+        for row in tbl_named_children(h, parent, ["tr"]) {
+            if !is_empty_table_row(h, row.clone()) { rows.push(tbl_named_children(h, row, ["td", "th"])) }
+        }
+    }
+    let cell_count: u64 = 0
+    for cells in rows.clone() { cell_count += cells.len() }
+    for cells in rows.clone() {
+        for cell in cells { let _ = limit_column_span(mut h, cell, .Num { value: MAX_TABLE_COLUMNS }) }
+    }
+
+    let owner: html_to_docx.js.Val = if docx_document_instance.truthy() { docx_document_instance } else { table_vnode.clone() }
+    let allowance = span_allowance_of(mut h, owner, .Num { value: cell_count.to_f64() })
+    // The deeper a table is nested, the more the indentation of its XML takes.
+    let cost = 1.0 + std.f64.floor(h.number(depth) / 5.0)
+    let columns = h.number(h.get(allowance.clone(), "columns"))
+    let grid_columns = tbl_js_min(
+        tbl_js_min(table_grid_column_count_of(h, table_vnode.clone()), MAX_TABLE_COLUMNS),
+        SAFE_TABLE_COLUMNS + std.f64.floor(columns / cost),
+    )
+    h.set(allowance.clone(), "columns", .Num { value: columns - cost * tbl_js_max(0.0, grid_columns - SAFE_TABLE_COLUMNS) })
+
+    let column_limit = tbl_js_max(SAFE_TABLE_COLUMNS, grid_columns)
+    for cells in rows.clone() {
+        column_limit = tbl_js_max(column_limit, cells.len().to_f64())
+    }
+    // Counted over the whole table, so a wide heading may merge its cells over a few rows.
+    let cells_to_fill = SAFE_TABLE_COLUMNS * rows.len().to_f64()
+    for cells in rows.clone() {
+        let spare = column_limit - cells.len().to_f64()
+        for cell in cells {
+            let span = limit_column_span(mut h, cell.clone(), .Num { value: spare + 1.0 })
+            spare = spare - (span - 1.0)
+            let rows_below = h.number(h.get(h.get(cell.clone(), "properties"), "rowSpan")) - 1.0
+            if rows_below == rows_below && rows_below != 0.0 {
+                // Below 1 or a fraction never counts down to 0, so it runs to the last row.
+                let filled = if std.f64.is_finite(rows_below) && std.f64.floor(rows_below) == rows_below && rows_below > 0.0 {
+                    tbl_js_min(rows_below, rows.len().to_f64())
+                } else {
+                    rows.len().to_f64()
+                }
+                let allowance_cells = h.number(h.get(allowance.clone(), "cells"))
+                if filled > tbl_js_min(cells_to_fill, allowance_cells / cost) {
+                    h.delete(h.get(cell, "properties"), "rowSpan")
+                } else {
+                    cells_to_fill = cells_to_fill - filled
+                    h.set(allowance.clone(), "cells", .Num { value: allowance_cells - cost * filled })
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- every grid column's width
+
+pub fn col_width_of(h: html_to_docx.js.Heap, col_vnode: html_to_docx.js.Val, table_width: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let properties = h.get(col_vnode, "properties")
+    let style = h.get(properties.clone(), "style")
+    let declared = if h.get(style.clone(), "width").truthy() {
+        h.get(style, "width")
+    } else if h.get(h.get(properties.clone(), "attributes"), "width").truthy() {
+        h.get(h.get(properties.clone(), "attributes"), "width")
+    } else {
+        h.get(properties, "width")
+    }
+    if !declared.truthy() { return .Undefined }
+    let text = h.text(declared.clone())
+    let value = if tbl_is_pixel_number(text.clone()) { "${text}px" } else { text }
+    match fixup_column_width(h, .Str { value }, table_width) {
+        .Num { value } => if std.f64.is_finite(value) { .Num { value } } else { .Undefined },
+        _ => .Undefined,
+    }
+}
+
+pub fn whole_widths(mut h: html_to_docx.js.Heap, widths: html_to_docx.js.Val, total: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let rounded: Vec<html_to_docx.js.Val> = []
+    let sum = 0.0
+    for width in h.items(widths) {
+        let value = tbl_js_max(0.0, html_to_docx.js.round(h.number(width)))
+        sum += value
+        rounded.push(.Num { value })
+    }
+    let drift = html_to_docx.js.round(h.number(total)) - sum
+    if rounded.len() > 0 && tbl_abs(drift) <= rounded.len().to_f64() {
+        // Rounding up hundreds of narrow columns can add up to more than the last one has.
+        let last = rounded.len() - 1
+        let value = match rounded[last] { .Num { value } => value, _ => 0.0 }
+        rounded[last] = .Num { value: tbl_js_max(0.0, value + drift) }
+    }
+    h.list(rounded)
+}
+
+pub fn table_grid_column_widths_of(mut h: html_to_docx.js.Heap, table_vnode: html_to_docx.js.Val, table_width: html_to_docx.js.Val, is_fixed_layout: bool) -> html_to_docx.js.Val {
+    let count = table_grid_column_count_of(h, table_vnode.clone())
+    let width = h.number(table_width.clone())
+    if !tbl_number_truthy(count) || std.f64.is_nan(count) || !(width > 0.0) {
+        let none: Vec<html_to_docx.js.Val> = []
+        return h.list(none)
+    }
+    let colgroup: html_to_docx.js.Val = .Undefined
+    if is_fixed_layout && html_to_docx.vnode.vnode_has_children(h, table_vnode.clone()) {
+        for child in h.items(h.get(table_vnode.clone(), "children")) {
+            if tbl_tag_is(h, child.clone(), "colgroup") { colgroup = child.clone(); break }
+        }
+    }
+    let cols: Vec<html_to_docx.js.Val> = []
+    if colgroup.truthy() && html_to_docx.vnode.vnode_has_children(h, colgroup.clone()) {
+        for child in h.items(h.get(colgroup.clone(), "children")) {
+            if tbl_tag_is(h, child.clone(), "col") { cols.push(child.clone()) }
+        }
+    }
+    if cols.len().to_f64() != count {
+        let fill = width / count
+        let widths: Vec<html_to_docx.js.Val> = []
+        match tbl_count_u64(count) {
+            .Some(n) => for _ in 0..n { widths.push(.Num { value: fill }) },
+            .None => {
+                let none: Vec<html_to_docx.js.Val> = []
+                return h.list(none)
+            },
+        }
+        return whole_widths(mut h, h.list(widths), .Num { value: width })
+    }
+    let declared: Vec<html_to_docx.js.Val> = []
+    for col in cols { declared.push(col_width_of(h, col.clone(), table_width.clone())) }
+    let set = 0.0
+    let unset: u64 = 0
+    for item in declared.clone() {
+        if item is .Undefined { unset += 1 }
+        else if item.truthy() { set += h.number(item) }
+    }
+    let share = if unset > 0 { tbl_js_max(0.0, width - set) / unset.to_f64() } else { 0.0 }
+    let mapped: Vec<html_to_docx.js.Val> = []
+    for item in declared {
+        mapped.push(match item { .Undefined => .Num { value: share }, _ => .Num { value: h.number(item) } })
+    }
+    let total = if unset > 0 { tbl_js_max(width, set) } else { set }
+    whole_widths(mut h, h.list(mapped), .Num { value: total })
+}
+
+// ---------------------------------------------------------------- the table
+
+pub const MAX_TABLE_COLUMNS: f64 = 1000.0
+
+pub const SAFE_TABLE_COLUMNS: f64 = 63.0
+
+pub fn build_table(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let depth: html_to_docx.js.Val = if d.heap.get(attributes.clone(), "tableDepth").truthy() { d.heap.get(attributes.clone(), "tableDepth") } else { .Num { value: 0.0 } }
+    limit_spans(mut d.heap, v_node.clone(), d.this.clone(), depth)
+
+    let f = d.w_fragment()?
+    let table = d.w_ele(f, "tbl")?
+    let modified = d.heap.spread(attributes)
+    let exact_pixel_borders = d.get("browserLayout").truthy()
+    let layout = layout_of(mut d.heap, d.this.clone())
+    let browser_layout = d.heap.get(layout, "browserLayout").truthy()
+    // A nested table lays out on its own; it does not inherit its parent's fixed layout or grid.
+    d.heap.delete(modified.clone(), "tableLayout")
+    d.heap.delete(modified.clone(), "tableGridColumnWidths")
+
+    if html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) && d.heap.get(v_node.clone(), "properties").truthy() {
+        let properties = d.heap.get(v_node.clone(), "properties")
+        let table_attrs = if d.heap.get(properties.clone(), "attributes").truthy() { d.heap.get(properties.clone(), "attributes") } else { d.heap.object() }
+        let table_styles = if d.heap.get(properties.clone(), "style").truthy() { d.heap.get(properties.clone(), "style") } else { d.heap.object() }
+
+        let doc_borders = d.get("tableBorders")
+        let border_size = d.heap.get(doc_borders.clone(), "size")
+        let border_strike = d.heap.get(doc_borders.clone(), "stroke")
+        let border_color = d.heap.get(doc_borders, "color")
+        let table_borders = d.heap.object()
+        d.heap.set(table_borders.clone(), "strokes", d.heap.spread(set_up_directional_border_stroke(mut d.heap, border_strike.clone())))
+        d.heap.set(table_borders.clone(), "colors", d.heap.spread(set_up_directional_border_color(mut d.heap, border_color.clone())))
+        let table_cell_borders = d.heap.object()
+        d.heap.set(table_cell_borders.clone(), "strokes", set_up_directional_border_stroke(mut d.heap, border_strike.clone()))
+        d.heap.set(table_cell_borders.clone(), "colors", set_up_directional_border_color(mut d.heap, border_color.clone()))
+        if d.heap.number(border_size.clone()) > 0.0 {
+            set_up_directional_border_size(mut d.heap, table_borders.clone(), border_size.clone())
+            set_up_directional_border_size(mut d.heap, table_cell_borders.clone(), border_size.clone())
+        }
+
+        let border_attribute = d.heap.get(table_attrs.clone(), "border")
+        if !std.f64.is_nan(d.heap.number(border_attribute.clone())) {
+            d.heap.set(modified.clone(), "isTableBorderAttributeGiven", .Bool { value: true })
+            let parsed_number = tbl_parse_int_auto(d.heap.text(border_attribute.clone()))
+            if tbl_number_truthy(parsed_number) {
+                border_size = .Num { value: parsed_number }
+                let defaults = html_to_docx.constants.default_table_border_attribute_options(mut d.heap)
+                border_strike = d.heap.get(defaults, "stroke")
+                set_up_directional_border_size(mut d.heap, table_borders.clone(), .Num { value: parsed_number })
+                d.heap.set(table_borders.clone(), "strokes", set_up_directional_border_stroke(mut d.heap, border_strike.clone()))
+                d.heap.set(table_borders.clone(), "colors", set_up_directional_border_color(mut d.heap, border_color.clone()))
+                // In such cases, the inner cells also get a border of size 1.
+                set_up_directional_border_size(mut d.heap, table_cell_borders.clone(), .Num { value: 1.0 })
+                d.heap.set(table_cell_borders.clone(), "strokes", set_up_directional_border_stroke(mut d.heap, border_strike.clone()))
+                d.heap.set(table_cell_borders.clone(), "colors", set_up_directional_border_color(mut d.heap, border_color.clone()))
+            }
+        } else if border_attribute.truthy() {
+            d.heap.set(modified.clone(), "isTableBorderAttributeGiven", .Bool { value: true })
+            let defaults = html_to_docx.constants.default_table_border_attribute_options(mut d.heap)
+            let stroke = d.heap.get(defaults.clone(), "stroke")
+            let size = d.heap.get(defaults, "size")
+            // A string that is not 0: the border is 1 and solid.
+            border_size = size
+            border_strike = stroke
+            set_up_directional_border_size(mut d.heap, table_borders.clone(), border_size.clone())
+            d.heap.set(table_borders.clone(), "strokes", set_up_directional_border_stroke(mut d.heap, border_strike.clone()))
+            d.heap.set(table_borders.clone(), "colors", set_up_directional_border_color(mut d.heap, border_color.clone()))
+            set_up_directional_border_size(mut d.heap, table_cell_borders.clone(), .Num { value: 1.0 })
+            d.heap.set(table_cell_borders.clone(), "strokes", set_up_directional_border_stroke(mut d.heap, border_strike.clone()))
+            d.heap.set(table_cell_borders.clone(), "colors", set_up_directional_border_color(mut d.heap, border_color.clone()))
+        }
+
+        for table_style in d.heap.keys(table_styles.clone()) {
+            let value = d.heap.get(table_styles.clone(), table_style.clone())
+            match table_style {
+                "border" => {
+                    let parsed = css_border_parser(mut d.heap, value.clone(), doc_borders.clone(), exact_pixel_borders)
+                    let css_size = d.heap.at(parsed.clone(), 0)
+                    let css_stroke = d.heap.at(parsed.clone(), 1)
+                    let css_color = d.heap.at(parsed.clone(), 2)
+                    if !css_size.nullish() { border_size = css_size }
+                    border_color = if css_color.truthy() { css_color } else { border_color.clone() }
+                    border_strike = if css_stroke.truthy() { css_stroke } else { border_strike.clone() }
+                    set_up_directional_border_size(mut d.heap, table_borders.clone(), border_size.clone())
+                    d.heap.set(table_borders.clone(), "strokes", d.heap.spread(set_up_directional_border_stroke(mut d.heap, border_strike.clone())))
+                    d.heap.set(table_borders.clone(), "colors", d.heap.spread(set_up_directional_border_color(mut d.heap, border_color.clone())))
+                },
+                "border-collapse" => {
+                    if tbl_is_str(value.clone(), "collapse") {
+                        d.heap.set(table_borders.clone(), "insideV", border_size.clone())
+                        d.heap.set(table_borders.clone(), "insideH", border_size.clone())
+                        let strokes = d.heap.spread(d.heap.get(table_borders.clone(), "strokes"))
+                        d.heap.set(strokes.clone(), "insideH", border_strike.clone())
+                        d.heap.set(strokes.clone(), "insideV", border_strike.clone())
+                        d.heap.set(table_borders.clone(), "strokes", strokes)
+                        let colors = d.heap.spread(d.heap.get(table_borders.clone(), "colors"))
+                        d.heap.set(colors.clone(), "insideH", border_color.clone())
+                        d.heap.set(colors.clone(), "insideV", border_color.clone())
+                        d.heap.set(table_borders.clone(), "colors", colors)
+                    } else {
+                        d.heap.set(table_borders.clone(), "insideV", .Num { value: 0.0 })
+                        d.heap.set(table_borders.clone(), "insideH", .Num { value: 0.0 })
+                    }
+                },
+                "border-width" => set_up_directional_border_size(mut d.heap, table_borders.clone(), border_size_parser(d.heap, value.clone(), exact_pixel_borders)),
+                "border-style" => {
+                    let stroke = border_style_parser(d.heap, value.clone())
+                    d.heap.set(table_borders.clone(), "strokes", d.heap.spread(set_up_directional_border_stroke(mut d.heap, stroke)))
+                },
+                "border-color" => {
+                    let color = html_to_docx.color_conversion.fixup_color_code(d.heap.text(value.clone()))
+                    d.heap.set(table_borders.clone(), "colors", d.heap.spread(set_up_directional_border_color(mut d.heap, .Str { value: color })))
+                },
+                "border-left" | "border-right" | "border-top" | "border-bottom" => {
+                    let side = if table_style == "border-left" { "left".clone() } else if table_style == "border-right" { "right".clone() } else if table_style == "border-top" { "top".clone() } else { "bottom".clone() }
+                    let parsed = css_border_parser(mut d.heap, value.clone(), .Undefined, exact_pixel_borders)
+                    d.heap.set(table_borders.clone(), side.clone(), d.heap.at(parsed.clone(), 0))
+                    d.heap.set(table_borders.clone(), "colors", tbl_spread_set(mut d.heap, d.heap.get(table_borders.clone(), "colors"), side.clone(), d.heap.at(parsed.clone(), 2)))
+                    d.heap.set(table_borders.clone(), "strokes", tbl_spread_set(mut d.heap, d.heap.get(table_borders.clone(), "strokes"), side.clone(), d.heap.at(parsed.clone(), 1)))
+                },
+                "border-left-color" | "border-right-color" | "border-top-color" | "border-bottom-color" => {
+                    let side = if table_style == "border-left-color" { "left".clone() } else if table_style == "border-right-color" { "right".clone() } else if table_style == "border-top-color" { "top".clone() } else { "bottom".clone() }
+                    let color = html_to_docx.color_conversion.fixup_color_code(d.heap.text(value.clone()))
+                    d.heap.set(table_borders.clone(), "colors", tbl_spread_set(mut d.heap, d.heap.get(table_borders.clone(), "colors"), side, .Str { value: color }))
+                },
+                "border-left-width" | "border-right-width" | "border-top-width" | "border-bottom-width" => {
+                    let side = if table_style == "border-left-width" { "left".clone() } else if table_style == "border-right-width" { "right".clone() } else if table_style == "border-top-width" { "top".clone() } else { "bottom".clone() }
+                    d.heap.set(table_borders.clone(), side, border_size_parser(d.heap, value.clone(), exact_pixel_borders))
+                },
+                "border-left-style" | "border-right-style" | "border-top-style" | "border-bottom-style" => {
+                    let side = if table_style == "border-left-style" { "left".clone() } else if table_style == "border-right-style" { "right".clone() } else if table_style == "border-top-style" { "top".clone() } else { "bottom".clone() }
+                    let stroke = border_style_parser(d.heap, value.clone())
+                    d.heap.set(table_borders.clone(), "strokes", tbl_spread_set(mut d.heap, d.heap.get(table_borders.clone(), "strokes"), side, stroke))
+                },
+                "margin-left" => {
+                    if browser_layout {
+                        // <w:tblInd> is the distance from the text margin to the table's leading edge.
+                        let indent = absolute_length_to_twip(d.heap, value.clone())
+                        if !(indent is .Undefined) { d.heap.set(modified.clone(), "tableIndent", indent) }
+                    }
+                },
+                "text-align" => {
+                    match value.clone() {
+                        .Str(align) => if tbl_is_listed(align, ["left", "right", "center", "justify"]) { d.heap.set(modified.clone(), "textAlign", value) },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+        }
+
+        // A table the text runs beside, at the margin's left or right edge.
+        let data_wrap = d.heap.get(table_attrs.clone(), "data-wrap")
+        if browser_layout && (tbl_is_str(data_wrap.clone(), "left") || tbl_is_str(data_wrap.clone(), "right")) {
+            let gap = d.heap.number(d.heap.get(table_attrs.clone(), "data-wrap-gap"))
+            let gap = if std.f64.is_finite(gap) && gap >= 0.0 { tbl_js_min(48.0, gap) } else { 12.0 }
+            let table_float = d.heap.object()
+            d.heap.set(table_float.clone(), "side", data_wrap)
+            d.heap.set(table_float.clone(), "gap", .Num { value: gap })
+            d.heap.set(modified.clone(), "tableFloat", table_float)
+        }
+
+        // Handle HTML align attribute for table position (e.g., <table align="center">).
+        let align = d.heap.get(table_attrs.clone(), "align")
+        if align.truthy() {
+            let align_value = std.text.lower(d.heap.text(align))
+            if tbl_is_listed(align_value.clone(), ["left", "right", "center", "justify"]) {
+                d.heap.set(modified.clone(), "tableAlign", .Str { value: align_value })
+            }
+        }
+
+        d.heap.set(modified.clone(), "tableBorder", table_borders)
+        d.heap.set(modified.clone(), "tableCellSpacing", .Num { value: 0.0 })
+        if !d.heap.keys(table_cell_borders.clone()).is_empty() {
+            d.heap.set(modified.clone(), "tableCellBorder", table_cell_borders)
+        }
+
+        let minimum_width: Option<f64> = .None
+        let maximum_width: Option<f64> = .None
+        let width: Option<f64> = .None
+
+        let min_width_text = d.heap.text(d.heap.get(table_styles.clone(), "min-width"))
+        if html_to_docx.unit_conversion.pixel_match(min_width_text.clone()) is .Some(m) {
+            minimum_width = .Some(html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)))
+        } else if html_to_docx.unit_conversion.percentage_match(min_width_text) is .Some(m) {
+            minimum_width = .Some(html_to_docx.js.round((html_to_docx.js.text_number(m) / 100.0) * d.heap.number(d.heap.get(attributes.clone(), "maximumWidth"))))
+        }
+        let max_width_text = d.heap.text(d.heap.get(table_styles.clone(), "max-width"))
+        if html_to_docx.unit_conversion.pixel_match(max_width_text.clone()) is .Some(m) {
+            maximum_width = .Some(html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)))
+        } else if html_to_docx.unit_conversion.percentage_match(max_width_text) is .Some(m) {
+            maximum_width = .Some(html_to_docx.js.round((html_to_docx.js.text_number(m) / 100.0) * d.heap.number(d.heap.get(attributes.clone(), "maximumWidth"))))
+        }
+        let width_text = d.heap.text(d.heap.get(table_styles.clone(), "width"))
+        if html_to_docx.unit_conversion.pixel_match(width_text.clone()) is .Some(m) {
+            width = .Some(html_to_docx.unit_conversion.pixel_to_twip(html_to_docx.js.text_number(m)))
+        } else if html_to_docx.unit_conversion.percentage_match(width_text) is .Some(m) {
+            width = .Some(html_to_docx.js.round((html_to_docx.js.text_number(m) / 100.0) * d.heap.number(d.heap.get(attributes.clone(), "maximumWidth"))))
+        }
+
+        // If width isn't supplied, we should have min-width as the width.
+        if tbl_some_truthy(width) {
+            d.heap.set(modified.clone(), "width", .Num { value: tbl_some(width) })
+            if tbl_some_truthy(maximum_width) {
+                d.heap.set(modified.clone(), "width", .Num { value: tbl_js_min(d.heap.number(d.heap.get(modified.clone(), "width")), tbl_some(maximum_width)) })
+            }
+            if tbl_some_truthy(minimum_width) {
+                d.heap.set(modified.clone(), "width", .Num { value: tbl_js_max(d.heap.number(d.heap.get(modified.clone(), "width")), tbl_some(minimum_width)) })
+            }
+        } else if tbl_some_truthy(minimum_width) {
+            d.heap.set(modified.clone(), "width", .Num { value: tbl_some(minimum_width) })
+        }
+        if d.heap.get(modified.clone(), "width").truthy() {
+            let clamped = tbl_js_min(d.heap.number(d.heap.get(modified.clone(), "width")), d.heap.number(d.heap.get(attributes.clone(), "maximumWidth")))
+            d.heap.set(modified.clone(), "width", .Num { value: clamped })
+        }
+
+        let height = d.heap.get(table_styles.clone(), "height")
+        if height.truthy() {
+            let page_size = d.get("pageSize")
+            let fixed = fixup_row_height(d.heap, height, d.heap.get(page_size, "height"))
+            d.heap.set(modified.clone(), "height", fixed)
+        }
+
+        // `table-layout: fixed` keeps the columns as given.
+        if browser_layout && tbl_is_str(d.heap.get(table_styles.clone(), "table-layout"), "fixed") {
+            d.heap.set(modified.clone(), "tableLayout", .Str { value: "fixed".clone() })
+        }
+    }
+
+    // Each grid column's width, so every cell knows how wide it is.
+    let is_fixed = tbl_is_str(d.heap.get(modified.clone(), "tableLayout"), "fixed")
+    let table_width: html_to_docx.js.Val = if is_fixed {
+        let own = d.heap.get(modified.clone(), "width")
+        if own.truthy() { own } else { d.heap.get(attributes.clone(), "maximumWidth") }
+    } else {
+        d.heap.get(attributes.clone(), "maximumWidth")
+    }
+    let widths = table_grid_column_widths_of(mut d.heap, v_node.clone(), table_width, is_fixed)
+    d.heap.set(modified.clone(), "tableGridColumnWidths", widths)
+    let properties = build_table_properties(mut d, modified.clone())?
+    d.import(table, properties)?
+
+    // Table to row group to row; buildTableRow passes a row's styles on to its cells.
+    if html_to_docx.vnode.vnode_has_children(d.heap, v_node.clone()) {
+        let parents: Vec<html_to_docx.js.Val> = [v_node.clone()]
+        for child in d.heap.items(d.heap.get(v_node.clone(), "children")) {
+            if tbl_tag_is_listed(d.heap, child.clone(), ["thead", "tbody", "tfoot"]) { parents.push(child.clone()) }
+        }
+        for parent in parents {
+            let children = d.heap.get(parent.clone(), "children")
+            cascade_styles(mut d.heap, parent, children, d.this.clone())
+        }
+    }
+
+    let is_table_grid_built = false
+    let row_span_map = d.heap.instance(.Map)
+    if html_to_docx.vnode.vnode_has_children(d.heap, v_node.clone()) {
+        let table_children = tbl_render_order(d.heap, v_node.clone())
+        let index: u64 = 0
+        while index < table_children.len() {
+            let child = table_children[index].clone()
+            if tbl_tag_is(d.heap, child.clone(), "colgroup") && !is_table_grid_built {
+                let grid = build_table_grid(mut d, child, modified.clone())?
+                d.import(table, grid)?
+                is_table_grid_built = true
+            } else if tbl_tag_is(d.heap, child.clone(), "thead") {
+                let grandchildren = d.heap.items(d.heap.get(child.clone(), "children"))
+                let iterator_index: u64 = 0
+                while iterator_index < grandchildren.len() {
+                    let grand_child = grandchildren[iterator_index].clone()
+                    if tbl_tag_is(d.heap, grand_child.clone(), "tr") {
+                        if iterator_index == 0 && !is_table_grid_built {
+                            let grid = build_table_grid_from_table_row(mut d, grand_child.clone(), modified.clone())?
+                            d.import(table, grid)?
+                            is_table_grid_built = true
+                        }
+                        let row_attributes = d.heap.spread(modified.clone())
+                        d.heap.set(row_attributes.clone(), "tableHeaderRow", .Bool { value: browser_layout })
+                        let equivalent = set_border_index_equivalent(iterator_index, grandchildren.len())
+                        let maybe = build_table_row(mut d, grand_child, row_attributes, row_span_map.clone(), equivalent)?
+                        match maybe { .Some(row) => d.import(table, row)?, .None => {} }
+                    }
+                    iterator_index += 1
+                }
+            } else if tbl_tag_is(d.heap, child.clone(), "tbody") || tbl_tag_is(d.heap, child.clone(), "tfoot") {
+                let is_footer = tbl_tag_is(d.heap, child.clone(), "tfoot")
+                // A rowspan never crosses into the footer.
+                let section_row_span_map = if is_footer { d.heap.instance(.Map) } else { row_span_map.clone() }
+                let rows_above: u64 = if is_footer && is_table_grid_built { 1 } else { 0 }
+                let grandchildren = d.heap.items(d.heap.get(child.clone(), "children"))
+                let iterator_index: u64 = 0
+                while iterator_index < grandchildren.len() {
+                    let grand_child = grandchildren[iterator_index].clone()
+                    if tbl_tag_is(d.heap, grand_child.clone(), "tr") {
+                        if iterator_index == 0 && !is_table_grid_built {
+                            let grid = build_table_grid_from_table_row(mut d, grand_child.clone(), modified.clone())?
+                            d.import(table, grid)?
+                            is_table_grid_built = true
+                        }
+                        let equivalent = set_border_index_equivalent(iterator_index + rows_above, grandchildren.len() + rows_above)
+                        let maybe = build_table_row(mut d, grand_child, modified.clone(), section_row_span_map.clone(), equivalent)?
+                        match maybe { .Some(row) => d.import(table, row)?, .None => {} }
+                    }
+                    iterator_index += 1
+                }
+            } else if tbl_tag_is(d.heap, child.clone(), "tr") {
+                if index == 0 && !is_table_grid_built {
+                    let grid = build_table_grid_from_table_row(mut d, child.clone(), modified.clone())?
+                    d.import(table, grid)?
+                    is_table_grid_built = true
+                }
+                let equivalent = set_border_index_equivalent(index, d.heap.len(d.heap.get(v_node.clone(), "children")))
+                let maybe = build_table_row(mut d, child, modified.clone(), row_span_map.clone(), equivalent)?
+                match maybe { .Some(row) => d.import(table, row)?, .None => {} }
+            }
+            index += 1
+        }
+    }
+    f
+}
