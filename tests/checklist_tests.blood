@@ -1,0 +1,255 @@
+/// Ported from reference/tests/checklist.test.js.
+namespace html_to_docx.checklist
+
+priv const SUITE: str = "checklist"
+priv const UNCHECKED: str = "☐"
+priv const CHECKED: str = "☑"
+
+/// `compact(xml)`: drop pretty-print indentation between tags only.
+priv fn compact(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let out = ""
+    let at = 0u64
+    for found in html_to_docx.support.matches(xml, r">\n\s*<")? {
+        let gap = xml.find_from(found, at) catch { _ => continue }
+        out.push(xml[at..gap])
+        out.push("><")
+        at = gap + found.len()
+    }
+    out.push(xml[at..xml.len()])
+    out
+}
+
+/// `convert(html)`: browserLayout conversion and the parsed package.
+priv fn convert(body: str, options: str = r#"{"browserLayout": true}"#) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `assertParagraphCount(parsed, expectedCount)`.
+priv fn assert_paragraph_count(d: html_to_docx.support.Docx, expected: u64) fails { html_to_docx.support.Problem } {
+    assert d.paragraphs()?.len() == expected
+}
+
+/// One run of a paragraph, as `runsOf` gives it.
+priv struct Run { pub xml: str, pub text: Option<str>, pub tab: bool, pub strike: bool }
+
+/// `runsOf(paragraph)`.
+priv fn runs_of(p: html_to_docx.support.Paragraph) -> Vec<Run> fails { html_to_docx.support.Problem } {
+    let found: Vec<Run> = []
+    for run_xml in html_to_docx.support.matches(compact(p.xml)?, r"<w:r>[\s\S]*?</w:r>")? {
+        found.push(Run {
+            xml: run_xml.clone(),
+            text: html_to_docx.support.capture(run_xml, r"<w:t[^>]*>([^<]*)</w:t>", 1)?,
+            tab: run_xml.contains("<w:tab/>"),
+            strike: html_to_docx.support.is_match(run_xml, r"<w:strike\b")?,
+        })
+    }
+    found
+}
+
+/// `pPrOf(paragraph)`.
+priv fn ppr_of(p: html_to_docx.support.Paragraph) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.capture(compact(p.xml)?, r"<w:pPr>[\s\S]*?</w:pPr>", 0)? ?? ""
+}
+
+/// `expectCheckbox(paragraph, glyph)`.
+priv fn expect_checkbox(p: html_to_docx.support.Paragraph, glyph: str) fails { html_to_docx.support.Problem } {
+    let runs = runs_of(p)?
+    if runs.len() < 2 { fail html_to_docx.support.Problem { message: "fewer than two runs" } }
+    let glyph_run = runs[0].clone()
+    let tab_run = runs[1].clone()
+    assert glyph_run.text == .Some(glyph.clone())
+    assert glyph_run.xml.contains("<w:rFonts w:ascii=\"Segoe UI Symbol\" w:hAnsi=\"Segoe UI Symbol\" w:eastAsia=\"Segoe UI Symbol\" w:cs=\"Segoe UI Symbol\"/>")
+    assert tab_run.tab
+}
+
+/// `runsOf(paragraph)[index]`.
+priv fn run_at(p: html_to_docx.support.Paragraph, index: u64) -> Run fails { html_to_docx.support.Problem } {
+    let runs = runs_of(p)?
+    if runs.len() <= index { fail html_to_docx.support.Problem { message: "no run $index" } }
+    runs[index].clone()
+}
+
+/// `parsed.paragraphs[index]`.
+priv fn paragraph_at(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index { fail html_to_docx.support.Problem { message: "no paragraph $index" } }
+    all[index].clone()
+}
+
+test "checklist:53 renders unchecked and checked items with checkbox glyphs instead of numbering" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li data-checked=\"false\">To do</li><li data-checked=\"true\">Done</li></ul>")?
+        assert_paragraph_count(parsed, 2)?
+        expect_checkbox(paragraph_at(parsed, 0)?, UNCHECKED)?
+        expect_checkbox(paragraph_at(parsed, 1)?, CHECKED)?
+        assert run_at(paragraph_at(parsed, 0)?, 2)?.text == .Some("To do")
+        assert run_at(paragraph_at(parsed, 1)?, 2)?.text == .Some("Done")
+        for paragraph in parsed.paragraphs()? { assert !paragraph.xml.contains("<w:numPr>") }
+        assert !parsed.text("word/numbering.xml")?.contains("<w:abstractNum ")
+        html_to_docx.support.ran(SUITE, 53)
+    }
+}
+
+test "checklist:67 indents items like a list item with the glyph in the hanging indent" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li>Item</li></ul>")?
+        let ppr = ppr_of(paragraph_at(parsed, 0)?)?
+        assert ppr.contains("<w:tabs><w:tab w:val=\"left\" w:pos=\"720\"/></w:tabs>")
+        assert ppr.contains("<w:ind w:left=\"720\" w:hanging=\"360\"/>")
+        expect_checkbox(paragraph_at(parsed, 0)?, UNCHECKED)?
+        html_to_docx.support.ran(SUITE, 67)
+    }
+}
+
+test "checklist:76 strikes the text of a checked item with data-strike true" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li data-checked=\"true\" data-strike=\"true\">Done <strong>bold</strong> <span style=\"color: red\">red</span></li></ul>")?
+        let runs = runs_of(paragraph_at(parsed, 0)?)?
+        if runs.len() < 2 { fail html_to_docx.support.Problem { message: "fewer than two runs" } }
+        let glyph_run = runs[0].clone()
+        let tab_run = runs[1].clone()
+        let text_runs = runs[2..runs.len()].to_vec()
+        assert !glyph_run.strike
+        assert !tab_run.strike
+        assert text_runs.map { r => (r.text ?? "").clone() } == ["Done ", "bold", " ", "red"]
+        for run in text_runs { assert run.strike }
+        html_to_docx.support.ran(SUITE, 76)
+    }
+}
+
+test "checklist:92 does not strike an item with data-checked false data-strike true" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "data-checked=\"false\" data-strike=\"true\"",
+            "data-checked=\"true\" data-strike=\"false\"",
+            "data-checked=\"true\"",
+        ]
+        for attributes in rows {
+            let parsed = convert("<ul data-checklist=\"true\"><li $attributes>Item</li></ul>")?
+            for run in runs_of(paragraph_at(parsed, 0)?)? { assert !run.strike }
+        }
+        html_to_docx.support.ran(SUITE, 92, rows.len())
+    }
+}
+
+test "checklist:98 indents nested checklists one level deeper" {
+    provide { std.sys.Host } {
+        let parsed = convert("\n      <ul data-checklist=\"true\">\n        <li data-checked=\"false\">Parent\n          <ul data-checklist=\"true\">\n            <li data-checked=\"true\">Child\n              <ul data-checklist=\"true\"><li>Grandchild</li></ul>\n            </li>\n          </ul>\n        </li>\n      </ul>\n    ")?
+        assert_paragraph_count(parsed, 3)?
+        expect_checkbox(paragraph_at(parsed, 0)?, UNCHECKED)?
+        expect_checkbox(paragraph_at(parsed, 1)?, CHECKED)?
+        expect_checkbox(paragraph_at(parsed, 2)?, UNCHECKED)?
+        assert ppr_of(paragraph_at(parsed, 0)?)?.contains("<w:ind w:left=\"720\" w:hanging=\"360\"/>")
+        assert ppr_of(paragraph_at(parsed, 1)?)?.contains("<w:ind w:left=\"1440\" w:hanging=\"360\"/>")
+        assert ppr_of(paragraph_at(parsed, 2)?)?.contains("<w:ind w:left=\"2160\" w:hanging=\"360\"/>")
+        html_to_docx.support.ran(SUITE, 98)
+    }
+}
+
+test "checklist:120 later blocks of an item align with its text, without a checkbox, and keep the strike" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li data-checked=\"true\" data-strike=\"true\"><p>First</p><p>Second</p></li></ul>")?
+        assert_paragraph_count(parsed, 2)?
+        expect_checkbox(paragraph_at(parsed, 0)?, CHECKED)?
+        let second_runs = runs_of(paragraph_at(parsed, 1)?)?
+        assert second_runs.map { r => (r.text ?? "").clone() } == ["Second"]
+        assert second_runs[0].strike
+        assert ppr_of(paragraph_at(parsed, 1)?)?.contains("<w:ind w:left=\"720\" w:hanging=\"0\"/>")
+        html_to_docx.support.ran(SUITE, 120)
+    }
+}
+
+test "checklist:133 sizes the checkbox with the item font size" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li style=\"font-size: 14px\">Item</li></ul>")?
+        let glyph_run = run_at(paragraph_at(parsed, 0)?, 0)?
+        assert glyph_run.text == .Some(UNCHECKED.clone())
+        assert glyph_run.xml.contains("<w:sz w:val=\"21\"/>")
+        html_to_docx.support.ran(SUITE, 133)
+    }
+}
+
+test "checklist:143 ignores an <li> margin-left so the checkbox indent is not duplicated" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li style=\"margin-left: 40px\">Item</li></ul>")?
+        expect_checkbox(paragraph_at(parsed, 0)?, UNCHECKED)?
+        assert html_to_docx.support.count(ppr_of(paragraph_at(parsed, 0)?)?, r"<w:ind ")? == 1
+        html_to_docx.support.ran(SUITE, 143)
+    }
+}
+
+test "checklist:152 a bullet list inside a checklist item keeps bullet numbering" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li>Task<ul><li>Note</li></ul></li></ul>")?
+        expect_checkbox(paragraph_at(parsed, 0)?, UNCHECKED)?
+        assert paragraph_at(parsed, 1)?.xml.contains("<w:ilvl w:val=\"1\"/>")
+        assert runs_of(paragraph_at(parsed, 1)?)?.map { r => (r.text ?? "").clone() } == ["Note"]
+        html_to_docx.support.ran(SUITE, 152)
+    }
+}
+
+test "checklist:162 a checklist nested in a bullet list is indented to its level" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul><li>Bullet<ul data-checklist=\"true\"><li data-checked=\"true\">Task</li></ul></li></ul>")?
+        assert paragraph_at(parsed, 0)?.xml.contains("<w:numPr>")
+        expect_checkbox(paragraph_at(parsed, 1)?, CHECKED)?
+        assert ppr_of(paragraph_at(parsed, 1)?)?.contains("<w:ind w:left=\"1440\" w:hanging=\"360\"/>")
+        html_to_docx.support.ran(SUITE, 162)
+    }
+}
+
+test "checklist:172 data-checked on items of a regular <ul> does not make it a checklist" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul><li data-checked=\"true\">Item</li></ul>")?
+        assert paragraph_at(parsed, 0)?.xml.contains("<w:numPr>")
+        assert runs_of(paragraph_at(parsed, 0)?)?.map { r => (r.text ?? "").clone() } == ["Item"]
+        html_to_docx.support.ran(SUITE, 172)
+    }
+}
+
+test "checklist:184 registers the symbol font with a DejaVu Sans fallback in the font table" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul data-checklist=\"true\"><li data-checked=\"true\">Done</li></ul>")?
+        let font_table = compact(parsed.text("word/fontTable.xml")?)?
+        assert html_to_docx.support.count(font_table, r#"<w:font w:name="Segoe UI Symbol">"#)? == 1
+        assert font_table.contains("<w:font w:name=\"Segoe UI Symbol\"><w:altName w:val=\"DejaVu Sans\"/><w:family w:val=\"swiss\"/><w:pitch w:val=\"variable\"/></w:font>")
+        html_to_docx.support.ran(SUITE, 184)
+    }
+}
+
+test "checklist:196 does not add the symbol font to documents without checklists" {
+    provide { std.sys.Host } {
+        let parsed = convert("<ul><li>Item</li></ul>")?
+        let font_table = parsed.text("word/fontTable.xml")?
+        assert !font_table.contains("Segoe UI Symbol")
+        html_to_docx.support.ran(SUITE, 196)
+    }
+}
+
+test "checklist:203 symbolFont.checkbox names the font of the checkbox runs and the font table" {
+    provide { std.sys.Host } {
+        let parsed = convert(
+            "<ul data-checklist=\"true\"><li data-checked=\"true\">Done</li></ul>",
+            r#"{"browserLayout": true, "symbolFont": {"checkbox": "TurboDocx Symbols"}}"#
+        )?
+        let glyph_run = run_at(paragraph_at(parsed, 0)?, 0)?
+        let font_table = parsed.text("word/fontTable.xml")?
+        assert glyph_run.xml.contains("w:ascii=\"TurboDocx Symbols\"")
+        assert !glyph_run.xml.contains("Segoe UI Symbol")
+        assert font_table.contains("w:name=\"TurboDocx Symbols\"")
+        assert !font_table.contains("Segoe UI Symbol")
+        html_to_docx.support.ran(SUITE, 203)
+    }
+}
+
+test "checklist:219 a symbolFont naming only the glyph font keeps the checkbox default" {
+    provide { std.sys.Host } {
+        let parsed = convert(
+            "<ul data-checklist=\"true\"><li data-checked=\"true\">Done</li></ul>",
+            r#"{"browserLayout": true, "symbolFont": {"glyph": "TurboDocx Symbols"}}"#
+        )?
+        let glyph_run = run_at(paragraph_at(parsed, 0)?, 0)?
+        assert glyph_run.xml.contains("w:ascii=\"Segoe UI Symbol\"")
+        html_to_docx.support.ran(SUITE, 219)
+    }
+}

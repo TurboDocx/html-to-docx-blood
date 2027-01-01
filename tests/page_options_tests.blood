@@ -1,0 +1,305 @@
+/// Ported from reference/tests/page-options.test.js.
+namespace html_to_docx.page_options
+
+priv const SUITE: str = "page-options"
+
+priv struct Section { pub width: str, pub height: str, pub left: str, pub top: str }
+
+priv struct BreakPage { pub size: str, pub margins: str }
+
+priv fn need_attr(n: html_to_docx.support.Node, name: str) -> str fails { html_to_docx.support.Problem } {
+    match n.attr(name) {
+        .Some(v) => v,
+        .None => fail html_to_docx.support.Problem { message: "missing attribute $name" },
+    }
+}
+
+priv fn first_descendant(n: html_to_docx.support.Node, name: str) -> html_to_docx.support.Node fails { html_to_docx.support.Problem } {
+    let found = n.descendants(name)
+    if found.len() == 0 { fail html_to_docx.support.Problem { message: "no $name" } }
+    found[0].clone()
+}
+
+/// `sectionOf(options)`.
+priv fn section_of(options: str) -> Section needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with("<p>a</p>", options)?)?
+    let body = d.body()?
+    let section = first_descendant(body, "w:sectPr")?
+    let size = first_descendant(section.clone(), "w:pgSz")?
+    let margins = first_descendant(section, "w:pgMar")?
+    Section {
+        width: need_attr(size.clone(), "w:w")?,
+        height: need_attr(size, "w:h")?,
+        left: need_attr(margins.clone(), "w:left")?,
+        top: need_attr(margins, "w:top")?,
+    }
+}
+
+priv fn assert_defaults(s: Section) {
+    assert s.width == "12240"
+    assert s.height == "15840"
+    assert s.left == "1800"
+    assert s.top == "1440"
+}
+
+/// `sizes({ options })`: the docDefaults sz and szCs lines.
+priv fn font_sizes(options: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html_with("<p></p>", options)?)?
+    let styles = d.part("word/styles.xml")?
+    let defaults = first_descendant(styles, "w:docDefaults")?
+    let out: Vec<str> = []
+    for line in defaults.clone().briefs("w:sz") { out.push(line.clone()) }
+    for line in defaults.briefs("w:szCs") { out.push(line.clone()) }
+    out
+}
+
+/// `firstBreak(section)`.
+priv fn first_break(section_json: str) -> BreakPage needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let options = "{\"sections\":[$section_json]}"
+    let input = html_to_docx.support.html_with("<div data-docx-section=\"0\"><p>a</p></div><p>b</p>", options)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    let body = d.body()?
+    let sizes = body.clone().briefs("w:pgSz")
+    let margins = body.briefs("w:pgMar")
+    if sizes.len() == 0 || margins.len() == 0 { fail html_to_docx.support.Problem { message: "no section size" } }
+    BreakPage { size: sizes[0].clone(), margins: margins[0].clone() }
+}
+
+/// `page({ width, top, left })`.
+priv fn page(width: str, top: str, left: str) -> BreakPage {
+    BreakPage {
+        size: "pgSz[w=$width h=15840 orient=portrait]",
+        margins: "pgMar[top=$top right=1800 bottom=1440 left=$left header=720 footer=720 gutter=0]",
+    }
+}
+
+priv fn page_default() -> BreakPage { page("12240", "1440", "1800") }
+
+priv fn assert_page(actual: BreakPage, expected: BreakPage) {
+    assert actual.size == expected.size
+    assert actual.margins == expected.margins
+}
+
+/// `parts({ options })`: the w:t text of the body and every header and footer.
+priv fn decode_parts(decode: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let h = "<p>&amp;eacute;</p>"
+    let extra = if decode { ",\"decodeUnicode\":true" } else { "" }
+    let options = "{\"header\":true,\"footer\":true,\"firstPage\":{\"headerHTML\":\"$h\",\"footerHTML\":\"$h\"},\"sections\":[{\"headerHTML\":\"$h\",\"footerHTML\":\"$h\"}]$extra}"
+    let body_html = "<div data-docx-section=\"0\">$h</div>$h"
+    let input = html_to_docx.support.html_bands(body_html, .Some(h.clone()), options, .Some(h))?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    let bands: Vec<str> = []
+    for name in d.names() {
+        if html_to_docx.support.is_match(name.clone(), r"^word/(header|footer)\d+\.xml$")? { bands.push(name.clone()) }
+    }
+    let out: Vec<str> = []
+    let body = d.body()?
+    for t in body.texts() { out.push(t.clone()) }
+    for name in bands {
+        let root = d.part(name)?
+        for t in root.texts() { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn assert_magic(d: html_to_docx.support.Docx) {
+    let raw = d.archive.to_bytes()
+    assert raw.len() >= 4
+    assert raw[0] == 0x50
+    assert raw[1] == 0x4b
+    assert raw[2] == 0x03
+    assert raw[3] == 0x04
+}
+
+test "page-options:32 pageSize and margins 100px" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("\"100px\"", "1500"),
+            ("\"10cm\"", "5660"),
+            ("\"5in\"", "7200"),
+            ("5000", "5000"),
+        ]
+        for row in rows {
+            let section = section_of("{\"pageSize\":{\"width\":${row.0},\"height\":10000}}")?
+            assert section.width == row.1
+            assert section.height == "10000"
+            assert section.left == "1800"
+            assert section.top == "1440"
+            let margins = section_of("{\"margins\":{\"left\":${row.0}}}")?
+            assert margins.width == "12240"
+            assert margins.height == "15840"
+            assert margins.left == row.1
+            assert margins.top == "1440"
+        }
+        html_to_docx.support.ran(SUITE, 32, rows.len())
+    }
+}
+
+test "page-options:44 pageSize and margins takes the default for 0" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["0", "null", "{\"$$undefined\":true}", "\"\""]
+        for value in rows {
+            let options = "{\"pageSize\":{\"width\":$value,\"height\":$value},\"margins\":{\"left\":$value,\"top\":$value}}"
+            assert_defaults(section_of(options)?)
+        }
+        html_to_docx.support.ran(SUITE, 44, rows.len())
+    }
+}
+
+test "page-options:55 pageSize and margins fills in what is missing from {}" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("{}", "15840", "12240"),
+            ("{\"width\":10000}", "10000", "12240"),
+            ("{\"height\":10000}", "15840", "10000"),
+        ]
+        for row in rows {
+            let s = section_of("{\"pageSize\":${row.0}}")?
+            assert s.width == row.1
+            assert s.height == row.2
+        }
+        html_to_docx.support.ran(SUITE, 55, rows.len())
+    }
+}
+
+test "page-options:59 pageSize and margins takes the defaults for a pageSize or margins of null" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["null", "\"A4\"", "7"]
+        for value in rows {
+            assert_defaults(section_of("{\"pageSize\":$value,\"margins\":$value}")?)
+        }
+        html_to_docx.support.ran(SUITE, 59, rows.len())
+    }
+}
+
+test "page-options:63 pageSize and margins turns the page for a landscape document that names no size" {
+    provide { std.sys.Host } {
+        let s = section_of("{\"orientation\":\"landscape\",\"pageSize\":null}")?
+        assert s.width == "15840"
+        assert s.height == "12240"
+        html_to_docx.support.ran(SUITE, 63)
+    }
+}
+
+test "page-options:85 fontSize and complexScriptFontSize 12pt" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("\"12pt\"", "24"),
+            ("\"10.5pt\"", "21"),
+            ("30", "30"),
+            ("\"30\"", "30"),
+            ("0", "22"),
+            ("null", "22"),
+        ]
+        for row in rows {
+            let found = font_sizes("{\"fontSize\":${row.0},\"complexScriptFontSize\":${row.0}}")?
+            assert found == ["sz[val=${row.1}]", "szCs[val=${row.1}]"]
+        }
+        html_to_docx.support.ran(SUITE, 85, rows.len())
+    }
+}
+
+test "page-options:104 sections end in a paragraph 1pt high that carries the page" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<div data-docx-section=\"0\"><p>a</p></div><p>b</p>",
+            "{\"sections\":[{}]}",
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        let body = d.body()?
+        let found = body.briefs("w:pPr")
+        assert found.len() > 1
+        assert found[1] == "pPr{spacing[before=0 after=0 line=20 lineRule=exact] rPr{sz[val=2]} sectPr{type[val=nextPage] pgSz[w=12240 h=15840 orient=portrait] pgMar[top=1440 right=1800 bottom=1440 left=1800 header=720 footer=720 gutter=0]}}"
+        html_to_docx.support.ran(SUITE, 104)
+    }
+}
+
+test "page-options:126 sections a size of .5in" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("\".5in\"", "720"),
+            ("\"25.4mm\"", "1440"),
+            ("\"36pt\"", "720"),
+            ("\"100px\"", "1500"),
+            ("\"2.54CM\"", "1440"),
+            ("\"900\"", "900"),
+        ]
+        for row in rows {
+            let section = "{\"pageSize\":{\"width\":${row.0}},\"margins\":{\"left\":${row.0},\"top\":${row.0}}}"
+            assert_page(first_break(section)?, page(row.1.clone(), row.1.clone(), row.1))
+        }
+        html_to_docx.support.ran(SUITE, 126, rows.len())
+    }
+}
+
+test "page-options:132 sections takes the document size for NaN" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "{\"$$number\":\"NaN\"}",
+            "{\"$$number\":\"Infinity\"}",
+            "\"10xx\"",
+            "\"-5\"",
+            "\"\"",
+            "{}",
+            "null",
+            "{\"$$undefined\":true}",
+        ]
+        for value in rows {
+            let section = "{\"pageSize\":{\"width\":$value},\"margins\":{\"left\":$value,\"top\":$value}}"
+            assert_page(first_break(section)?, page_default())
+        }
+        html_to_docx.support.ran(SUITE, 132, rows.len())
+    }
+}
+
+test "page-options:141 sections keeps a 0 margin, and a negative one above and below only" {
+    provide { std.sys.Host } {
+        let first = first_break("{\"pageSize\":{\"width\":0},\"margins\":{\"left\":0,\"top\":-5}}")?
+        assert_page(first, page("12240", "-5", "0"))
+        let second = first_break("{\"margins\":{\"left\":-5}}")?
+        assert_page(second, page_default())
+        html_to_docx.support.ran(SUITE, 141)
+    }
+}
+
+test "page-options:148 sections takes the page of the document for a section of null" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "null",
+            "\"landscape\"",
+            "7",
+            "{}",
+            "{\"pageSize\":null,\"margins\":\"wide\"}",
+        ]
+        for section in rows {
+            assert_page(first_break(section)?, page_default())
+        }
+        html_to_docx.support.ran(SUITE, 148, rows.len())
+    }
+}
+
+test "page-options:177 decodeUnicode decodes entities once more in the body and every header and footer" {
+    provide { std.sys.Host } {
+        let texts = decode_parts(true)?
+        assert texts.len() == 8
+        for t in texts { assert t == "é" }
+        html_to_docx.support.ran(SUITE, 177)
+    }
+}
+
+test "page-options:183 decodeUnicode leaves them alone without it" {
+    provide { std.sys.Host } {
+        let texts = decode_parts(false)?
+        assert texts.len() == 8
+        for t in texts { assert t == "&eacute;" }
+        html_to_docx.support.ran(SUITE, 183)
+    }
+}
+
+test "page-options:206 what the package comes in is a Buffer in Node" {
+    provide { std.sys.Host } {
+        let d = html_to_docx.support.convert(SUITE, html_to_docx.support.html("<p>In Node</p>"))?
+        assert_magic(d)
+        html_to_docx.support.ran(SUITE, 206)
+    }
+}

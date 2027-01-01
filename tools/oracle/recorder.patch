@@ -130,6 +130,385 @@
        ...downloadOptions({ url, allowPrivateNetwork }),
        responseType: 'arraybuffer',
        timeout, // timeout in milliseconds
+--- a/src-rec/constants.js
++++ b/src-rec/constants.js
+@@ -0,0 +1,74 @@
++import * as m from '../src/constants';
++import { wrap } from './rec';
++const _SVG_UNIT_TO_PIXEL_CONVERSIONS = wrap('constants.SVG_UNIT_TO_PIXEL_CONVERSIONS', m.SVG_UNIT_TO_PIXEL_CONVERSIONS);
++export { _SVG_UNIT_TO_PIXEL_CONVERSIONS as SVG_UNIT_TO_PIXEL_CONVERSIONS };
++const _applicationName = wrap('constants.applicationName', m.applicationName);
++export { _applicationName as applicationName };
++const _checklistSymbols = wrap('constants.checklistSymbols', m.checklistSymbols);
++export { _checklistSymbols as checklistSymbols };
++const _colorlessColors = wrap('constants.colorlessColors', m.colorlessColors);
++export { _colorlessColors as colorlessColors };
++const _defaultDirection = wrap('constants.defaultDirection', m.defaultDirection);
++export { _defaultDirection as defaultDirection };
++const _defaultDocumentOptions = wrap('constants.defaultDocumentOptions', m.defaultDocumentOptions);
++export { _defaultDocumentOptions as defaultDocumentOptions };
++const _defaultFont = wrap('constants.defaultFont', m.defaultFont);
++export { _defaultFont as defaultFont };
++const _defaultFontSize = wrap('constants.defaultFontSize', m.defaultFontSize);
++export { _defaultFontSize as defaultFontSize };
++const _defaultHTMLString = wrap('constants.defaultHTMLString', m.defaultHTMLString);
++export { _defaultHTMLString as defaultHTMLString };
++const _defaultHeadingOptions = wrap('constants.defaultHeadingOptions', m.defaultHeadingOptions);
++export { _defaultHeadingOptions as defaultHeadingOptions };
++const _defaultLang = wrap('constants.defaultLang', m.defaultLang);
++export { _defaultLang as defaultLang };
++const _defaultOrientation = wrap('constants.defaultOrientation', m.defaultOrientation);
++export { _defaultOrientation as defaultOrientation };
++const _defaultPercentageMarginValue = wrap('constants.defaultPercentageMarginValue', m.defaultPercentageMarginValue);
++export { _defaultPercentageMarginValue as defaultPercentageMarginValue };
++const _defaultSymbolFont = wrap('constants.defaultSymbolFont', m.defaultSymbolFont);
++export { _defaultSymbolFont as defaultSymbolFont };
++const _defaultTableBorderAttributeOptions = wrap('constants.defaultTableBorderAttributeOptions', m.defaultTableBorderAttributeOptions);
++export { _defaultTableBorderAttributeOptions as defaultTableBorderAttributeOptions };
++const _defaultTableBorderOptions = wrap('constants.defaultTableBorderOptions', m.defaultTableBorderOptions);
++export { _defaultTableBorderOptions as defaultTableBorderOptions };
++const _documentFileName = wrap('constants.documentFileName', m.documentFileName);
++export { _documentFileName as documentFileName };
++const _footerFileName = wrap('constants.footerFileName', m.footerFileName);
++export { _footerFileName as footerFileName };
++const _footerType = wrap('constants.footerType', m.footerType);
++export { _footerType as footerType };
++const _headerFileName = wrap('constants.headerFileName', m.headerFileName);
++export { _headerFileName as headerFileName };
++const _headerType = wrap('constants.headerType', m.headerType);
++export { _headerType as headerType };
++const _hyperlinkType = wrap('constants.hyperlinkType', m.hyperlinkType);
++export { _hyperlinkType as hyperlinkType };
++const _imageType = wrap('constants.imageType', m.imageType);
++export { _imageType as imageType };
++const _internalRelationship = wrap('constants.internalRelationship', m.internalRelationship);
++export { _internalRelationship as internalRelationship };
++const _landscapeHeight = wrap('constants.landscapeHeight', m.landscapeHeight);
++export { _landscapeHeight as landscapeHeight };
++const _landscapeMargins = wrap('constants.landscapeMargins', m.landscapeMargins);
++export { _landscapeMargins as landscapeMargins };
++const _landscapeWidth = wrap('constants.landscapeWidth', m.landscapeWidth);
++export { _landscapeWidth as landscapeWidth };
++const _paragraphBordersObject = wrap('constants.paragraphBordersObject', m.paragraphBordersObject);
++export { _paragraphBordersObject as paragraphBordersObject };
++const _portraitMargins = wrap('constants.portraitMargins', m.portraitMargins);
++export { _portraitMargins as portraitMargins };
++const _relsFolderName = wrap('constants.relsFolderName', m.relsFolderName);
++export { _relsFolderName as relsFolderName };
++const _symbolFontAlternative = wrap('constants.symbolFontAlternative', m.symbolFontAlternative);
++export { _symbolFontAlternative as symbolFontAlternative };
++const _themeFileName = wrap('constants.themeFileName', m.themeFileName);
++export { _themeFileName as themeFileName };
++const _themeFolder = wrap('constants.themeFolder', m.themeFolder);
++export { _themeFolder as themeFolder };
++const _themeType = wrap('constants.themeType', m.themeType);
++export { _themeType as themeType };
++const _verticalAlignValues = wrap('constants.verticalAlignValues', m.verticalAlignValues);
++export { _verticalAlignValues as verticalAlignValues };
++const _wordFolder = wrap('constants.wordFolder', m.wordFolder);
++export { _wordFolder as wordFolder };
+--- a/src-rec/helpers.js
++++ b/src-rec/helpers.js
+@@ -0,0 +1,6 @@
++import * as m from '../src/helpers';
++import { wrap } from './rec';
++const _convertVTreeToXML = wrap('helpers.convertVTreeToXML', m.convertVTreeToXML);
++export { _convertVTreeToXML as convertVTreeToXML };
++const _renderDocumentFile = wrap('helpers.renderDocumentFile', m.renderDocumentFile);
++export { _renderDocumentFile as renderDocumentFile };
+--- a/src-rec/helpers_css-resolver.js
++++ b/src-rec/helpers_css-resolver.js
+@@ -0,0 +1,6 @@
++import * as m from '../src/helpers/css-resolver';
++import { wrap } from './rec';
++const _applyStylesheet = wrap('helpers/css-resolver.applyStylesheet', m.applyStylesheet);
++export { _applyStylesheet as applyStylesheet };
++const _extractAndStripStyleTags = wrap('helpers/css-resolver.extractAndStripStyleTags', m.extractAndStripStyleTags);
++export { _extractAndStripStyleTags as extractAndStripStyleTags };
+--- a/src-rec/helpers_html-parser.js
++++ b/src-rec/helpers_html-parser.js
+@@ -0,0 +1,3 @@
++import * as m from '../src/helpers/html-parser';
++import { wrap } from './rec';
++export default wrap('helpers/html-parser.default', m.default);
+--- a/src-rec/helpers_render-document-file.js
++++ b/src-rec/helpers_render-document-file.js
+@@ -0,0 +1,11 @@
++import * as m from '../src/helpers/render-document-file';
++import { wrap } from './rec';
++const _buildList = wrap('helpers/render-document-file.buildList', m.buildList);
++export { _buildList as buildList };
++const _clearImageCache = wrap('helpers/render-document-file.clearImageCache', m.clearImageCache);
++export { _clearImageCache as clearImageCache };
++const _convertVTreeToXML = wrap('helpers/render-document-file.convertVTreeToXML', m.convertVTreeToXML);
++export { _convertVTreeToXML as convertVTreeToXML };
++const _getImageCacheStats = wrap('helpers/render-document-file.getImageCacheStats', m.getImageCacheStats);
++export { _getImageCacheStats as getImageCacheStats };
++export default wrap('helpers/render-document-file.default', m.default);
+--- a/src-rec/helpers_xml-builder.js
++++ b/src-rec/helpers_xml-builder.js
+@@ -0,0 +1,30 @@
++import * as m from '../src/helpers/xml-builder';
++import { wrap } from './rec';
++const _buildBold = wrap('helpers/xml-builder.buildBold', m.buildBold);
++export { _buildBold as buildBold };
++const _buildDrawing = wrap('helpers/xml-builder.buildDrawing', m.buildDrawing);
++export { _buildDrawing as buildDrawing };
++const _buildIndentation = wrap('helpers/xml-builder.buildIndentation', m.buildIndentation);
++export { _buildIndentation as buildIndentation };
++const _buildItalics = wrap('helpers/xml-builder.buildItalics', m.buildItalics);
++export { _buildItalics as buildItalics };
++const _buildLineBreak = wrap('helpers/xml-builder.buildLineBreak', m.buildLineBreak);
++export { _buildLineBreak as buildLineBreak };
++const _buildNumberingInstances = wrap('helpers/xml-builder.buildNumberingInstances', m.buildNumberingInstances);
++export { _buildNumberingInstances as buildNumberingInstances };
++const _buildParagraph = wrap('helpers/xml-builder.buildParagraph', m.buildParagraph);
++export { _buildParagraph as buildParagraph };
++const _buildTable = wrap('helpers/xml-builder.buildTable', m.buildTable);
++export { _buildTable as buildTable };
++const _buildTextElement = wrap('helpers/xml-builder.buildTextElement', m.buildTextElement);
++export { _buildTextElement as buildTextElement };
++const _buildUnderline = wrap('helpers/xml-builder.buildUnderline', m.buildUnderline);
++export { _buildUnderline as buildUnderline };
++const _cascadeStyles = wrap('helpers/xml-builder.cascadeStyles', m.cascadeStyles);
++export { _cascadeStyles as cascadeStyles };
++const _fixupLineHeight = wrap('helpers/xml-builder.fixupLineHeight', m.fixupLineHeight);
++export { _fixupLineHeight as fixupLineHeight };
++const _processImageSource = wrap('helpers/xml-builder.processImageSource', m.processImageSource);
++export { _processImageSource as processImageSource };
++const _resetSpanAllowance = wrap('helpers/xml-builder.resetSpanAllowance', m.resetSpanAllowance);
++export { _resetSpanAllowance as resetSpanAllowance };
+--- a/src-rec/rec.js
++++ b/src-rec/rec.js
+@@ -0,0 +1,42 @@
++
++const fs = require('fs'); const path = require('path'); const B = require('buffer').Buffer;
++let seq = 0;
++const enc = (v, seen = []) => {
++  if (v === undefined) return { $undefined: true };
++  if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
++  if (typeof v === 'number') return Number.isFinite(v) ? v : { $number: String(v) };
++  if (typeof v === 'function') return { $function: String(v.name || '') };
++  if (typeof v !== 'object') return { $other: String(v) };
++  if (seen.includes(v)) return { $cycle: true };
++  const s = [...seen, v];
++  if (v instanceof Date) return { $date: Number.isNaN(v.getTime()) ? 'invalid' : v.toISOString() };
++  if (v instanceof Error) return { $error: v.message };
++  if (B.isBuffer(v) || ArrayBuffer.isView(v)) return { $bytes: B.from(v.buffer, v.byteOffset, v.byteLength).toString('base64') };
++  if (v instanceof RegExp) return { $regexp: String(v) };
++  if (Array.isArray(v)) return v.map((x) => enc(x, s));
++  const o = Object.fromEntries(Object.keys(v).filter((k) => k !== 'zip' && k !== 'parent' && k !== 'prev' && k !== 'next').map((k) => [k, enc(v[k], s)]));
++  if (v.type === 'VirtualNode') return { $vnode: o };
++  if (v.type === 'VirtualText') return { $vtext: v.text };
++  return o;
++};
++const write = (r) => { const st = expect.getState(); r.test = st.currentTestName || null; r.seq = seq++; fs.appendFileSync(path.join(process.env.REC_DIR, 'unit', path.basename(st.testPath) + '.jsonl'), JSON.stringify(r) + '\n'); };
++const fn_big = (r) => r.fn === 'helpers.renderDocumentFile';
++const done = (r, args, out, threw) => { if (fn_big(r)) return; r.after = args.map((x) => enc(x)); if (JSON.stringify(r.after) === JSON.stringify(r.args)) delete r.after; if (threw) r.throws = String(out && out.message); else r.out = enc(out); r.fetches = globalThis.__recFetches; try { write(r); } catch (e) { if (!(e instanceof RangeError)) throw e; } };
++export const constant = (fn, v) => { if (typeof v !== 'function') setTimeout(() => {}, 0); return v; };
++export const constants = {};
++export const wrap = (fn, f) => {
++  if (typeof f !== 'function') { constants[fn] = f; return f; }
++  const go = (args, call) => {
++    const r = { fn, args: args.map((x) => enc(x)) }; globalThis.__recFetches = [];
++    const logs = []; const saved = {};
++    for (const level of ['log', 'info', 'warn', 'error']) { const old = console[level]; saved[level] = old; console[level] = (...m) => { logs.push([level, m.map((x) => (typeof x === 'string' ? x : x instanceof Error ? String(x) : JSON.stringify(x) ?? String(x)))]); return old.apply(console, m); }; }
++    const restore = () => { Object.assign(console, saved); if (logs.length) r.logs = logs; };
++    let out; try { out = call(); } catch (e) { restore(); done(r, args, e, true); throw e; }
++    if (out && typeof out.then === 'function') return out.then((v) => { restore(); done(r, args, v, false); return v; }, (e) => { restore(); done(r, args, e, true); throw e; });
++    restore();
++    if (typeof out === 'function') return wrap(fn + '()', out);
++    done(r, args, out, false); return out;
++  };
++  return new Proxy(f, { apply: (t, self, args) => go(args, () => Reflect.apply(t, self, args)), construct: (t, args) => go(args, () => Reflect.construct(t, args)) });
++};
++afterAll(() => { for (const [fn, v] of Object.entries(constants)) write({ fn, args: [], out: enc(v) }); });
+--- a/src-rec/schemas_core.js
++++ b/src-rec/schemas_core.js
+@@ -0,0 +1,3 @@
++import * as m from '../src/schemas/core';
++import { wrap } from './rec';
++export default wrap('schemas/core.default', m.default);
+--- a/src-rec/schemas_styles.js
++++ b/src-rec/schemas_styles.js
+@@ -0,0 +1,3 @@
++import * as m from '../src/schemas/styles';
++import { wrap } from './rec';
++export default wrap('schemas/styles.default', m.default);
+--- a/src-rec/utils_font-family-conversion.js
++++ b/src-rec/utils_font-family-conversion.js
+@@ -0,0 +1,6 @@
++import * as m from '../src/utils/font-family-conversion';
++import { wrap } from './rec';
++const _fontFamilyToTableObject = wrap('utils/font-family-conversion.fontFamilyToTableObject', m.fontFamilyToTableObject);
++export { _fontFamilyToTableObject as fontFamilyToTableObject };
++const _removeSimpleOrDoubleQuotes = wrap('utils/font-family-conversion.removeSimpleOrDoubleQuotes', m.removeSimpleOrDoubleQuotes);
++export { _removeSimpleOrDoubleQuotes as removeSimpleOrDoubleQuotes };
+--- a/src-rec/utils_image.js
++++ b/src-rec/utils_image.js
+@@ -0,0 +1,22 @@
++import * as m from '../src/utils/image';
++import { wrap } from './rec';
++const _buildImage = wrap('utils/image.buildImage', m.buildImage);
++export { _buildImage as buildImage };
++const _convertSVGtoPNG = wrap('utils/image.convertSVGtoPNG', m.convertSVGtoPNG);
++export { _convertSVGtoPNG as convertSVGtoPNG };
++const _downloadAndCacheImage = wrap('utils/image.downloadAndCacheImage', m.downloadAndCacheImage);
++export { _downloadAndCacheImage as downloadAndCacheImage };
++const _downloadImageToBase64 = wrap('utils/image.downloadImageToBase64', m.downloadImageToBase64);
++export { _downloadImageToBase64 as downloadImageToBase64 };
++const _getMimeType = wrap('utils/image.getMimeType', m.getMimeType);
++export { _getMimeType as getMimeType };
++const _guessMimeTypeFromBase64 = wrap('utils/image.guessMimeTypeFromBase64', m.guessMimeTypeFromBase64);
++export { _guessMimeTypeFromBase64 as guessMimeTypeFromBase64 };
++const _isSVG = wrap('utils/image.isSVG', m.isSVG);
++export { _isSVG as isSVG };
++const _measureImage = wrap('utils/image.measureImage', m.measureImage);
++export { _measureImage as measureImage };
++const _parseDataUrl = wrap('utils/image.parseDataUrl', m.parseDataUrl);
++export { _parseDataUrl as parseDataUrl };
++const _parseSVGDimensions = wrap('utils/image.parseSVGDimensions', m.parseSVGDimensions);
++export { _parseSVGDimensions as parseSVGDimensions };
+--- a/src-rec/utils_options-utils.js
++++ b/src-rec/utils_options-utils.js
+@@ -0,0 +1,3 @@
++import * as m from '../src/utils/options-utils';
++import { wrap } from './rec';
++export default wrap('utils/options-utils.default', m.default);
+--- a/src-rec/utils_private-network.js
++++ b/src-rec/utils_private-network.js
+@@ -0,0 +1,6 @@
++import * as m from '../src/utils/private-network';
++import { wrap } from './rec';
++const _downloadOptions = wrap('utils/private-network.downloadOptions', m.downloadOptions);
++export { _downloadOptions as downloadOptions };
++const _isPrivateAddress = wrap('utils/private-network.isPrivateAddress', m.isPrivateAddress);
++export { _isPrivateAddress as isPrivateAddress };
+--- a/src-rec/utils_svg-sanitizer.js
++++ b/src-rec/utils_svg-sanitizer.js
+@@ -0,0 +1,7 @@
++import * as m from '../src/utils/svg-sanitizer';
++import { wrap } from './rec';
++const _sanitizeSVGVNode = wrap('utils/svg-sanitizer.sanitizeSVGVNode', m.sanitizeSVGVNode);
++export { _sanitizeSVGVNode as sanitizeSVGVNode };
++const _validateSVGString = wrap('utils/svg-sanitizer.validateSVGString', m.validateSVGString);
++export { _validateSVGString as validateSVGString };
++export default wrap('utils/svg-sanitizer.default', m.default);
+--- a/src-rec/utils_unit-conversion.js
++++ b/src-rec/utils_unit-conversion.js
+@@ -0,0 +1,70 @@
++import * as m from '../src/utils/unit-conversion';
++import { wrap } from './rec';
++const _EIPToPixel = wrap('utils/unit-conversion.EIPToPixel', m.EIPToPixel);
++export { _EIPToPixel as EIPToPixel };
++const _EIPToPoint = wrap('utils/unit-conversion.EIPToPoint', m.EIPToPoint);
++export { _EIPToPoint as EIPToPoint };
++const _EMUToPixel = wrap('utils/unit-conversion.EMUToPixel', m.EMUToPixel);
++export { _EMUToPixel as EMUToPixel };
++const _EMUToTWIP = wrap('utils/unit-conversion.EMUToTWIP', m.EMUToTWIP);
++export { _EMUToTWIP as EMUToTWIP };
++const _HIPToCm = wrap('utils/unit-conversion.HIPToCm', m.HIPToCm);
++export { _HIPToCm as HIPToCm };
++const _HIPToInch = wrap('utils/unit-conversion.HIPToInch', m.HIPToInch);
++export { _HIPToInch as HIPToInch };
++const _HIPToPixel = wrap('utils/unit-conversion.HIPToPixel', m.HIPToPixel);
++export { _HIPToPixel as HIPToPixel };
++const _HIPToPoint = wrap('utils/unit-conversion.HIPToPoint', m.HIPToPoint);
++export { _HIPToPoint as HIPToPoint };
++const _HIPToTWIP = wrap('utils/unit-conversion.HIPToTWIP', m.HIPToTWIP);
++export { _HIPToTWIP as HIPToTWIP };
++const _TWIPToEMU = wrap('utils/unit-conversion.TWIPToEMU', m.TWIPToEMU);
++export { _TWIPToEMU as TWIPToEMU };
++const _TWIPToHIP = wrap('utils/unit-conversion.TWIPToHIP', m.TWIPToHIP);
++export { _TWIPToHIP as TWIPToHIP };
++const _TWIPToPixel = wrap('utils/unit-conversion.TWIPToPixel', m.TWIPToPixel);
++export { _TWIPToPixel as TWIPToPixel };
++const _TWIPToPoint = wrap('utils/unit-conversion.TWIPToPoint', m.TWIPToPoint);
++export { _TWIPToPoint as TWIPToPoint };
++const _cmRegex = wrap('utils/unit-conversion.cmRegex', m.cmRegex);
++export { _cmRegex as cmRegex };
++const _cmToHIP = wrap('utils/unit-conversion.cmToHIP', m.cmToHIP);
++export { _cmToHIP as cmToHIP };
++const _cmToInch = wrap('utils/unit-conversion.cmToInch', m.cmToInch);
++export { _cmToInch as cmToInch };
++const _cmToTWIP = wrap('utils/unit-conversion.cmToTWIP', m.cmToTWIP);
++export { _cmToTWIP as cmToTWIP };
++const _inchRegex = wrap('utils/unit-conversion.inchRegex', m.inchRegex);
++export { _inchRegex as inchRegex };
++const _inchToHIP = wrap('utils/unit-conversion.inchToHIP', m.inchToHIP);
++export { _inchToHIP as inchToHIP };
++const _inchToPoint = wrap('utils/unit-conversion.inchToPoint', m.inchToPoint);
++export { _inchToPoint as inchToPoint };
++const _inchToTWIP = wrap('utils/unit-conversion.inchToTWIP', m.inchToTWIP);
++export { _inchToTWIP as inchToTWIP };
++const _percentageRegex = wrap('utils/unit-conversion.percentageRegex', m.percentageRegex);
++export { _percentageRegex as percentageRegex };
++const _pixelRegex = wrap('utils/unit-conversion.pixelRegex', m.pixelRegex);
++export { _pixelRegex as pixelRegex };
++const _pixelToEIP = wrap('utils/unit-conversion.pixelToEIP', m.pixelToEIP);
++export { _pixelToEIP as pixelToEIP };
++const _pixelToEIPExact = wrap('utils/unit-conversion.pixelToEIPExact', m.pixelToEIPExact);
++export { _pixelToEIPExact as pixelToEIPExact };
++const _pixelToEMU = wrap('utils/unit-conversion.pixelToEMU', m.pixelToEMU);
++export { _pixelToEMU as pixelToEMU };
++const _pixelToHIP = wrap('utils/unit-conversion.pixelToHIP', m.pixelToHIP);
++export { _pixelToHIP as pixelToHIP };
++const _pixelToPoint = wrap('utils/unit-conversion.pixelToPoint', m.pixelToPoint);
++export { _pixelToPoint as pixelToPoint };
++const _pixelToTWIP = wrap('utils/unit-conversion.pixelToTWIP', m.pixelToTWIP);
++export { _pixelToTWIP as pixelToTWIP };
++const _pointRegex = wrap('utils/unit-conversion.pointRegex', m.pointRegex);
++export { _pointRegex as pointRegex };
++const _pointToEIP = wrap('utils/unit-conversion.pointToEIP', m.pointToEIP);
++export { _pointToEIP as pointToEIP };
++const _pointToHIP = wrap('utils/unit-conversion.pointToHIP', m.pointToHIP);
++export { _pointToHIP as pointToHIP };
++const _pointToPixel = wrap('utils/unit-conversion.pointToPixel', m.pointToPixel);
++export { _pointToPixel as pointToPixel };
++const _pointToTWIP = wrap('utils/unit-conversion.pointToTWIP', m.pointToTWIP);
++export { _pointToTWIP as pointToTWIP };
+--- a/src-rec/utils_url.js
++++ b/src-rec/utils_url.js
+@@ -0,0 +1,4 @@
++import * as m from '../src/utils/url';
++import { wrap } from './rec';
++const _isValidUrl = wrap('utils/url.isValidUrl', m.isValidUrl);
++export { _isValidUrl as isValidUrl };
+--- a/src-rec/utils_xml-escape.js
++++ b/src-rec/utils_xml-escape.js
+@@ -0,0 +1,6 @@
++import * as m from '../src/utils/xml-escape';
++import { wrap } from './rec';
++const _escapeXml = wrap('utils/xml-escape.escapeXml', m.escapeXml);
++export { _escapeXml as escapeXml };
++const _removeNotAllowedInXML = wrap('utils/xml-escape.removeNotAllowedInXML', m.removeNotAllowedInXML);
++export { _removeNotAllowedInXML as removeNotAllowedInXML };
+--- a/src-rec/vdom.js
++++ b/src-rec/vdom.js
+@@ -0,0 +1,10 @@
++import * as m from '../src/vdom';
++import { wrap } from './rec';
++const _VNode = wrap('vdom.VNode', m.VNode);
++export { _VNode as VNode };
++const _VText = wrap('vdom.VText', m.VText);
++export { _VText as VText };
++const _isVNode = wrap('vdom.isVNode', m.isVNode);
++export { _isVNode as isVNode };
++const _isVText = wrap('vdom.isVText', m.isVText);
++export { _isVText as isVText };
+--- a/src-rec/vdom_index.js
++++ b/src-rec/vdom_index.js
+@@ -0,0 +1,10 @@
++import * as m from '../src/vdom/index';
++import { wrap } from './rec';
++const _VNode = wrap('vdom/index.VNode', m.VNode);
++export { _VNode as VNode };
++const _VText = wrap('vdom/index.VText', m.VText);
++export { _VText as VText };
++const _isVNode = wrap('vdom/index.isVNode', m.isVNode);
++export { _isVNode as isVNode };
++const _isVText = wrap('vdom/index.isVText', m.isVText);
++export { _isVText as isVText };
 --- a/tests/core-properties.test.js
 +++ b/tests/core-properties.test.js
 @@ -6,8 +6,8 @@

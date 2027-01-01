@@ -1,0 +1,327 @@
+/// Ported from reference/tests/strikethrough.test.js.
+namespace html_to_docx.strikethrough
+
+priv const SUITE: str = "strikethrough"
+
+/// `HTMLtoDOCX(htmlString, {})`: the second argument is an empty header object, not options.
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: html_to_docx.support.json("{}")?,
+        options: .Null,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `parsed.paragraphs[index]`.
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index { fail html_to_docx.support.Problem { message: "no paragraph $index" } }
+    all[index].clone()
+}
+
+priv fn runs_of(d: html_to_docx.support.Docx, index: u64) -> Vec<html_to_docx.support.Run> fails { html_to_docx.support.Problem } {
+    paragraph(d, index)?.runs()?
+}
+
+/// `assertParagraphCount(parsed, expectedCount)`.
+priv fn assert_paragraph_count(d: html_to_docx.support.Docx, expected: u64) fails { html_to_docx.support.Problem } {
+    assert d.paragraphs()?.len() == expected
+}
+
+/// `assertParagraphText(parsed, paragraphIndex, expectedText)`.
+priv fn assert_paragraph_text(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    assert paragraph(d, index)?.text()? == expected
+}
+
+/// `assertRunHasStrike(parsed, paragraphIndex, runIndex)`.
+priv fn assert_run_has_strike(d: html_to_docx.support.Docx, pi: u64, ri: u64) fails { html_to_docx.support.Problem } {
+    let runs = runs_of(d, pi)?
+    if runs.len() <= ri {
+        fail html_to_docx.support.Problem { message: "paragraph $pi has no run $ri" }
+    }
+    assert runs[ri].strike
+}
+
+/// `assertRunNoStrike(parsed, paragraphIndex, runIndex)`.
+priv fn assert_run_no_strike(d: html_to_docx.support.Docx, pi: u64, ri: u64) fails { html_to_docx.support.Problem } {
+    let runs = runs_of(d, pi)?
+    if runs.len() <= ri {
+        fail html_to_docx.support.Problem { message: "paragraph $pi has no run $ri" }
+    }
+    assert !runs[ri].strike
+}
+
+test "strikethrough:20 should apply strikethrough formatting with <del> tag" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><del>deleted text</del></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "deleted text")?
+        assert_run_has_strike(parsed, 0, 0)?
+        html_to_docx.support.ran(SUITE, 20)
+    }
+}
+
+test "strikethrough:32 should apply strikethrough formatting with <s> tag" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><s>strikethrough text</s></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "strikethrough text")?
+        assert_run_has_strike(parsed, 0, 0)?
+        html_to_docx.support.ran(SUITE, 32)
+    }
+}
+
+test "strikethrough:44 should apply strikethrough formatting with <strike> tag" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><strike>strike text</strike></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "strike text")?
+        assert_run_has_strike(parsed, 0, 0)?
+        html_to_docx.support.ran(SUITE, 44)
+    }
+}
+
+test "strikethrough:58 should handle strikethrough text mixed with regular text" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>This is a <del>strikethrough</del> test.</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "This is a strikethrough test.")?
+        assert_run_no_strike(parsed, 0, 0)?
+        assert_run_has_strike(parsed, 0, 1)?
+        assert_run_no_strike(parsed, 0, 2)?
+        html_to_docx.support.ran(SUITE, 58)
+    }
+}
+
+test "strikethrough:76 should handle <s> tag mixed with regular text" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>This is a <s>strikethrough</s> test.</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "This is a strikethrough test.")?
+        assert_run_has_strike(parsed, 0, 1)?
+        html_to_docx.support.ran(SUITE, 76)
+    }
+}
+
+test "strikethrough:88 should handle <strike> tag mixed with regular text" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>This is a <strike>strikethrough</strike> test.</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "This is a strikethrough test.")?
+        assert_run_has_strike(parsed, 0, 1)?
+        html_to_docx.support.ran(SUITE, 88)
+    }
+}
+
+test "strikethrough:102 should handle strikethrough with bold formatting" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><b><del>bold strikethrough</del></b></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "bold strikethrough")?
+        assert_run_has_strike(parsed, 0, 0)?
+        assert runs_of(parsed, 0)?[0].bold == true
+        html_to_docx.support.ran(SUITE, 102)
+    }
+}
+
+test "strikethrough:115 should handle strikethrough with italic formatting" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><em><del>italic strikethrough</del></em></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "italic strikethrough")?
+        assert_run_has_strike(parsed, 0, 0)?
+        assert runs_of(parsed, 0)?[0].italic == true
+        html_to_docx.support.ran(SUITE, 115)
+    }
+}
+
+test "strikethrough:128 should handle strikethrough with bold and italic formatting" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><b><em><del>bold italic strikethrough</del></em></b></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "bold italic strikethrough")?
+        assert_run_has_strike(parsed, 0, 0)?
+        assert runs_of(parsed, 0)?[0].bold == true
+        assert runs_of(parsed, 0)?[0].italic == true
+        html_to_docx.support.ran(SUITE, 128)
+    }
+}
+
+test "strikethrough:142 should handle nested formatting - bold inside del" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><del><b>bold inside del</b></del></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "bold inside del")?
+        assert_run_has_strike(parsed, 0, 0)?
+        assert runs_of(parsed, 0)?[0].bold == true
+        html_to_docx.support.ran(SUITE, 142)
+    }
+}
+
+test "strikethrough:157 should handle multiple strikethrough elements in same paragraph" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><del>first</del> and <del>second</del></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "first and second")?
+        html_to_docx.support.ran(SUITE, 157)
+    }
+}
+
+test "strikethrough:168 should handle strikethrough in multiple paragraphs" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <p><del>First strikethrough</del></p>\n        <p><s>Second strikethrough</s></p>\n        <p><strike>Third strikethrough</strike></p>\n      ")?
+        assert_paragraph_count(parsed, 3)?
+        assert_paragraph_text(parsed, 0, "First strikethrough")?
+        assert_paragraph_text(parsed, 1, "Second strikethrough")?
+        assert_paragraph_text(parsed, 2, "Third strikethrough")?
+        assert_run_has_strike(parsed, 0, 0)?
+        assert_run_has_strike(parsed, 1, 0)?
+        assert_run_has_strike(parsed, 2, 0)?
+        html_to_docx.support.ran(SUITE, 168)
+    }
+}
+
+test "strikethrough:190 should handle empty strikethrough tag" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>Before<del></del>After</p>")?
+        assert_paragraph_count(parsed, 1)?
+        let text = paragraph(parsed, 0)?.text()?
+        assert text.contains("Before")
+        assert text.contains("After")
+        html_to_docx.support.ran(SUITE, 190)
+    }
+}
+
+test "strikethrough:203 should handle strikethrough with whitespace" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><del>   spaced text   </del></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert paragraph(parsed, 0)?.text()?.contains("spaced text")
+        html_to_docx.support.ran(SUITE, 203)
+    }
+}
+
+test "strikethrough:214 should handle strikethrough with special characters" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><del>&amp; &lt; &gt; \"quotes\"</del></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "& < > \"quotes\"")?
+        assert_run_has_strike(parsed, 0, 0)?
+        html_to_docx.support.ran(SUITE, 214)
+    }
+}
+
+test "strikethrough:226 should handle deeply nested strikethrough" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span><span><del>deeply nested</del></span></span></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "deeply nested")?
+        html_to_docx.support.ran(SUITE, 226)
+    }
+}
+
+test "strikethrough:239 should handle strikethrough in list items" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <ul>\n          <li><del>deleted item</del></li>\n          <li>normal item</li>\n        </ul>\n      ")?
+        assert parsed.paragraphs()?.len() >= 2
+        html_to_docx.support.ran(SUITE, 239)
+    }
+}
+
+test "strikethrough:255 should handle strikethrough in table cells" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("\n        <table>\n          <tr>\n            <td><del>deleted cell</del></td>\n            <td>normal cell</td>\n          </tr>\n        </table>\n      ")?
+        let xml = parsed.document()?
+        assert xml.contains("deleted cell")
+        assert xml.contains("normal cell")
+        html_to_docx.support.ran(SUITE, 255)
+    }
+}
+
+test "strikethrough:274 should handle strikethrough in headings" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<h1><del>Deleted Heading</del></h1>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Deleted Heading")?
+        html_to_docx.support.ran(SUITE, 274)
+    }
+}
+
+test "strikethrough:287 should produce equivalent output for del, s, and strike tags" {
+    provide { std.sys.Host } {
+        let parsed_del = convert_html("<p><del>text</del></p>")?
+        let parsed_s = convert_html("<p><s>text</s></p>")?
+        let parsed_strike = convert_html("<p><strike>text</strike></p>")?
+        assert_paragraph_text(parsed_del, 0, "text")?
+        assert_paragraph_text(parsed_s, 0, "text")?
+        assert_paragraph_text(parsed_strike, 0, "text")?
+        assert_run_has_strike(parsed_del, 0, 0)?
+        assert_run_has_strike(parsed_s, 0, 0)?
+        assert_run_has_strike(parsed_strike, 0, 0)?
+        html_to_docx.support.ran(SUITE, 287)
+    }
+}
+
+test "strikethrough:314 should generate correct w:strike element in XML" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><del>strikethrough</del></p>")?
+        assert parsed.document()?.contains("w:strike")
+        html_to_docx.support.ran(SUITE, 314)
+    }
+}
+
+test "strikethrough:327 should apply strikethrough via inline style text-decoration: line-through" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"text-decoration: line-through;\">strikethrough via CSS</span></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "strikethrough via CSS")?
+        assert_run_has_strike(parsed, 0, 0)?
+        html_to_docx.support.ran(SUITE, 327)
+    }
+}
+
+test "strikethrough:339 should handle CSS strikethrough mixed with regular text" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p>This is a <span style=\"text-decoration: line-through;\">strikethrough</span> test.</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "This is a strikethrough test.")?
+        assert_run_has_strike(parsed, 0, 1)?
+        html_to_docx.support.ran(SUITE, 339)
+    }
+}
+
+test "strikethrough:352 should handle CSS strikethrough on paragraph level" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"text-decoration: line-through;\">entire paragraph strikethrough</p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "entire paragraph strikethrough")?
+        assert parsed.document()?.contains("w:strike")
+        html_to_docx.support.ran(SUITE, 352)
+    }
+}
+
+test "strikethrough:365 should produce equivalent output for CSS and HTML tag strikethrough" {
+    provide { std.sys.Host } {
+        let parsed_tag = convert_html("<p><del>text</del></p>")?
+        let parsed_css = convert_html("<p><span style=\"text-decoration: line-through;\">text</span></p>")?
+        assert_paragraph_text(parsed_tag, 0, "text")?
+        assert_paragraph_text(parsed_css, 0, "text")?
+        assert_run_has_strike(parsed_tag, 0, 0)?
+        assert_run_has_strike(parsed_css, 0, 0)?
+        html_to_docx.support.ran(SUITE, 365)
+    }
+}
+
+test "strikethrough:385 should handle combined underline and line-through" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"text-decoration: underline line-through;\">underline and strikethrough</span></p>")?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "underline and strikethrough")?
+        let xml = parsed.document()?
+        assert xml.contains("w:strike")
+        assert xml.contains("w:u")
+        html_to_docx.support.ran(SUITE, 385)
+    }
+}

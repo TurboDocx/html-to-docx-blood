@@ -1,0 +1,145 @@
+/// Ported from reference/tests/stock-parity.test.js.
+namespace html_to_docx.stock_parity
+
+priv const SUITE: str = "stock-parity"
+priv const PIXEL: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+priv const EMU_PER_PX: f64 = 9525.0
+
+/// `documentXml(html, options)`.
+priv fn document_xml(html: str, options: Option<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let opts = match options {
+        .Some(o) => html_to_docx.support.json(o)?,
+        .None => html_to_docx.support.json(r#"{"$undefined":true}"#)?,
+    }
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(html),
+        header: html_to_docx.support.json(r#"{"$undefined":true}"#)?,
+        options: opts,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?.document()?
+}
+
+priv fn first_group(text: str, pattern: str, group: u64) -> str fails { html_to_docx.support.Problem } {
+    let all = html_to_docx.support.groups(text, pattern, group)?
+    if all.len() == 0 { fail html_to_docx.support.Problem { message: "no match for $pattern" } }
+    all[0].clone()
+}
+
+priv fn number_of(text: str) -> f64 fails { html_to_docx.support.Problem } {
+    std.num.parse_f64(text) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $text" } }
+}
+
+priv fn search_index(text: str, pattern: str) -> i64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.index_of(text, pattern)? {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+/// `/<w:tc>(?:(?!<\/w:tc>)[\s\S])*?<w:gridSpan[\s\S]*?<\/w:tcPr>/` first match.
+priv fn first_spanning_cell(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let at = 0u64
+    while true {
+        let open = xml.find_from("<w:tc>", at) catch { _ => fail html_to_docx.support.Problem { message: "no spanning cell" } }
+        let after = open + 6
+        let grid = xml.find_from("<w:gridSpan", after) catch { _ => 0 }
+        let close_tc = xml.find_from("</w:tc>", after) catch { _ => 0 }
+        if grid != 0 && (close_tc == 0 || grid < close_tc) {
+            let tc_pr_end = xml.find_from("</w:tcPr>", grid) catch { _ => 0 }
+            if tc_pr_end != 0 { return xml[open..tc_pr_end + 9].clone() }
+        }
+        at = after
+    }
+    fail html_to_docx.support.Problem { message: "no spanning cell" }
+}
+
+test "stock-parity:21 keeps a 450x225 picture in a table cell at 450x225" {
+    provide { std.sys.Host } {
+        let html = "<table><tr><td><img src=\"${PIXEL}\" width=\"450\" height=\"225\"></td><td>B</td></tr></table>"
+        let xml = document_xml(html, .None)?
+        let pattern = r#"<wp:extent cx="(\d+)" cy="(\d+)""#
+        let cx = number_of(first_group(xml, pattern, 1)?)?
+        let cy = number_of(first_group(xml, pattern, 2)?)?
+        assert cx / EMU_PER_PX == 450.0
+        assert cy / EMU_PER_PX == 225.0
+        html_to_docx.support.ran(SUITE, 21)
+    }
+}
+
+test "stock-parity:30 draws a 1px border as 1pt (w:sz 8)" {
+    provide { std.sys.Host } {
+        let xml = document_xml(
+            "<table><tr><td style=\"border: 1px solid #000000\">A</td></tr></table>",
+            .None,
+        )?
+        let sizes = html_to_docx.support.groups(
+            xml,
+            r#"<w:(?:top|left|bottom|right)\b[^>]*w:sz="(\d+)""#,
+            1,
+        )?
+        assert sizes.len() > 0
+        for size in sizes {
+            assert number_of(size)? == 8.0
+        }
+        html_to_docx.support.ran(SUITE, 30)
+    }
+}
+
+test "stock-parity:42 draws a 1px border at its exact 6 eighths with browserLayout" {
+    provide { std.sys.Host } {
+        let xml = document_xml(
+            "<table><tr><td style=\"border: 1px solid #000000\">A</td></tr></table>",
+            .Some(r#"{"browserLayout": true}"#),
+        )?
+        assert xml.contains("w:sz=\"6\"")
+        assert !xml.contains("w:sz=\"8\"")
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "stock-parity:57 a fixed table cell width is not declared by default" {
+    provide { std.sys.Host } {
+        let fixed_table =
+            "<table style=\"width: 100%; table-layout: fixed\"><tr><td>A</td><td>B</td></tr></table>"
+        assert !document_xml(fixed_table, .None)?.contains("<w:tcW")
+        html_to_docx.support.ran(SUITE, 57)
+    }
+}
+
+test "stock-parity:61 a fixed table cell width is declared with browserLayout" {
+    provide { std.sys.Host } {
+        let fixed_table =
+            "<table style=\"width: 100%; table-layout: fixed\"><tr><td>A</td><td>B</td></tr></table>"
+        assert document_xml(fixed_table, .Some(r#"{"browserLayout": true}"#))?.contains("<w:tcW")
+        html_to_docx.support.ran(SUITE, 61)
+    }
+}
+
+test "stock-parity:67 puts a cell width before its grid span in a fixed table" {
+    provide { std.sys.Host } {
+        let html =
+            "<table style=\"width: 100%; table-layout: fixed\"><tr><td colspan=\"2\" style=\"width: 200px\">A</td></tr><tr><td>B</td><td>C</td></tr></table>"
+        let rows: Vec<Option<str>> = [.None, .Some(r#"{"browserLayout": true}"#)]
+        for options in rows.clone() {
+            let xml = document_xml(html, options)?
+            let cell = first_spanning_cell(xml)?
+            let tc_w = search_index(cell, r"<w:tcW")?
+            let grid_span = search_index(cell, r"<w:gridSpan")?
+            assert tc_w > -1
+            assert tc_w < grid_span
+        }
+        html_to_docx.support.ran(SUITE, 67, rows.len())
+    }
+}
+
+test "stock-parity:83 does not make a nested table fixed because its parent is" {
+    provide { std.sys.Host } {
+        let xml = document_xml(
+            "<table style=\"width: 100%; table-layout: fixed\"><tr><td><table><tr><td>in</td></tr></table></td></tr></table>",
+            .Some(r#"{"browserLayout": true}"#),
+        )?
+        assert html_to_docx.support.count(xml, r#"<w:tblLayout w:type="fixed"/>"#)? == 1
+        html_to_docx.support.ran(SUITE, 83)
+    }
+}

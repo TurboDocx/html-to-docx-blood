@@ -1,0 +1,243 @@
+/// Ported from reference/tests/table-indent.test.js.
+namespace html_to_docx.table_indent
+
+priv const SUITE: str = "table-indent"
+
+priv fn convert_table(table_html: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(table_html, r#"{"browserLayout": true}"#)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    assert html_to_docx.support.well_formed(d.document()?)
+    d
+}
+
+/// `findTableProperties(xml)[0]`.
+priv fn first_tbl_pr(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let all = html_to_docx.support.matches(xml, r"<w:tblPr\s*/>|<w:tblPr>[\s\S]*?</w:tblPr>")?
+    if all.len() == 0 { fail html_to_docx.support.Problem { message: "no table properties" } }
+    all[0].clone()
+}
+
+priv fn required_capture(text: str, pattern: str) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(text, pattern, 1)? {
+        .Some(v) => v,
+        .None => fail html_to_docx.support.Problem { message: "no match for $pattern" },
+    }
+}
+
+/// `parseTableIndent(tblPr)`.
+priv fn parse_table_indent(tbl_pr: str) -> Option<(i64, str)> fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(tbl_pr, r"<w:tblInd\b([^/]*)/>", 1)? {
+        .Some(attrs) => {
+            let width_text = required_capture(attrs, r#"w:w="([^"]+)""#)?
+            let width = std.num.parse_i64(width_text) catch { _ => fail html_to_docx.support.Problem { message: "bad width $width_text" } }
+            let kind = required_capture(attrs, r#"w:type="([^"]+)""#)?
+            .Some((width, kind))
+        }
+        .None => .None,
+    }
+}
+
+priv fn indent_width(xml: str) -> i64 fails { html_to_docx.support.Problem } {
+    match parse_table_indent(first_tbl_pr(xml)?)? {
+        .Some(pair) => pair.0,
+        .None => fail html_to_docx.support.Problem { message: "no table indent" },
+    }
+}
+
+priv fn search_index(text: str, pattern: str) -> i64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.index_of(text, pattern)? {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+/// The empty paragraphs (`/<\/w:tbl>\s*<w:p>...</w:p>/` without `<w:t `) after tables.
+priv fn spacing_paragraphs_after_tables(xml: str) -> u64 {
+    let count: u64 = 0
+    let at = 0u64
+    while true {
+        let pos = xml.find_from("</w:tbl>", at) catch { _ => break }
+        let i = pos + 8
+        let j = i
+        while j < xml.len && is_ws(xml.byte(j)) { j += 1 }
+        if j + 5 <= xml.len && xml[j..j + 5] == "<w:p>" {
+            let close = xml.find_from("</w:p>", j + 5) catch { _ => {
+                at = pos + 8
+                continue
+            } }
+            let paragraph = xml[j..close + 6]
+            if !paragraph.contains("<w:t ") { count += 1 }
+        }
+        at = pos + 8
+    }
+    count
+}
+
+test "table-indent:39 should write <w:tblInd> in twips" {
+    provide { std.sys.Host } {
+        let xml = convert_table("<table style=\"margin-left: 36px\"><tr><td>x</td></tr></table>")?.document()?
+        assert parse_table_indent(first_tbl_pr(xml)?)? == .Some((540, "dxa"))
+        html_to_docx.support.ran(SUITE, 39)
+    }
+}
+
+test "table-indent:47 should accept pt, cm and in" {
+    provide { std.sys.Host } {
+        let points = convert_table("<table style=\"margin-left: 36pt\"><tr><td>x</td></tr></table>")?.document()?
+        assert indent_width(points)? == 720
+        let inches = convert_table("<table style=\"margin-left: 0.5in\"><tr><td>x</td></tr></table>")?.document()?
+        assert indent_width(inches)? == 720
+        let centimetres = convert_table("<table style=\"margin-left: 1cm\"><tr><td>x</td></tr></table>")?.document()?
+        assert indent_width(centimetres)? == 560
+        html_to_docx.support.ran(SUITE, 47)
+    }
+}
+
+test "table-indent:65 should accept a unitless zero" {
+    provide { std.sys.Host } {
+        let xml = convert_table("<table style=\"margin-left: 0\"><tr><td>x</td></tr></table>")?.document()?
+        assert parse_table_indent(first_tbl_pr(xml)?)? == .Some((0, "dxa"))
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "table-indent:76 should ignore %s" {
+    provide { std.sys.Host } {
+        let styles: Vec<str> = [
+            "margin-left: -36px",
+            "margin-left: 10%",
+            "margin-left: auto",
+            "margin-left: 2em",
+            "margin-left: 36",
+        ]
+        for style in styles.clone() {
+            let xml = convert_table("<table style=\"$style\"><tr><td>x</td></tr></table>")?.document()?
+            assert !xml.contains("<w:tblInd")
+        }
+        html_to_docx.support.ran(SUITE, 76, styles.len())
+    }
+}
+
+test "table-indent:81 should emit no <w:tblInd> when nothing is declared" {
+    provide { std.sys.Host } {
+        let xml = convert_table("<table><tr><td>x</td></tr></table>")?.document()?
+        assert !xml.contains("<w:tblInd")
+        assert xml.contains("<w:tblCellMar>")
+        assert xml.contains("<w:jc w:val=\"center\"/>")
+        html_to_docx.support.ran(SUITE, 81)
+    }
+}
+
+test "table-indent:89 should not leak an outer table indent into a nested table" {
+    provide { std.sys.Host } {
+        let xml = convert_table(
+            "<table style=\"margin-left: 36px\"><tr><td><table><tr><td>inner</td></tr></table></td></tr></table>",
+        )?.document()?
+        assert html_to_docx.support.count(xml, r"<w:tblInd")? == 1
+        html_to_docx.support.ran(SUITE, 89)
+    }
+}
+
+test "table-indent:100 should place <w:tblInd> after <w:jc> and before <w:tblBorders>" {
+    provide { std.sys.Host } {
+        let xml = convert_table(
+            "<table align=\"left\" style=\"margin-left: 36px; width: 300px; border: 1px solid red\"><tr><td>x</td></tr></table>",
+        )?.document()?
+        let tbl_pr = first_tbl_pr(xml)?
+        let tbl_w = search_index(tbl_pr, r"<w:tblW\b")?
+        let jc = search_index(tbl_pr, r"<w:jc\b")?
+        let tbl_ind = search_index(tbl_pr, r"<w:tblInd\b")?
+        let tbl_borders = search_index(tbl_pr, r"<w:tblBorders\b")?
+        let tbl_cell_mar = search_index(tbl_pr, r"<w:tblCellMar\b")?
+        assert tbl_w >= 0
+        assert tbl_w < jc
+        assert jc < tbl_ind
+        assert tbl_ind < tbl_borders
+        assert tbl_borders < tbl_cell_mar
+        html_to_docx.support.ran(SUITE, 100)
+    }
+}
+
+test "table-indent:124 should map align='%s' to <w:jc w:val='%s'>" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [("left", "left"), ("right", "right"), ("center", "center")]
+        for row in rows.clone() {
+            let xml = convert_table("<table align=\"${row.0}\"><tr><td>x</td></tr></table>")?.document()?
+            assert first_tbl_pr(xml)?.contains("<w:jc w:val=\"${row.1}\"/>")
+        }
+        html_to_docx.support.ran(SUITE, 124, rows.len())
+    }
+}
+
+test "table-indent:129 should default to center when no align is given" {
+    provide { std.sys.Host } {
+        let xml = convert_table("<table><tr><td>x</td></tr></table>")?.document()?
+        assert first_tbl_pr(xml)?.contains("<w:jc w:val=\"center\"/>")
+        html_to_docx.support.ran(SUITE, 129)
+    }
+}
+
+test "table-indent:134 should ignore an unrecognised align value" {
+    provide { std.sys.Host } {
+        let xml = convert_table("<table align=\"middle\"><tr><td>x</td></tr></table>")?.document()?
+        assert first_tbl_pr(xml)?.contains("<w:jc w:val=\"center\"/>")
+        html_to_docx.support.ran(SUITE, 134)
+    }
+}
+
+test "table-indent:149 should suppress the blank paragraph for that table only" {
+    provide { std.sys.Host } {
+        let xml = convert_table(
+            "<table data-no-spacing-after=\"true\"><tr><td>a</td></tr></table><table><tr><td>b</td></tr></table>",
+        )?.document()?
+        assert html_to_docx.support.count(xml, r"<w:tbl>")? == 2
+        assert spacing_paragraphs_after_tables(xml) == 1
+        html_to_docx.support.ran(SUITE, 149)
+    }
+}
+
+test "table-indent:159 should keep the blank paragraph when the attribute is absent" {
+    provide { std.sys.Host } {
+        let xml = convert_table("<table><tr><td>a</td></tr></table>")?.document()?
+        assert spacing_paragraphs_after_tables(xml) == 1
+        html_to_docx.support.ran(SUITE, 159)
+    }
+}
+
+test "table-indent:164 should keep the blank paragraph when the attribute says false" {
+    provide { std.sys.Host } {
+        let xml = convert_table(
+            "<table data-no-spacing-after=\"false\"><tr><td>a</td></tr></table>",
+        )?.document()?
+        assert spacing_paragraphs_after_tables(xml) == 1
+        html_to_docx.support.ran(SUITE, 164)
+    }
+}
+
+test "table-indent:171 should not change the global option for other tables" {
+    provide { std.sys.Host } {
+        let html =
+            "<table data-no-spacing-after=\"true\"><tr><td>a</td></tr></table><table><tr><td>b</td></tr></table>"
+        let input = html_to_docx.support.html_with(
+            html,
+            r#"{"browserLayout": true, "table": {"addSpacingAfter": false}}"#,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert spacing_paragraphs_after_tables(d.document()?) == 0
+        html_to_docx.support.ran(SUITE, 171)
+    }
+}
+
+test "table-indent:184 should work on a table inside a <figure>" {
+    provide { std.sys.Host } {
+        let xml = convert_table(
+            "<figure><table data-no-spacing-after=\"true\"><tr><td>a</td></tr></table></figure>",
+        )?.document()?
+        assert spacing_paragraphs_after_tables(xml) == 0
+        html_to_docx.support.ran(SUITE, 184)
+    }
+}

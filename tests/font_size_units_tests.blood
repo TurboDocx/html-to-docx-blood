@@ -1,0 +1,163 @@
+/// Ported from reference/tests/font-size-units.test.js.
+namespace html_to_docx.font_size_units
+
+priv const SUITE: str = "font-size-units"
+
+/// `convert(html, options)`: HTMLtoDOCX with browserLayout, as the suite converts.
+priv fn convert_html(body: str, options: str = r#"{"browserLayout":true}"#) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, options)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `sizeOfRun(parsed, text)`: the font size of the run whose text is `text`.
+priv fn size_of_run(d: html_to_docx.support.Docx, text: str) -> Option<i64> fails { html_to_docx.support.Problem } {
+    for paragraph in d.paragraphs()? {
+        for run in paragraph.runs()? {
+            if run.text == .Some(text.clone()) { return run.font_size }
+        }
+    }
+    fail html_to_docx.support.Problem { message: "no run with text $text" }
+}
+
+test "font-size-units:34 font-size units keeps converting 15px to 23 half-points" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, i64)> = [
+            ("15px", 23),
+            ("13px", 20),
+            ("16px", 24),
+            ("11pt", 22),
+            ("10.5pt", 21),
+        ]
+        for row in rows {
+            let parsed = convert_html("<p><span style=\"font-size: ${row.0}\">text</span></p>")?
+            assert size_of_run(parsed, "text")? == .Some(row.1)
+        }
+        html_to_docx.support.ran(SUITE, 34, rows.len())
+    }
+}
+
+test "font-size-units:40 font-size units resolves em against the document default size when nothing is inherited" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"font-size: 1.5em\">text</span></p>")?
+        assert size_of_run(parsed, "text")? == .Some(33)
+        html_to_docx.support.ran(SUITE, 40)
+    }
+}
+
+test "font-size-units:46 font-size units resolves em against the inherited span size" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"font-size: 20px\"><span style=\"font-size: 1.5em\">text</span></span></p>")?
+        assert size_of_run(parsed, "text")? == .Some(45)
+        html_to_docx.support.ran(SUITE, 46)
+    }
+}
+
+test "font-size-units:54 font-size units resolves em against the paragraph size" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"font-size: 16px\"><span style=\"font-size: 0.5em\">text</span></p>")?
+        assert size_of_run(parsed, "text")? == .Some(12)
+        html_to_docx.support.ran(SUITE, 54)
+    }
+}
+
+test "font-size-units:62 font-size units resolves rem against the document default size, not the inherited size" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"font-size: 30px\"><span style=\"font-size: 2rem\">text</span></p>")?
+        assert size_of_run(parsed, "text")? == .Some(44)
+        html_to_docx.support.ran(SUITE, 62)
+    }
+}
+
+test "font-size-units:70 font-size units uses the fontSize document option as the root size" {
+    provide { std.sys.Host } {
+        let parsed = convert_html(
+            "<p><span style=\"font-size: 1rem\">rem</span> <span style=\"font-size: 0.75em\">em</span></p>",
+            r#"{"browserLayout":true,"fontSize":24}"#,
+        )?
+        assert size_of_run(parsed, "rem")? == .Some(24)
+        assert size_of_run(parsed, "em")? == .Some(18)
+        html_to_docx.support.ran(SUITE, 70)
+    }
+}
+
+test "font-size-units:80 font-size units resolves em on a paragraph itself" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p style=\"font-size: 1.25em\">text</p>")?
+        assert size_of_run(parsed, "text")? == .Some(28)
+        html_to_docx.support.ran(SUITE, 80)
+    }
+}
+
+test "font-size-units:93 font-size units scales absolute keyword xx-small from the document default size" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, i64)> = [
+            ("xx-small", 13),
+            ("small", 20),
+            ("medium", 22),
+            ("large", 26),
+            ("x-large", 33),
+            ("xx-large", 44),
+        ]
+        for row in rows {
+            let parsed = convert_html("<p><span style=\"font-size: ${row.0}\">text</span></p>")?
+            assert size_of_run(parsed, "text")? == .Some(row.1)
+        }
+        html_to_docx.support.ran(SUITE, 93, rows.len())
+    }
+}
+
+test "font-size-units:102 font-size units scales relative keyword smaller from the inherited size" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, i64)> = [
+            ("smaller", 25),
+            ("larger", 36),
+        ]
+        for row in rows {
+            let parsed = convert_html(
+                "<p><span style=\"font-size: 20px\"><span style=\"font-size: ${row.0}\">text</span></span></p>",
+            )?
+            assert size_of_run(parsed, "text")? == .Some(row.1)
+        }
+        html_to_docx.support.ran(SUITE, 102, rows.len())
+    }
+}
+
+test "font-size-units:110 font-size units rounds percentage sizes to whole half-points" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"font-size: 110%\">text</span></p>")?
+        assert size_of_run(parsed, "text")? == .Some(24)
+        assert parsed.document()?.contains("<w:sz w:val=\"24\"/>")
+        assert !html_to_docx.support.is_match(parsed.document()?, r#"<w:sz w:val="\d+\.\d+""#)?
+        html_to_docx.support.ran(SUITE, 110)
+    }
+}
+
+test "font-size-units:118 font-size units keeps the inherited size for unsupported value inherit" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["inherit", "initial", "var(--size)", "bogus"]
+        for value in rows {
+            let parsed = convert_html(
+                "<p style=\"font-size: 12pt\"><span style=\"font-size: $value\">text</span></p>",
+            )?
+            assert size_of_run(parsed, "text")? == .Some(24)
+        }
+        html_to_docx.support.ran(SUITE, 118, rows.len())
+    }
+}
+
+test "font-size-units:129 font-size units never falls back to 5pt for unsupported values without an inherited size" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<p><span style=\"font-size: inherit\">text</span></p>")?
+        assert size_of_run(parsed, "text")? == .None
+        assert !parsed.document()?.contains("<w:sz w:val=\"10\"/>")
+        html_to_docx.support.ran(SUITE, 129)
+    }
+}
+
+test "font-size-units:136 font-size units resolves em font-size set on a table row" {
+    provide { std.sys.Host } {
+        let parsed = convert_html("<table><tr style=\"font-size: 2em\"><td>cell</td></tr></table>")?
+        assert size_of_run(parsed, "cell")? == .Some(44)
+        html_to_docx.support.ran(SUITE, 136)
+    }
+}

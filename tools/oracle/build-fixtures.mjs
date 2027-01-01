@@ -67,6 +67,7 @@ for (const file of [...new Set([recDir, path.join(recDir, 'unit')].flatMap((d) =
     const call = { key: sha(Buffer.from(canonical(r.fn) + canonical(plain(r.args)), 'utf8')).slice(0, 24), fn: r.fn, args: plain(r.args), fetches: replayOf(r.fetches, blob), math: [] };
     if ('throws' in r) call.throws = r.throws; else call.out = plain(r.out);
     if (r.after) call.after = plain(r.after);
+    if (r.logs) call.logs = r.logs.map(([level, words]) => [level, words.join(' ')]);
     const body = JSON.stringify(call);
     if (seenCalls.has(body)) continue;
     seenCalls.add(body);

@@ -1,0 +1,786 @@
+/// Ported from reference/tests/list-multiple-paragraphs.test.js.
+namespace html_to_docx.list_multiple_paragraphs
+
+priv const SUITE: str = "list-multiple-paragraphs"
+
+/// `HTMLtoDOCX(html)`.
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html(body))?
+}
+
+/// `HTMLtoDOCX(html, null, options)`.
+priv fn convert_options(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+/// `parsed.paragraphs`.
+priv fn paragraph(d: html_to_docx.support.Docx, index: u64) -> html_to_docx.support.Paragraph fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    if all.len() <= index { fail html_to_docx.support.Problem { message: "Paragraph index $index out of range" } }
+    all[index].clone()
+}
+
+/// `assertParagraphCount(parsed, expectedCount)`.
+priv fn assert_paragraph_count(d: html_to_docx.support.Docx, expected: u64) fails { html_to_docx.support.Problem } {
+    assert d.paragraphs()?.len() == expected
+}
+
+/// `assertParagraphText(parsed, paragraphIndex, expectedText)`.
+priv fn assert_paragraph_text(d: html_to_docx.support.Docx, index: u64, expected: str) fails { html_to_docx.support.Problem } {
+    assert paragraph(d, index)?.text()? == expected
+}
+
+/// `parsed.paragraphs.map((p) => p.text).join(' ')`.
+priv fn all_text(d: html_to_docx.support.Docx) -> str fails { html_to_docx.support.Problem } {
+    let texts: Vec<str> = []
+    for p in d.paragraphs()? { texts.push(p.text()?) }
+    std.text.join(texts, " ")
+}
+
+/// `extractTexts(xml)`.
+priv fn extract_texts(xml: str) -> str fails { html_to_docx.support.Problem } {
+    std.text.join(html_to_docx.support.groups(xml, r"<w:t[^>]*>([^<]*)</w:t>", 1)?, " ")
+}
+
+/// `text.indexOf(needle)`, which is -1 when absent.
+priv fn index_of(text: str, needle: str) -> i64 {
+    let at = text.find(needle) catch { _ => return -1 }
+    at.to_i64()
+}
+
+/// `parsed.paragraphs.findIndex((p) => p.text === text)`, which is -1 when absent.
+priv fn paragraph_index(d: html_to_docx.support.Docx, text: str) -> i64 fails { html_to_docx.support.Problem } {
+    let all = d.paragraphs()?
+    for i in 0..all.len() {
+        if all[i].text()? == text { return i.to_i64() }
+    }
+    -1
+}
+
+/// `Math.max(...ilvls)` of every `<w:ilvl w:val="N">`.
+priv fn max_ilvl(xml: str) -> i64 fails { html_to_docx.support.Problem } {
+    let best: i64 = -1
+    for v in html_to_docx.support.groups(xml, "<w:ilvl w:val=\"(\\d+)\"", 1)? {
+        let n = std.num.parse_i64(v.clone()) catch { _ => continue }
+        if n > best { best = n }
+    }
+    best
+}
+
+/// Every `<w:abstractNum w:abstractNumId="N">...</w:abstractNum>`.
+priv fn abstract_blocks(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r#"<w:abstractNum w:abstractNumId="(\d+)">([\s\S]*?)</w:abstractNum>"#, 0)?
+}
+
+/// `parseInt(id, 10)` of one abstractNum block.
+priv fn abstract_id(block: str) -> u64 fails { html_to_docx.support.Problem } {
+    let id = html_to_docx.support.capture(block, r#"<w:abstractNum w:abstractNumId="(\d+)">"#, 1)? ?? ""
+    std.num.parse_u64(id) catch { _ => fail html_to_docx.support.Problem { message: "bad abstractNumId" } }
+}
+
+/// `expect(Buffer.isBuffer(buf)).toBe(true)`: the conversion returned a document package.
+priv fn assert_is_buffer(d: html_to_docx.support.Docx) {
+    assert d.has("word/document.xml")
+}
+
+test "list-multiple-paragraphs:24 should render two paragraphs in single list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul style=\"list-style-type: circle; margin-bottom: 0in; margin-top: 0px;\">\n          <li style=\"line-height: normal; margin: 0in 0in 0in 0px; font-size: 11pt; font-family: Calibri, sans-serif;\">\n            <p style=\"font-size: 9.0pt; font-family: Arial, sans-serif;\">Paragraph 1</p>\n            <p style=\"font-size: 9.0pt; font-family: Arial, sans-serif;\">Paragraph 2</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "Paragraph 1")?
+        assert_paragraph_text(parsed, 1, "Paragraph 2")?
+        html_to_docx.support.ran(SUITE, 24)
+    }
+}
+
+test "list-multiple-paragraphs:44 should render three paragraphs in single list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>First paragraph</p>\n            <p>Second paragraph</p>\n            <p>Third paragraph</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 3)?
+        assert_paragraph_text(parsed, 0, "First paragraph")?
+        assert_paragraph_text(parsed, 1, "Second paragraph")?
+        assert_paragraph_text(parsed, 2, "Third paragraph")?
+        html_to_docx.support.ran(SUITE, 44)
+    }
+}
+
+test "list-multiple-paragraphs:64 should render multiple paragraphs in ordered list" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ol>\n          <li>\n            <p>First paragraph of item 1</p>\n            <p>Second paragraph of item 1</p>\n          </li>\n        </ol>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "First paragraph of item 1")?
+        assert_paragraph_text(parsed, 1, "Second paragraph of item 1")?
+        html_to_docx.support.ran(SUITE, 64)
+    }
+}
+
+test "list-multiple-paragraphs:84 should render multiple list items each with multiple paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>Item 1, Para 1</p>\n            <p>Item 1, Para 2</p>\n          </li>\n          <li>\n            <p>Item 2, Para 1</p>\n            <p>Item 2, Para 2</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Item 1, Para 1")
+        assert all.contains("Item 1, Para 2")
+        assert all.contains("Item 2, Para 1")
+        assert all.contains("Item 2, Para 2")
+        html_to_docx.support.ran(SUITE, 84)
+    }
+}
+
+test "list-multiple-paragraphs:109 should handle mixed paragraph counts across list items" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>Item 1, only one paragraph</p>\n          </li>\n          <li>\n            <p>Item 2, Para 1</p>\n            <p>Item 2, Para 2</p>\n            <p>Item 2, Para 3</p>\n          </li>\n          <li>\n            <p>Item 3, Para 1</p>\n            <p>Item 3, Para 2</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Item 1, only one paragraph")
+        assert all.contains("Item 2, Para 1")
+        assert all.contains("Item 2, Para 2")
+        assert all.contains("Item 2, Para 3")
+        assert all.contains("Item 3, Para 1")
+        assert all.contains("Item 3, Para 2")
+        html_to_docx.support.ran(SUITE, 109)
+    }
+}
+
+test "list-multiple-paragraphs:142 should preserve individual paragraph styles" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p style=\"font-size: 12pt; color: red;\">Red paragraph</p>\n            <p style=\"font-size: 14pt; color: blue;\">Blue paragraph</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "Red paragraph")?
+        assert_paragraph_text(parsed, 1, "Blue paragraph")?
+        html_to_docx.support.ran(SUITE, 142)
+    }
+}
+
+test "list-multiple-paragraphs:161 should inherit list item properties to paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li style=\"font-family: Arial, sans-serif;\">\n            <p>Paragraph inheriting Arial</p>\n            <p>Another paragraph inheriting Arial</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "Paragraph inheriting Arial")?
+        assert_paragraph_text(parsed, 1, "Another paragraph inheriting Arial")?
+        html_to_docx.support.ran(SUITE, 161)
+    }
+}
+
+test "list-multiple-paragraphs:181 single paragraph in list item should still work" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li><p>Single paragraph</p></li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Single paragraph")?
+        html_to_docx.support.ran(SUITE, 181)
+    }
+}
+
+test "list-multiple-paragraphs:195 text-only list items should still work" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>Direct text without paragraph tag</li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 1)?
+        assert_paragraph_text(parsed, 0, "Direct text without paragraph tag")?
+        html_to_docx.support.ran(SUITE, 195)
+    }
+}
+
+test "list-multiple-paragraphs:209 inline elements in list items should still work" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>Text with <strong>bold</strong> and <em>italic</em></li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 1)?
+        let text = paragraph(parsed, 0)?.text()?
+        assert text.contains("Text with")
+        assert text.contains("bold")
+        assert text.contains("italic")
+        html_to_docx.support.ran(SUITE, 209)
+    }
+}
+
+test "list-multiple-paragraphs:225 multiple list items with single paragraph each" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>Item 1</li>\n          <li>Item 2</li>\n          <li>Item 3</li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 3)?
+        assert_paragraph_text(parsed, 0, "Item 1")?
+        assert_paragraph_text(parsed, 1, "Item 2")?
+        assert_paragraph_text(parsed, 2, "Item 3")?
+        html_to_docx.support.ran(SUITE, 225)
+    }
+}
+
+test "list-multiple-paragraphs:245 should handle nested lists where inner list items have multiple paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>Outer item paragraph 1</p>\n            <p>Outer item paragraph 2</p>\n            <ul>\n              <li>\n                <p>Inner item paragraph 1</p>\n                <p>Inner item paragraph 2</p>\n              </li>\n            </ul>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Outer item paragraph 1")
+        assert all.contains("Outer item paragraph 2")
+        assert all.contains("Inner item paragraph 1")
+        assert all.contains("Inner item paragraph 2")
+        html_to_docx.support.ran(SUITE, 245)
+    }
+}
+
+test "list-multiple-paragraphs:272 should handle mixed content in list item (text + paragraph + text)" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            Some direct text\n            <p>A paragraph in the middle</p>\n            More direct text after\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let paras = parsed.paragraphs()?
+        assert paras.len() >= 1
+        let all = all_text(parsed)?
+        assert all.contains("A paragraph in the middle")
+        html_to_docx.support.ran(SUITE, 272)
+    }
+}
+
+test "list-multiple-paragraphs:295 should handle empty paragraphs in list items" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>First paragraph</p>\n            <p></p>\n            <p>Third paragraph</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let paras = parsed.paragraphs()?
+        assert paras.len() >= 2
+        let non_empty: u64 = 0
+        for p in paras {
+            if p.text()?.trim().len() > 0 { non_empty += 1 }
+        }
+        assert non_empty >= 2
+        html_to_docx.support.ran(SUITE, 295)
+    }
+}
+
+test "list-multiple-paragraphs:317 should handle div elements inside list items with multiple paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <div>\n              <p>Paragraph inside div 1</p>\n              <p>Paragraph inside div 2</p>\n            </div>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 0, "Paragraph inside div 1")?
+        assert_paragraph_text(parsed, 1, "Paragraph inside div 2")?
+        html_to_docx.support.ran(SUITE, 317)
+    }
+}
+
+test "list-multiple-paragraphs:339 should NOT add numbering to continuation paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>First paragraph with bullet</p>\n            <p>Second paragraph without bullet</p>\n            <p>Third paragraph without bullet</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 3)?
+        assert_paragraph_text(parsed, 0, "First paragraph with bullet")?
+        assert_paragraph_text(parsed, 1, "Second paragraph without bullet")?
+        assert_paragraph_text(parsed, 2, "Third paragraph without bullet")?
+        let document_xml = parsed.document()?
+        let num_pr = html_to_docx.support.count(document_xml, "<w:numPr>")?
+        assert num_pr == 1
+        html_to_docx.support.ran(SUITE, 339)
+    }
+}
+
+test "list-multiple-paragraphs:372 inline text after a block is a continuation paragraph (no null numId)" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li><p>First para</p>Trailing <b>inline</b> text</li></ul>"
+        let parsed = convert_html(html_input)?
+        assert_paragraph_count(parsed, 2)?
+        assert_paragraph_text(parsed, 1, "Trailing inline text")?
+        let parsed_xml = parsed.document()?
+        assert !parsed_xml.contains("w:val=\"null\"")
+        let p0 = paragraph(parsed, 0)?
+        let p1 = paragraph(parsed, 1)?
+        assert p0.xml.contains("<w:numPr>")
+        assert !p1.xml.contains("<w:numPr>")
+        assert html_to_docx.support.is_match(p1.xml, r#"<w:ind w:left="1080" w:hanging="0"/>"#)?
+        html_to_docx.support.ran(SUITE, 372)
+    }
+}
+
+test "list-multiple-paragraphs:386 should maintain proper indentation for continuation paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>First para</p>\n            <p>Continuation para should be indented</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let document_xml = parsed.document()?
+        let ind = html_to_docx.support.count(document_xml, "<w:ind")?
+        assert ind >= 1
+        html_to_docx.support.ran(SUITE, 386)
+    }
+}
+
+test "list-multiple-paragraphs:411 should render the exact HTML from issue #145 correctly" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <!DOCTYPE html>\n        <html lang=\"en\">\n          <head>\n            <meta charset=\"UTF-8\" />\n            <title>Document</title>\n          </head>\n          <body>\n            <div>\n              <p>Test case: multiple paragraphs in a list item</p>\n              <ul style=\"list-style-type: circle; margin-bottom: 0in; margin-top: 0px;\">\n                <li style=\"line-height: normal; margin: 0in 0in 0in 0px; font-size: 11pt; font-family: Calibri, sans-serif;\">\n                  <p style=\"font-size: 9.0pt; font-family: Arial, sans-serif;\">Paragraph 1</p>\n                  <p style=\"font-size: 9.0pt; font-family: Arial, sans-serif;\">Paragraph 2</p>\n                </li>\n              </ul>\n            </div>\n          </body>\n        </html>\n      "
+        let parsed = convert_html(html_input)?
+        let paras = parsed.paragraphs()?
+        assert paras.len() >= 3
+        let all = all_text(parsed)?
+        assert all.contains("Test case: multiple paragraphs in a list item")
+        assert all.contains("Paragraph 1")
+        assert all.contains("Paragraph 2")
+        let para1 = paragraph_index(parsed, "Paragraph 1")?
+        let para2 = paragraph_index(parsed, "Paragraph 2")?
+        assert para1 >= 0
+        assert para2 >= 0
+        assert para2 > para1
+        html_to_docx.support.ran(SUITE, 411)
+    }
+}
+
+test "list-multiple-paragraphs:457 should render heading and paragraph in list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <h3>Section Title</h3>\n              <p>Section content paragraph</p>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let paras = parsed.paragraphs()?
+        assert paras.len() >= 2
+        let all = all_text(parsed)?
+        assert all.contains("Section Title")
+        assert all.contains("Section content paragraph")
+        html_to_docx.support.ran(SUITE, 457)
+    }
+}
+
+test "list-multiple-paragraphs:478 should render multiple headings in list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <h2>Main Heading</h2>\n              <p>Intro paragraph</p>\n              <h3>Subheading</h3>\n              <p>Detail paragraph</p>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Main Heading")
+        assert all.contains("Intro paragraph")
+        assert all.contains("Subheading")
+        assert all.contains("Detail paragraph")
+        html_to_docx.support.ran(SUITE, 478)
+    }
+}
+
+test "list-multiple-paragraphs:500 should apply continuation indenting to heading after first block" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <p>First paragraph (with bullet)</p>\n              <h3>Heading (should be indented, no bullet)</h3>\n              <p>Second paragraph (indented)</p>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let document_xml = parsed.document()?
+        let num_pr = html_to_docx.support.count(document_xml, "<w:numPr>")?
+        assert num_pr == 1
+        html_to_docx.support.ran(SUITE, 500)
+    }
+}
+
+test "list-multiple-paragraphs:527 should render blockquote in list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <p>Introduction</p>\n              <blockquote>\n                <p>This is a quoted paragraph</p>\n              </blockquote>\n              <p>Conclusion</p>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Introduction")
+        assert all.contains("This is a quoted paragraph")
+        assert all.contains("Conclusion")
+        html_to_docx.support.ran(SUITE, 527)
+    }
+}
+
+test "list-multiple-paragraphs:549 should handle blockquote with multiple paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <p>Before quote</p>\n              <blockquote>\n                <p>Quote paragraph 1</p>\n                <p>Quote paragraph 2</p>\n              </blockquote>\n              <p>After quote</p>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Before quote")
+        assert all.contains("Quote paragraph 1")
+        assert all.contains("Quote paragraph 2")
+        assert all.contains("After quote")
+        html_to_docx.support.ran(SUITE, 549)
+    }
+}
+
+test "list-multiple-paragraphs:575 should render pre block in list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <p>Code example:</p>\n              <pre><code>def calculate_sum(a, b): return a + b</code></pre>\n              <p>End of example</p>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Code example:")
+        assert all.contains("calculate_sum")
+        assert all.contains("End of example")
+        html_to_docx.support.ran(SUITE, 575)
+    }
+}
+
+test "list-multiple-paragraphs:597 should render code block with proper formatting" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <p>Install via npm:</p>\n              <pre><code>npm install html-to-docx</code></pre>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Install via npm:")
+        assert all.contains("npm install html-to-docx")
+        html_to_docx.support.ran(SUITE, 597)
+    }
+}
+
+test "list-multiple-paragraphs:617 should handle h3 + p + blockquote + ul + p sequence" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <h3>Section Title</h3>\n              <p>Introduction paragraph</p>\n              <blockquote><p>Important note</p></blockquote>\n              <ul>\n                <li>Nested item</li>\n              </ul>\n              <p>Final paragraph</p>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let all = all_text(parsed)?
+        assert all.contains("Section Title")
+        assert all.contains("Introduction paragraph")
+        assert all.contains("Important note")
+        assert all.contains("Nested item")
+        assert all.contains("Final paragraph")
+        html_to_docx.support.ran(SUITE, 617)
+    }
+}
+
+test "list-multiple-paragraphs:643 should properly indent all continuation blocks" {
+    provide { std.sys.Host } {
+        let html_input = "\n          <ul>\n            <li>\n              <p>First block (with bullet)</p>\n              <h4>Heading block (indented)</h4>\n              <blockquote><p>Quote block (indented)</p></blockquote>\n              <pre>Code block (indented)</pre>\n            </li>\n          </ul>\n        "
+        let parsed = convert_html(html_input)?
+        let document_xml = parsed.document()?
+        let num_pr = html_to_docx.support.count(document_xml, "<w:numPr>")?
+        assert num_pr == 1
+        let ind = html_to_docx.support.count(document_xml, "<w:ind")?
+        assert ind >= 1
+        html_to_docx.support.ran(SUITE, 643)
+    }
+}
+
+test "list-multiple-paragraphs:695 outer li prefix text renders BEFORE its nested list (currently broken)" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            Black tea\n            <ol>\n              <li>Srilankan</li>\n              <li>Assam</li>\n            </ol>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let document_xml = parsed.document()?
+        let black_tea = index_of(document_xml, "Black tea")
+        let srilankan = index_of(document_xml, "Srilankan")
+        let assam = index_of(document_xml, "Assam")
+        assert black_tea > -1
+        assert srilankan > -1
+        assert assam > -1
+        assert black_tea < srilankan
+        assert srilankan < assam
+        html_to_docx.support.ran(SUITE, 695)
+    }
+}
+
+test "list-multiple-paragraphs:726 inner <ol> retains its list-style-type when the outer li also has text (currently broken)" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            Black tea\n            <ol style=\"list-style-type: lower-alpha;\" data-start=\"2\">\n              <li>Srilankan</li>\n              <li>Assam</li>\n            </ol>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let numbering_xml = parsed.text("word/numbering.xml")?
+        assert html_to_docx.support.is_match(numbering_xml, "<w:numFmt w:val=\"lowerLetter\"")?
+        assert html_to_docx.support.is_match(numbering_xml, "<w:start w:val=\"2\"")?
+        html_to_docx.support.ran(SUITE, 726)
+    }
+}
+
+test "list-multiple-paragraphs:758 nested-first list ol receives a smaller abstractNumId than the next sibling li's outer ol" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>Tea\n            <ol>\n              <li>Black tea\n                <ol style=\"list-style-type:lower-alpha;\" data-start=\"2\">\n                  <li>Srilankan</li>\n                </ol>\n              </li>\n            </ol>\n          </li>\n          <li>Milk\n            <ol>\n              <li>Cow Milk</li>\n            </ol>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let numbering_xml = parsed.text("word/numbering.xml")?
+        let blocks = abstract_blocks(numbering_xml)?
+        let lower: Vec<u64> = []
+        for i in 0..blocks.len() {
+            if blocks[i].contains("<w:numFmt w:val=\"lowerLetter\"") { lower.push(abstract_id(blocks[i])?) }
+        }
+        assert lower.len() == 1
+        let after: u64 = 0
+        for i in 0..blocks.len() {
+            if abstract_id(blocks[i])? > lower[0] && blocks[i].contains("<w:numFmt w:val=\"decimal\"") { after += 1 }
+        }
+        assert after >= 1
+        html_to_docx.support.ran(SUITE, 758)
+    }
+}
+
+test "list-multiple-paragraphs:817 empty <li> does not crash and produces no content for it" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li></li><li>real content</li></ul>"
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("real content")
+        html_to_docx.support.ran(SUITE, 817)
+    }
+}
+
+test "list-multiple-paragraphs:826 <li> with only a sublist and no surrounding text still nests correctly" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li><ul><li>nested only</li></ul></li></ul>"
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("nested only")
+        assert max_ilvl(xml)? >= 1
+        html_to_docx.support.ran(SUITE, 826)
+    }
+}
+
+test "list-multiple-paragraphs:838 <li> with multiple back-to-back sublists keeps both" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <ul><li>first sublist item</li></ul>\n            <ol><li>second sublist item</li></ol>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("first sublist item")
+        assert text.contains("second sublist item")
+        html_to_docx.support.ran(SUITE, 838)
+    }
+}
+
+test "list-multiple-paragraphs:856 <li> starting with a sublist (text comes AFTER) preserves text" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <ol><li>sub before text</li></ol>\n            trailing text\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("sub before text")
+        assert text.contains("trailing text")
+        html_to_docx.support.ran(SUITE, 856)
+    }
+}
+
+test "list-multiple-paragraphs:874 mixed inline + block + inline inside one <li>" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            leading inline\n            <p>block paragraph</p>\n            trailing inline\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("leading inline")
+        assert text.contains("block paragraph")
+        assert text.contains("trailing inline")
+        html_to_docx.support.ran(SUITE, 874)
+    }
+}
+
+test "list-multiple-paragraphs:894 four-level deep nesting renders all leaves" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>L0\n            <ol>\n              <li>L1\n                <ul>\n                  <li>L2\n                    <ol>\n                      <li>L3 leaf</li>\n                    </ol>\n                  </li>\n                </ul>\n              </li>\n            </ol>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        for label in ["L0", "L1", "L2", "L3 leaf"] { assert text.contains(label) }
+        assert max_ilvl(xml)? >= 3
+        html_to_docx.support.ran(SUITE, 894)
+    }
+}
+
+test "list-multiple-paragraphs:922 <li> wrapped in a <div> still surfaces its <p>s" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <div>\n              <p>div paragraph 1</p>\n              <p>div paragraph 2</p>\n            </div>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("div paragraph 1")
+        assert text.contains("div paragraph 2")
+        html_to_docx.support.ran(SUITE, 922)
+    }
+}
+
+test "list-multiple-paragraphs:947 <table> inside <li> renders and preserves wrapper paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>cell intro</p>\n            <table border=\"1\"><tr><td>r1c1</td><td>r1c2</td></tr></table>\n            <p>cell outro</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_is_buffer(parsed)
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("cell intro")
+        assert text.contains("cell outro")
+        assert xml.contains("<w:tbl>")
+        assert text.contains("r1c1")
+        assert text.contains("r1c2")
+        html_to_docx.support.ran(SUITE, 947)
+    }
+}
+
+test "list-multiple-paragraphs:970 whitespace-only <li> does not crash" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li>   </li><li>visible</li></ul>"
+        let parsed = convert_html(html_input)?
+        assert_is_buffer(parsed)
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("visible")
+        html_to_docx.support.ran(SUITE, 970)
+    }
+}
+
+test "list-multiple-paragraphs:980 HTML entities in li content are escaped/preserved" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li><p>&amp; &lt; &gt; &quot;</p></li></ul>"
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.len() > 0
+        assert !parsed.names().is_empty()
+        html_to_docx.support.ran(SUITE, 980)
+    }
+}
+
+test "list-multiple-paragraphs:993 many sibling <li>s with nested lists keep depth-first numbering" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>A<ol><li>A1<ul><li>A1a</li></ul></li></ol></li>\n          <li>B<ol><li>B1<ul><li>B1a</li></ul></li></ol></li>\n          <li>C<ol><li>C1<ul><li>C1a</li></ul></li></ol></li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert index_of(text, "A") < index_of(text, "A1")
+        assert index_of(text, "A1") < index_of(text, "A1a")
+        assert index_of(text, "A1a") < index_of(text, "B")
+        assert index_of(text, "B") < index_of(text, "B1a")
+        assert index_of(text, "B1a") < index_of(text, "C")
+        html_to_docx.support.ran(SUITE, 993)
+    }
+}
+
+test "list-multiple-paragraphs:1016 ol start 5 survives through multi-paragraph processing" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            outer text\n            <ol style=\"list-style-type: decimal;\" data-start=\"5\">\n              <li>fifth item</li>\n              <li>sixth item</li>\n            </ol>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let numbering_xml = parsed.text("word/numbering.xml")?
+        assert html_to_docx.support.is_match(numbering_xml, "<w:start w:val=\"5\"")?
+        html_to_docx.support.ran(SUITE, 1016)
+    }
+}
+
+test "list-multiple-paragraphs:1035 <hr> inside <li> renders without crashing" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>before</p>\n            <hr/>\n            <p>after</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        assert_is_buffer(parsed)
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("before")
+        assert text.contains("after")
+        html_to_docx.support.ran(SUITE, 1035)
+    }
+}
+
+test "list-multiple-paragraphs:1055 multiple paragraphs interleaved with multiple sublists" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>P1</p>\n            <ul><li>SUB1</li></ul>\n            <p>P2</p>\n            <ol><li>SUB2</li></ol>\n            <p>P3</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        let labels: Vec<str> = ["P1", "SUB1", "P2", "SUB2", "P3"]
+        for i in 0..labels.len() - 1 {
+            assert index_of(text, labels[i].clone()) < index_of(text, labels[i + 1].clone())
+        }
+        html_to_docx.support.ran(SUITE, 1055)
+    }
+}
+
+test "list-multiple-paragraphs:1079 <li> containing only empty <p>s does not crash" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li><p></p><p></p></li><li>visible</li></ul>"
+        let parsed = convert_html(html_input)?
+        assert_is_buffer(parsed)
+        let xml = parsed.document()?
+        let text = extract_texts(xml)?
+        assert text.contains("visible")
+        html_to_docx.support.ran(SUITE, 1079)
+    }
+}
+
+test "list-multiple-paragraphs:1089 <code> inline element inside <li> is NOT split into its own paragraph" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li>foo <code>bar</code> baz</li></ul>"
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let body_opt = html_to_docx.support.capture(xml, r"<w:body>([\s\S]*?)</w:body>", 1)?
+        assert body_opt.is_some()
+        let body = body_opt ?? ""
+        let paras: Vec<str> = []
+        for p in html_to_docx.support.matches(body, r"<w:p\b[^>]*>[\s\S]*?</w:p>")? {
+            if !p.contains("<w:sectPr") { paras.push(p.clone()) }
+        }
+        assert paras.len() == 1
+        let only = paras[0].clone()
+        assert only.contains("foo")
+        assert only.contains("bar")
+        assert only.contains("baz")
+        html_to_docx.support.ran(SUITE, 1089)
+    }
+}
+
+test "list-multiple-paragraphs:1112 first child being a sublist still emits the bullet on the outer ul" {
+    provide { std.sys.Host } {
+        let html_input = "<ul><li><ol><li>first thing</li></ol></li></ul>"
+        let parsed = convert_html(html_input)?
+        let xml = parsed.document()?
+        let num_pr = html_to_docx.support.count(xml, "<w:numPr>")?
+        assert num_pr >= 1
+        html_to_docx.support.ran(SUITE, 1112)
+    }
+}
+
+test "list-multiple-paragraphs:1148 renders the table from the issue reproduction" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>before table</p>\n            <table border=\"1\">\n              <tr><td>r1c1</td><td>r1c2</td></tr>\n              <tr><td>r2c1</td><td>r2c2</td></tr>\n            </table>\n            <p>after table</p>\n          </li>\n          <li>second item</li>\n        </ul>\n      "
+        let parsed = convert_options(html_input, r#"{"$undefined": true}"#)?
+        let xml = parsed.document()?
+        assert xml.contains("<w:tbl>")
+        assert html_to_docx.support.count(xml, "<w:tc>")? == 4
+        for cell in ["r1c1", "r1c2", "r2c1", "r2c2"] { assert xml.contains(cell) }
+        assert xml.contains("before table")
+        assert xml.contains("after table")
+        assert xml.contains("second item")
+        html_to_docx.support.ran(SUITE, 1148)
+    }
+}
+
+test "list-multiple-paragraphs:1176 keeps the table in source order between the wrapper paragraphs" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>before table</p>\n            <table border=\"1\"><tr><td>in cell</td></tr></table>\n            <p>after table</p>\n          </li>\n        </ul>\n      "
+        let parsed = convert_options(html_input, r#"{"$undefined": true}"#)?
+        let xml = parsed.document()?
+        assert index_of(xml, "before table") < index_of(xml, "<w:tbl>")
+        assert index_of(xml, "<w:tbl>") < index_of(xml, "after table")
+        html_to_docx.support.ran(SUITE, 1176)
+    }
+}
+
+test "list-multiple-paragraphs:1192 renders a table that is the only child of a list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li><table border=\"1\"><tr><td>only child</td></tr></table></li>\n          <li>plain item</li>\n        </ul>\n      "
+        let parsed = convert_options(html_input, r#"{"$undefined": true}"#)?
+        let xml = parsed.document()?
+        assert xml.contains("<w:tbl>")
+        assert xml.contains("only child")
+        assert xml.contains("plain item")
+        html_to_docx.support.ran(SUITE, 1192)
+    }
+}
+
+test "list-multiple-paragraphs:1206 renders tables inside nested lists without disturbing numbering" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ol>\n          <li>\n            <p>outer one</p>\n            <table border=\"1\"><tr><td>outer cell</td></tr></table>\n          </li>\n          <li>\n            outer two\n            <ul>\n              <li>\n                <p>inner</p>\n                <table border=\"1\"><tr><td>inner cell</td></tr></table>\n              </li>\n            </ul>\n          </li>\n          <li>outer three</li>\n        </ol>\n      "
+        let parsed = convert_options(html_input, r#"{"$undefined": true}"#)?
+        let xml = parsed.document()?
+        assert html_to_docx.support.count(xml, "<w:tbl>")? == 2
+        assert xml.contains("outer cell")
+        assert xml.contains("inner cell")
+        let ids = std.Set.new<str>()
+        for id in html_to_docx.support.groups(xml, r#"<w:numId w:val="(\d+)"/>"#, 1)? { let _ = ids.insert(id.clone()) }
+        assert ids.len() == 2
+        assert index_of(xml, "outer three") > index_of(xml, "inner cell")
+        html_to_docx.support.ran(SUITE, 1206)
+    }
+}
+
+test "list-multiple-paragraphs:1238 renders thead/tbody rows of a table inside a list item" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>intro</p>\n            <table border=\"1\">\n              <thead><tr><th>Header</th></tr></thead>\n              <tbody><tr><td>Body</td></tr></tbody>\n            </table>\n          </li>\n        </ul>\n      "
+        let parsed = convert_options(html_input, r#"{"$undefined": true}"#)?
+        let xml = parsed.document()?
+        assert xml.contains("<w:tbl>")
+        assert xml.contains("Header")
+        assert xml.contains("Body")
+        html_to_docx.support.ran(SUITE, 1238)
+    }
+}
+
+test "list-multiple-paragraphs:1257 honors table.addSpacingAfter for tables inside list items" {
+    provide { std.sys.Host } {
+        let html_input = "\n        <ul>\n          <li>\n            <p>a</p>\n            <table border=\"1\"><tr><td>x</td></tr></table>\n            <p>b</p>\n          </li>\n        </ul>\n      "
+        let with_spacing = convert_options(html_input, r#"{"table": {"addSpacingAfter": true}}"#)?
+        let without_spacing = convert_options(html_input, r#"{"table": {"addSpacingAfter": false}}"#)?
+        let with_xml = with_spacing.document()?
+        let without_xml = without_spacing.document()?
+        let with_count = html_to_docx.support.count(with_xml, "<w:p>")?
+        let without_count = html_to_docx.support.count(without_xml, "<w:p>")?
+        assert with_count == without_count + 1
+        html_to_docx.support.ran(SUITE, 1257)
+    }
+}

@@ -1,0 +1,978 @@
+/// Ported from reference/tests/image-processing.test.js.
+namespace html_to_docx.image_processing
+
+priv const SUITE: str = "image-processing"
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.fixture_base64(name)?
+}
+
+/// `Buffer.from(base64, 'base64')`; an empty list when the text is not base64.
+priv fn decode_base64(text: str) -> Vec<u8> {
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { _ => Vec.new<u8>() }
+}
+
+/// `parseInt(text, 10)`.
+priv fn parse_int(text: str) -> i64 {
+    std.num.parse_i64(text) catch { _ => 0 }
+}
+
+/// `HTMLtoDOCX(html)`.
+priv fn doc(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html(body))?
+}
+
+/// `HTMLtoDOCX(html, header)`, the second argument being the header band.
+priv fn doc_header(body: str, header: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: html_to_docx.support.json(header)?,
+        options: .Null,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `HTMLtoDOCX(html, null, options)`.
+priv fn doc_options(body: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_with(body, options)?)?
+}
+
+priv fn at(v: std.json.Value, i: u64) -> std.json.Value fails { html_to_docx.support.Problem } {
+    v.at(i) catch { _ => fail html_to_docx.support.Problem { message: "no item $i" } }
+}
+
+priv fn number_field(v: std.json.Value, name: str) -> u64 fails { html_to_docx.support.Problem } {
+    let value = html_to_docx.support.field(v, name)?
+    match value.as_u64() {
+        .Some(n) => n,
+        .None => fail html_to_docx.support.Problem { message: "$name is not a number" },
+    }
+}
+
+priv fn empty_object(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => keys.len() == 0 && values.len() == 0,
+        _ => false,
+    }
+}
+
+priv fn is_false(v: std.json.Value) -> bool {
+    match v {
+        .Bool { value } => !value,
+        _ => false,
+    }
+}
+
+priv fn quoted(s: str) -> str { std.json.encode(s.clone()) }
+
+priv fn request_urls(d: html_to_docx.support.Docx) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in d.requests { out.push(r.url.clone()) }
+    out
+}
+
+/// The one `axios.get` call of `downloadImageToBase64`: its URL, limits and headers.
+priv fn expect_request(requests: Vec<html_to_docx.Request>, url: str, timeout: u64, max: u64) fails { html_to_docx.support.Problem } {
+    assert requests.len() == 1
+    assert requests[0].url == url
+    assert requests[0].timeout_ms == timeout
+    assert requests[0].max_bytes == max
+    assert !requests[0].allow_private_network
+}
+
+/// `processImageSource(mockDocxInstance, vNode, vNode.properties.src, 'TEST')`.
+priv fn process_image_source(src: str) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let vnode = "{\"properties\":{\"src\":${quoted(src)}}}"
+    let args = "[{\"imageProcessing\":{}},$vnode,${quoted(src)},\"TEST\"]"
+    html_to_docx.support.call(SUITE, "helpers/xml-builder.processImageSource", args)?
+}
+
+priv fn repeat(text: str, times: u64) -> str {
+    let out = ""
+    for i in 0..times {
+        let _ = i
+        out.push(text.clone())
+    }
+    out
+}
+
+// ---------------------------------------------------------------- Fixture integrity verification
+
+test "image-processing:25 PNG fixture should have correct magic bytes (89 50 4E 47)" {
+    provide { std.sys.Host } {
+        let buffer = decode_base64(fixture("test-1x1.png")?)
+        assert buffer.len() >= 4
+        assert buffer[0] == 0x89u8
+        assert buffer[1] == 0x50u8
+        assert buffer[2] == 0x4eu8
+        assert buffer[3] == 0x47u8
+        html_to_docx.support.ran(SUITE, 25)
+    }
+}
+
+test "image-processing:36 PNG fixture base64 should start with correct prefix (iVBORw)" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        assert html_to_docx.support.is_match(png, r"^iVBORw")?
+        html_to_docx.support.ran(SUITE, 36)
+    }
+}
+
+test "image-processing:42 JPEG fixture should have correct magic bytes (FF D8 FF)" {
+    provide { std.sys.Host } {
+        let buffer = decode_base64(fixture("test-1x1.jpg")?)
+        assert buffer.len() >= 3
+        assert buffer[0] == 0xffu8
+        assert buffer[1] == 0xd8u8
+        assert buffer[2] == 0xffu8
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "image-processing:51 JPEG fixture base64 should start with correct prefix (/9j/)" {
+    provide { std.sys.Host } {
+        let jpeg = fixture("test-1x1.jpg")?
+        assert html_to_docx.support.is_match(jpeg, r"^/9j/")?
+        html_to_docx.support.ran(SUITE, 51)
+    }
+}
+
+test "image-processing:57 GIF fixture should have correct magic bytes (47 49 46)" {
+    provide { std.sys.Host } {
+        let buffer = decode_base64(fixture("test-1x1.gif")?)
+        assert buffer.len() >= 3
+        assert buffer[0] == 0x47u8
+        assert buffer[1] == 0x49u8
+        assert buffer[2] == 0x46u8
+        html_to_docx.support.ran(SUITE, 57)
+    }
+}
+
+test "image-processing:66 GIF fixture base64 should start with correct prefix (R0lGOD)" {
+    provide { std.sys.Host } {
+        let gif = fixture("test-1x1.gif")?
+        assert html_to_docx.support.is_match(gif, r"^R0lGOD")?
+        html_to_docx.support.ran(SUITE, 66)
+    }
+}
+
+test "image-processing:72 All fixtures should be valid base64 strings" {
+    provide { std.sys.Host } {
+        let png = decode_base64(fixture("test-1x1.png")?)
+        let jpeg = decode_base64(fixture("test-1x1.jpg")?)
+        let gif = decode_base64(fixture("test-1x1.gif")?)
+        assert png.len() > 0
+        assert jpeg.len() > 0
+        assert gif.len() > 0
+        html_to_docx.support.ran(SUITE, 72)
+    }
+}
+
+// ---------------------------------------------------------------- getMimeType utility
+
+test "image-processing:86 should detect JPEG mime type from extension" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.getMimeType", r#"["image.jpg"]"#)?
+        assert called.out.as_str() == .Some("image/jpeg")
+        html_to_docx.support.ran(SUITE, 86)
+    }
+}
+
+test "image-processing:91 should detect PNG mime type from extension" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.getMimeType", r#"["image.png"]"#)?
+        assert called.out.as_str() == .Some("image/png")
+        html_to_docx.support.ran(SUITE, 91)
+    }
+}
+
+test "image-processing:96 should detect GIF mime type from extension" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.getMimeType", r#"["image.gif"]"#)?
+        assert called.out.as_str() == .Some("image/gif")
+        html_to_docx.support.ran(SUITE, 96)
+    }
+}
+
+test "image-processing:101 should detect mime type from URL with extension" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.getMimeType", r#"["https://example.com/image.jpeg"]"#)?
+        assert called.out.as_str() == .Some("image/jpeg")
+        html_to_docx.support.ran(SUITE, 101)
+    }
+}
+
+test "image-processing:106 should fallback to base64 detection when extension lookup fails" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let args = "[${quoted("unknown")},${quoted(png)}]"
+        let called = html_to_docx.support.call(SUITE, "utils/image.getMimeType", args)?
+        assert called.out.as_str() == .Some("image/png")
+        html_to_docx.support.ran(SUITE, 106)
+    }
+}
+
+// ---------------------------------------------------------------- parseDataUrl utility
+
+test "image-processing:113 should parse valid PNG data URL" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let called = html_to_docx.support.call(SUITE, "utils/image.parseDataUrl", "[${quoted(data_url)}]")?
+        assert called.out != .Null
+        assert html_to_docx.support.str_field(called.out, "mimeType")? == "image/png"
+        assert html_to_docx.support.str_field(called.out, "base64")? == png
+        html_to_docx.support.ran(SUITE, 113)
+    }
+}
+
+test "image-processing:122 should parse valid JPEG data URL" {
+    provide { std.sys.Host } {
+        let jpeg = fixture("test-1x1.jpg")?
+        let data_url = "data:image/jpeg;base64,$jpeg"
+        let called = html_to_docx.support.call(SUITE, "utils/image.parseDataUrl", "[${quoted(data_url)}]")?
+        assert called.out != .Null
+        assert html_to_docx.support.str_field(called.out, "mimeType")? == "image/jpeg"
+        assert html_to_docx.support.str_field(called.out, "base64")? == jpeg
+        html_to_docx.support.ran(SUITE, 122)
+    }
+}
+
+test "image-processing:131 should return null for invalid data URL format" {
+    provide { std.sys.Host } {
+        let a = html_to_docx.support.call(SUITE, "utils/image.parseDataUrl", "[${quoted("not-a-data-url")}]")?
+        assert a.out == .Null
+        let b = html_to_docx.support.call(SUITE, "utils/image.parseDataUrl", "[${quoted("data:invalid-format")}]")?
+        assert b.out == .Null
+        let c = html_to_docx.support.call(SUITE, "utils/image.parseDataUrl", "[${quoted("data:image/png,notbase64")}]")?
+        assert c.out == .Null
+        html_to_docx.support.ran(SUITE, 131)
+    }
+}
+
+test "image-processing:137 should return null for empty string" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.parseDataUrl", r#"[""]"#)?
+        assert called.out == .Null
+        html_to_docx.support.ran(SUITE, 137)
+    }
+}
+
+// ---------------------------------------------------------------- guessMimeTypeFromBase64 utility
+
+test "image-processing:143 should detect JPEG from magic numbers" {
+    provide { std.sys.Host } {
+        let jpeg = fixture("test-1x1.jpg")?
+        let called = html_to_docx.support.call(SUITE, "utils/image.guessMimeTypeFromBase64", "[${quoted(jpeg)}]")?
+        assert called.out.as_str() == .Some("image/jpeg")
+        html_to_docx.support.ran(SUITE, 143)
+    }
+}
+
+test "image-processing:148 should detect PNG from magic numbers" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let called = html_to_docx.support.call(SUITE, "utils/image.guessMimeTypeFromBase64", "[${quoted(png)}]")?
+        assert called.out.as_str() == .Some("image/png")
+        html_to_docx.support.ran(SUITE, 148)
+    }
+}
+
+test "image-processing:153 should detect GIF from magic numbers" {
+    provide { std.sys.Host } {
+        let gif = fixture("test-1x1.gif")?
+        let called = html_to_docx.support.call(SUITE, "utils/image.guessMimeTypeFromBase64", "[${quoted(gif)}]")?
+        assert called.out.as_str() == .Some("image/gif")
+        html_to_docx.support.ran(SUITE, 153)
+    }
+}
+
+test "image-processing:158 should return false for unknown format" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.guessMimeTypeFromBase64", r#"["VGhpcyBpcyBub3QgYW4gaW1hZ2U="]"#)?
+        assert is_false(called.out)
+        html_to_docx.support.ran(SUITE, 158)
+    }
+}
+
+// ---------------------------------------------------------------- Data URL image handling
+
+test "image-processing:166 should handle PNG data URL" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 166)
+    }
+}
+
+test "image-processing:177 should handle JPEG data URL" {
+    provide { std.sys.Host } {
+        let jpeg = fixture("test-1x1.jpg")?
+        let data_url = "data:image/jpeg;base64,$jpeg"
+        let d = doc_header("<img src=\"$data_url\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 177)
+    }
+}
+
+test "image-processing:187 should handle GIF data URL" {
+    provide { std.sys.Host } {
+        let gif = fixture("test-1x1.gif")?
+        let data_url = "data:image/gif;base64,$gif"
+        let d = doc_header("<img src=\"$data_url\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 187)
+    }
+}
+
+test "image-processing:197 should skip invalid data URL format" {
+    provide { std.sys.Host } {
+        let body = r#"<p>Text before</p><img src="data:invalid-format" /><p>Text after</p>"#
+        let d = doc_header(body, "{}")?
+        assert d.paragraphs()?.len() >= 2
+        html_to_docx.support.ran(SUITE, 197)
+    }
+}
+
+test "image-processing:208 should handle data URL images inside blockquotes" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let body = "<blockquote><img src=\"$data_url\" alt=\"quoted image\" /></blockquote>"
+        let d = doc_options(body, r#"{"fontSize":24}"#)?
+        assert d.names().len() > 0
+        assert d.bytes("word/document.xml")?.len() > 0
+        assert d.paragraphs()?.len() >= 1
+        let media: Vec<str> = []
+        for name in d.names() { if name.starts_with("word/media/") { media.push(name.clone()) } }
+        assert media.len() > 0
+        assert d.document()?.contains("<w:drawing>")
+        assert d.requests.len() == 0
+        html_to_docx.support.ran(SUITE, 208)
+    }
+}
+
+// ---------------------------------------------------------------- Image dimension handling with data URLs
+
+test "image-processing:230 should honor HTML width attribute" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" width=\"100\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        assert html_to_docx.support.is_match(d.document()?, r#"cx=["']9[0-9]{5}["']"#)?
+        html_to_docx.support.ran(SUITE, 230)
+    }
+}
+
+test "image-processing:244 should honor HTML height attribute" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" height=\"100\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        assert html_to_docx.support.is_match(d.document()?, r#"cy=["']9[0-9]{5}["']"#)?
+        html_to_docx.support.ran(SUITE, 244)
+    }
+}
+
+test "image-processing:257 should honor both width and height attributes" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" width=\"150\" height=\"100\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r#"cx=["'][0-9]+["']"#)?
+        assert html_to_docx.support.is_match(xml, r#"cy=["'][0-9]+["']"#)?
+        html_to_docx.support.ran(SUITE, 257)
+    }
+}
+
+test "image-processing:271 should handle images without dimension attributes" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r#"cx=["'][0-9]+["']"#)?
+        assert html_to_docx.support.is_match(xml, r#"cy=["'][0-9]+["']"#)?
+        html_to_docx.support.ran(SUITE, 271)
+    }
+}
+
+test "image-processing:285 should handle CSS style width and height" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" style=\"width: 200px; height: 150px;\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r#"cx=["'][0-9]+["']"#)?
+        assert html_to_docx.support.is_match(xml, r#"cy=["'][0-9]+["']"#)?
+        html_to_docx.support.ran(SUITE, 285)
+    }
+}
+
+test "image-processing:299 should handle percentage dimensions by converting to pixels" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" style=\"width: 50%;\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        assert html_to_docx.support.is_match(d.document()?, r#"cx=["'][0-9]+["']"#)?
+        html_to_docx.support.ran(SUITE, 299)
+    }
+}
+
+test "image-processing:312 should fallback to original dimensions when width is 0" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" width=\"0\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        let cx = html_to_docx.support.capture(xml, r#"cx=["']([0-9]+)["']"#)?
+        let cy = html_to_docx.support.capture(xml, r#"cy=["']([0-9]+)["']"#)?
+        assert cx.is_some()
+        assert cy.is_some()
+        assert parse_int(cx ?? "") > 0
+        assert parse_int(cy ?? "") > 0
+        html_to_docx.support.ran(SUITE, 312)
+    }
+}
+
+test "image-processing:330 should fallback to original dimensions when height is 0" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" height=\"0\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        let cx = html_to_docx.support.capture(xml, r#"cx=["']([0-9]+)["']"#)?
+        let cy = html_to_docx.support.capture(xml, r#"cy=["']([0-9]+)["']"#)?
+        assert cx.is_some()
+        assert cy.is_some()
+        assert parse_int(cx ?? "") > 0
+        assert parse_int(cy ?? "") > 0
+        html_to_docx.support.ran(SUITE, 330)
+    }
+}
+
+test "image-processing:348 should fallback to original dimensions for non-dimensional CSS styles" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" style=\"font-family: Arial; color: red;\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r#"cx=["'][0-9]+["']"#)?
+        assert html_to_docx.support.is_match(xml, r#"cy=["'][0-9]+["']"#)?
+        html_to_docx.support.ran(SUITE, 348)
+    }
+}
+
+// ---------------------------------------------------------------- Image caching and deduplication
+
+test "image-processing:364 should cache data URL images for reuse" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let body = "\n        <img src=\"$data_url\" />\n        <img src=\"$data_url\" />\n        <img src=\"$data_url\" />\n      "
+        let d = doc_header(body, r#"{"imageProcessing":{"verboseLogging":false}}"#)?
+        assert d.paragraphs()?.len() >= 3
+        html_to_docx.support.ran(SUITE, 364)
+    }
+}
+
+// ---------------------------------------------------------------- Mixed content with images
+
+test "image-processing:386 should handle text and images together" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let body = "\n        <p>Text before image</p>\n        <img src=\"$data_url\" />\n        <p>Text after image</p>\n      "
+        let d = doc_header(body, "{}")?
+        assert d.paragraphs()?.len() >= 3
+        html_to_docx.support.ran(SUITE, 386)
+    }
+}
+
+test "image-processing:401 should handle inline images within paragraphs" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let body = "<p>Text with <img src=\"$data_url\" /> inline image</p>"
+        let d = doc_header(body, "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 401)
+    }
+}
+
+test "image-processing:411 should handle multiple images in a single paragraph" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let body = "<p><img src=\"$data_url\" /> <img src=\"$data_url\" /> <img src=\"$data_url\" /></p>"
+        let d = doc_header(body, "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 411)
+    }
+}
+
+// ---------------------------------------------------------------- Image processing configuration
+
+test "image-processing:423 should apply verboseLogging configuration" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" />", r#"{"imageProcessing":{"verboseLogging":true}}"#)?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 423)
+    }
+}
+
+test "image-processing:438 should handle empty imageProcessing config" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" />", r#"{"imageProcessing":{}}"#)?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 438)
+    }
+}
+
+// ---------------------------------------------------------------- Image format support
+
+test "image-processing:453 should handle different image formats via data URLs" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let jpeg = fixture("test-1x1.jpg")?
+        let gif = fixture("test-1x1.gif")?
+        let body = "\n        <p>PNG Image:</p>\n        <img src=\"data:image/png;base64,$png\" />\n        <p>JPEG Image:</p>\n        <img src=\"data:image/jpeg;base64,$jpeg\" />\n        <p>GIF Image:</p>\n        <img src=\"data:image/gif;base64,$gif\" />\n      "
+        let d = doc_header(body, "{}")?
+        assert d.paragraphs()?.len() >= 6
+        html_to_docx.support.ran(SUITE, 453)
+    }
+}
+
+// ---------------------------------------------------------------- Image attributes and properties
+
+test "image-processing:472 should handle alt attribute" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" alt=\"Test Image Description\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 472)
+    }
+}
+
+test "image-processing:483 should handle title attribute" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" title=\"Test Image Title\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 483)
+    }
+}
+
+test "image-processing:493 should handle image with class attribute" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let d = doc_header("<img src=\"$data_url\" class=\"responsive-image\" />", "{}")?
+        assert d.paragraphs()?.len() >= 1
+        html_to_docx.support.ran(SUITE, 493)
+    }
+}
+
+// ---------------------------------------------------------------- downloadImageToBase64 utility
+
+test "image-processing:509 should download image and convert to base64" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#)?
+        expect_request(called.requests, "https://example.com/image.png", 5000, 10485760)?
+        assert called.out.as_str() == .Some(png)
+        html_to_docx.support.ran(SUITE, 509)
+    }
+}
+
+test "image-processing:536 should handle custom timeout and maxSize" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png",3000,5242880]"#)?
+        expect_request(called.requests, "https://example.com/image.png", 3000, 5242880)?
+        html_to_docx.support.ran(SUITE, 536)
+    }
+}
+
+test "image-processing:558 should throw error on timeout" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 1)?
+        assert called.throws == .Some("Request timeout after 5000ms")
+        html_to_docx.support.ran(SUITE, 558)
+    }
+}
+
+test "image-processing:569 should throw error on HTTP error status" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 2)?
+        assert called.throws == .Some("HTTP 404: Not Found")
+        html_to_docx.support.ran(SUITE, 569)
+    }
+}
+
+test "image-processing:582 should throw error on network error" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 3)?
+        assert called.throws == .Some("Network error: Network error")
+        html_to_docx.support.ran(SUITE, 582)
+    }
+}
+
+test "image-processing:593 should throw error on empty response" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "utils/image.downloadImageToBase64", r#"["https://example.com/image.png"]"#, 4)?
+        assert called.throws == .Some("Empty response data received")
+        html_to_docx.support.ran(SUITE, 593)
+    }
+}
+
+// ---------------------------------------------------------------- processImageSource helper
+
+test "image-processing:616 should process data URL and return image properties" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let data_url = "data:image/png;base64,$png"
+        let called = process_image_source(data_url)?
+        assert called.out != .Null
+        assert html_to_docx.support.str_field(called.out, "base64String")? == png
+        let props = html_to_docx.support.field(called.out, "imageProperties")?
+        assert number_field(props, "width")? > 0
+        assert number_field(props, "height")? > 0
+        html_to_docx.support.ran(SUITE, 616)
+    }
+}
+
+test "image-processing:637 should download URL image and return properties" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let called = process_image_source("https://example.com/image.png")?
+        assert called.out != .Null
+        assert html_to_docx.support.str_field(called.out, "base64String")? == png
+        let props = html_to_docx.support.field(called.out, "imageProperties")?
+        assert number_field(props, "width")? > 0
+        assert number_field(props, "height")? > 0
+        let vnode = at(called.after, 1)?
+        let vnode_props = html_to_docx.support.field(vnode, "properties")?
+        let src = html_to_docx.support.str_field(vnode_props, "src")?
+        assert html_to_docx.support.is_match(src, r"^data:image/png;base64,")?
+        html_to_docx.support.ran(SUITE, 637)
+    }
+}
+
+test "image-processing:665 should return null for invalid data URL" {
+    provide { std.sys.Host } {
+        let called = process_image_source("data:invalid-format")?
+        assert called.out == .Null
+        html_to_docx.support.ran(SUITE, 665)
+    }
+}
+
+test "image-processing:682 should return null when download fails" {
+    provide { std.sys.Host } {
+        let called = process_image_source("https://example.com/not-found.png")?
+        assert called.out == .Null
+        html_to_docx.support.ran(SUITE, 682)
+    }
+}
+
+test "image-processing:706 should return null for invalid base64" {
+    provide { std.sys.Host } {
+        let called = process_image_source("data:image/png;base64,invalid!!!base64")?
+        assert called.out == .Null
+        html_to_docx.support.ran(SUITE, 706)
+    }
+}
+
+test "image-processing:723 should handle JPEG images" {
+    provide { std.sys.Host } {
+        let jpeg = fixture("test-1x1.jpg")?
+        let data_url = "data:image/jpeg;base64,$jpeg"
+        let called = process_image_source(data_url)?
+        assert called.out != .Null
+        assert html_to_docx.support.str_field(called.out, "base64String")? == jpeg
+        let props = html_to_docx.support.field(called.out, "imageProperties")?
+        assert html_to_docx.support.str_field(props, "type")? == "jpg"
+        html_to_docx.support.ran(SUITE, 723)
+    }
+}
+
+test "image-processing:742 should handle GIF images" {
+    provide { std.sys.Host } {
+        let gif = fixture("test-1x1.gif")?
+        let data_url = "data:image/gif;base64,$gif"
+        let called = process_image_source(data_url)?
+        assert called.out != .Null
+        assert html_to_docx.support.str_field(called.out, "base64String")? == gif
+        let props = html_to_docx.support.field(called.out, "imageProperties")?
+        assert html_to_docx.support.str_field(props, "type")? == "gif"
+        html_to_docx.support.ran(SUITE, 742)
+    }
+}
+
+// ---------------------------------------------------------------- Edge cases and error handling
+
+test "image-processing:763 should handle empty src attribute" {
+    provide { std.sys.Host } {
+        let body = r#"<p>Before</p><img src="" /><p>After</p>"#
+        let d = doc_header(body, "{}")?
+        assert d.paragraphs()?.len() >= 2
+        html_to_docx.support.ran(SUITE, 763)
+    }
+}
+
+test "image-processing:773 should handle image with only whitespace in src" {
+    provide { std.sys.Host } {
+        let body = r#"<p>Before</p><img src="   " /><p>After</p>"#
+        let d = doc_header(body, "{}")?
+        assert d.paragraphs()?.len() >= 2
+        html_to_docx.support.ran(SUITE, 773)
+    }
+}
+
+test "image-processing:782 should handle very large base64 string" {
+    provide { std.sys.Host } {
+        let png = fixture("test-1x1.png")?
+        let large = repeat(png, 10)
+        let data_url = "data:image/png;base64,$large"
+        let d = doc_header("<img src=\"$data_url\" />", "{}")?
+        assert d.paragraphs()?.len() >= 0
+        html_to_docx.support.ran(SUITE, 782)
+    }
+}
+
+// ---------------------------------------------------------------- Image cache isolation
+
+test "image-processing:800 should isolate cache between different document generations" {
+    provide { std.sys.Host } {
+        let body = r#"<img src="https://example.com/test-image.png" />"#
+        let header = r#"{"imageProcessing":{"verboseLogging":false}}"#
+        let d1 = doc_header(body, header)?
+        assert d1.paragraphs()?.len() >= 1
+        let d2 = doc_header(body, header)?
+        assert d2.paragraphs()?.len() >= 1
+        assert d1.requests.len() + d2.requests.len() == 2
+        html_to_docx.support.ran(SUITE, 800)
+    }
+}
+
+test "image-processing:829 should maintain cache within same document generation" {
+    provide { std.sys.Host } {
+        let body = "\n        <img src=\"https://example.com/repeated-image.png\" />\n        <img src=\"https://example.com/repeated-image.png\" />\n        <img src=\"https://example.com/repeated-image.png\" />\n      "
+        let d = doc_header(body, r#"{"imageProcessing":{"verboseLogging":false}}"#)?
+        assert d.paragraphs()?.len() >= 3
+        assert d.requests.len() == 1
+        html_to_docx.support.ran(SUITE, 829)
+    }
+}
+
+test "image-processing:853 clearImageCache should work with docxDocumentInstance" {
+    provide { std.sys.Host } {
+        let args = r#"[{"_imageCache":{},"_retryStats":{"totalAttempts":5,"successAfterRetry":2,"finalFailures":1}}]"#
+        let cleared = html_to_docx.support.call(SUITE, "helpers/render-document-file.clearImageCache", args)?
+        assert cleared.out.as_u64() == .Some(2)
+        let instance = at(cleared.after, 0)?
+        assert empty_object(html_to_docx.support.field(instance, "_imageCache")?)
+        let retry = html_to_docx.support.field(instance, "_retryStats")?
+        assert number_field(retry, "totalAttempts")? == 0
+        assert number_field(retry, "successAfterRetry")? == 0
+        assert number_field(retry, "finalFailures")? == 0
+        html_to_docx.support.ran(SUITE, 853)
+    }
+}
+
+test "image-processing:877 getImageCacheStats should return correct stats" {
+    provide { std.sys.Host } {
+        let args = r#"[{"_imageCache":{},"_retryStats":{"totalAttempts":5,"successAfterRetry":2,"finalFailures":1}}]"#
+        let called = html_to_docx.support.call(SUITE, "helpers/render-document-file.getImageCacheStats", args)?
+        let stats = called.out
+        assert number_field(stats, "size")? == 3
+        let urls = html_to_docx.support.field(stats, "urls")?
+        assert urls.len() == 3
+        let u0 = at(urls, 0)?
+        let u1 = at(urls, 1)?
+        let u2 = at(urls, 2)?
+        assert u0.as_str() == .Some("url1")
+        assert u1.as_str() == .Some("url2")
+        assert u2.as_str() == .Some("url3")
+        assert number_field(stats, "successCount")? == 2
+        assert number_field(stats, "failureCount")? == 1
+        let retry = html_to_docx.support.field(stats, "retryStats")?
+        assert number_field(retry, "totalAttempts")? == 5
+        assert number_field(retry, "successAfterRetry")? == 2
+        assert number_field(retry, "finalFailures")? == 1
+        html_to_docx.support.ran(SUITE, 877)
+    }
+}
+
+test "image-processing:904 getImageCacheStats should handle missing cache gracefully" {
+    provide { std.sys.Host } {
+        let called = html_to_docx.support.call(SUITE, "helpers/render-document-file.getImageCacheStats", "[{}]")?
+        let stats = called.out
+        assert number_field(stats, "size")? == 0
+        assert html_to_docx.support.field(stats, "urls")?.len() == 0
+        assert number_field(stats, "successCount")? == 0
+        assert number_field(stats, "failureCount")? == 0
+        let retry = html_to_docx.support.field(stats, "retryStats")?
+        assert number_field(retry, "totalAttempts")? == 0
+        assert number_field(retry, "successAfterRetry")? == 0
+        assert number_field(retry, "finalFailures")? == 0
+        html_to_docx.support.ran(SUITE, 904)
+    }
+}
+
+test "image-processing:918 clearImageCache should handle missing cache gracefully" {
+    provide { std.sys.Host } {
+        let cleared = html_to_docx.support.call(SUITE, "helpers/render-document-file.clearImageCache", "[{}]")?
+        assert cleared.out.as_u64() == .Some(0)
+        html_to_docx.support.ran(SUITE, 918)
+    }
+}
+
+// ---------------------------------------------------------------- LRU cache eviction and memory limits
+
+test "image-processing:932 should respect maxCacheEntries limit and evict oldest entries" {
+    provide { std.sys.Host } {
+        let body = "\n        <img src=\"https://example.com/image1.png\" />\n        <img src=\"https://example.com/image2.png\" />\n        <img src=\"https://example.com/image3.png\" />\n      "
+        let options = r#"{"imageProcessing":{"maxCacheEntries":2,"maxCacheSize":10485760,"verboseLogging":false}}"#
+        let d = doc_options(body, options)?
+        assert d.paragraphs()?.len() >= 3
+        assert d.requests.len() == 3
+        let urls = request_urls(d)
+        assert urls.contains("https://example.com/image1.png")
+        assert urls.contains("https://example.com/image2.png")
+        assert urls.contains("https://example.com/image3.png")
+        html_to_docx.support.ran(SUITE, 932)
+    }
+}
+
+test "image-processing:970 should respect maxCacheSize limit and evict when size exceeded" {
+    provide { std.sys.Host } {
+        let body = "\n        <img src=\"https://example.com/large1.png\" />\n        <img src=\"https://example.com/large2.png\" />\n      "
+        let options = r#"{"imageProcessing":{"maxCacheEntries":100,"maxCacheSize":100,"verboseLogging":false}}"#
+        let d = doc_options(body, options)?
+        assert d.paragraphs()?.len() >= 2
+        assert d.requests.len() == 2
+        html_to_docx.support.ran(SUITE, 970)
+    }
+}
+
+test "image-processing:997 should cache repeated images within document with LRU" {
+    provide { std.sys.Host } {
+        let body = "\n        <img src=\"https://example.com/repeated.png\" />\n        <img src=\"https://example.com/repeated.png\" />\n        <img src=\"https://example.com/repeated.png\" />\n        <img src=\"https://example.com/repeated.png\" />\n        <img src=\"https://example.com/repeated.png\" />\n      "
+        let options = r#"{"imageProcessing":{"maxCacheEntries":100,"maxCacheSize":20971520,"verboseLogging":false}}"#
+        let d = doc_options(body, options)?
+        assert d.paragraphs()?.len() >= 5
+        assert d.requests.len() == 1
+        html_to_docx.support.ran(SUITE, 997)
+    }
+}
+
+test "image-processing:1028 should handle cache limits with mixed unique and repeated images" {
+    provide { std.sys.Host } {
+        let body = "\n        <img src=\"https://example.com/img1.png\" />\n        <img src=\"https://example.com/img2.png\" />\n        <img src=\"https://example.com/img1.png\" />\n        <img src=\"https://example.com/img3.png\" />\n        <img src=\"https://example.com/img2.png\" />\n      "
+        let options = r#"{"imageProcessing":{"maxCacheEntries":2,"maxCacheSize":10485760,"verboseLogging":false}}"#
+        let d = doc_options(body, options)?
+        assert d.paragraphs()?.len() >= 5
+        let calls = d.requests.len()
+        assert calls >= 3
+        assert calls <= 4
+        html_to_docx.support.ran(SUITE, 1028)
+    }
+}
+
+test "image-processing:1060 should work with default cache limits (20MB, 100 entries)" {
+    provide { std.sys.Host } {
+        let body = "\n        <img src=\"https://example.com/default-test.png\" />\n      "
+        let d = doc(body)?
+        assert d.paragraphs()?.len() >= 1
+        assert d.requests.len() == 1
+        html_to_docx.support.ran(SUITE, 1060)
+    }
+}
+
+test "image-processing:1078 should use configured cache limits" {
+    provide { std.sys.Host } {
+        let body = "\n        <img src=\"https://example.com/test1.png\" />\n        <img src=\"https://example.com/test2.png\" />\n      "
+        let options = r#"{"imageProcessing":{"maxCacheEntries":50,"maxCacheSize":10485760,"verboseLogging":false}}"#
+        let d = doc_options(body, options)?
+        assert d.paragraphs()?.len() >= 2
+        assert d.requests.len() == 2
+        html_to_docx.support.ran(SUITE, 1078)
+    }
+}
+
+// ---------------------------------------------------------------- HTML attribute vs CSS style precedence
+
+test "image-processing:1111 CSS style width/height should override HTML attribute width/height" {
+    provide { std.sys.Host } {
+        let body = r#"<img src="https://example.com/test.png" width="100" height="100" style="width: 200px; height: 200px;" />"#
+        let d = doc_options(body, r#"{"imageProcessing":{"verboseLogging":false}}"#)?
+        assert d.paragraphs()?.len() >= 1
+        assert d.requests.len() == 1
+        let xml = d.document()?
+        let cx = html_to_docx.support.capture(xml, r#"cx=["']([0-9]+)["']"#)?
+        let cy = html_to_docx.support.capture(xml, r#"cy=["']([0-9]+)["']"#)?
+        assert cx.is_some()
+        assert cy.is_some()
+        let width = parse_int(cx ?? "")
+        let height = parse_int(cy ?? "")
+        assert width > 1800000
+        assert width < 2000000
+        assert height > 1800000
+        assert height < 2000000
+        html_to_docx.support.ran(SUITE, 1111)
+    }
+}
+
+test "image-processing:1149 HTML attributes should apply when no CSS style is present" {
+    provide { std.sys.Host } {
+        let body = r#"<img src="https://example.com/test.png" width="150" height="150" />"#
+        let d = doc_options(body, r#"{"imageProcessing":{"verboseLogging":false}}"#)?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        let cx = html_to_docx.support.capture(xml, r#"cx=["']([0-9]+)["']"#)?
+        let cy = html_to_docx.support.capture(xml, r#"cy=["']([0-9]+)["']"#)?
+        assert cx.is_some()
+        assert cy.is_some()
+        let width = parse_int(cx ?? "")
+        let height = parse_int(cy ?? "")
+        assert width > 1350000
+        assert width < 1500000
+        assert height > 1350000
+        assert height < 1500000
+        html_to_docx.support.ran(SUITE, 1149)
+    }
+}
+
+test "image-processing:1183 Partial CSS override: only width in style should override HTML width but keep HTML height" {
+    provide { std.sys.Host } {
+        let body = r#"<img src="https://example.com/test.png" width="100" height="100" style="width: 300px;" />"#
+        let d = doc_options(body, r#"{"imageProcessing":{"verboseLogging":false}}"#)?
+        assert d.paragraphs()?.len() >= 1
+        let xml = d.document()?
+        let cx = html_to_docx.support.capture(xml, r#"cx=["']([0-9]+)["']"#)?
+        assert cx.is_some()
+        let width = parse_int(cx ?? "")
+        assert width > 2700000
+        assert width < 3000000
+        html_to_docx.support.ran(SUITE, 1183)
+    }
+}

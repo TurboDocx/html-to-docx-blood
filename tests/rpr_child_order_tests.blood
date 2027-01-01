@@ -1,0 +1,391 @@
+/// Ported from reference/tests/rpr-child-order.test.js.
+namespace html_to_docx.rpr_child_order
+
+priv const SUITE: str = "rpr-child-order"
+
+priv const RPR_SPEC_ORDER: [str; 39] = [
+    "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike",
+    "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden",
+    "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect",
+    "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout",
+    "specVanish", "oMath",
+]
+
+priv fn spec_pos(name: str) -> i64 {
+    for i in 0..RPR_SPEC_ORDER.len() {
+        if RPR_SPEC_ORDER[i] == name { return i.to_i64() }
+    }
+    1000000
+}
+
+priv fn rpr_children_in_order(rpr_inner: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(rpr_inner, r"<w:([a-zA-Z][a-zA-Z0-9]*)\b", 1)?
+}
+
+priv fn assert_rpr_in_spec_order(rpr_inner: str) fails { html_to_docx.support.Problem } {
+    let children = rpr_children_in_order(rpr_inner)?
+    let last_pos: i64 = -1
+    for name in children {
+        let p = spec_pos(name)
+        assert p >= last_pos
+        last_pos = p
+    }
+}
+
+priv fn all_rpr_fragments(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r"<w:rPr>([\s\S]*?)</w:rPr>", 1)?
+}
+
+priv fn run_rpr_fragments(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r"<w:r>\s*<w:rPr>([\s\S]*?)</w:rPr>", 1)?
+}
+
+priv fn assert_element_present(rpr_inner: str, el_name: str) fails { html_to_docx.support.Problem } {
+    if !html_to_docx.support.is_match(rpr_inner, "<w:${el_name}\\b")? {
+        fail html_to_docx.support.Problem { message: "expected <w:$el_name> in <w:rPr>; got: $rpr_inner" }
+    }
+}
+
+priv fn convert_html(body: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"deterministicIds": true}"#)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+priv fn document_of(body: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    convert_html(body)?.document()?
+}
+
+test "rpr-child-order:112 <w:rPr> child element order (ECMA-376 EG_RPrBase) deeply-nested span color + size + font emits children in spec order" {
+    provide { std.sys.Host } {
+        let html = r#"<p><span style="font-size: 11pt;"><span style="font-family: Calibri, sans-serif;"><span style="font-size: 12.0pt;"><span style="color: white;">Project Phase</span></span></span></span></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? { assert_rpr_in_spec_order(rpr)? }
+        html_to_docx.support.ran(SUITE, 112)
+    }
+}
+
+test "rpr-child-order:127 <w:rPr> child element order (ECMA-376 EG_RPrBase) table cell with dark background + white text emits rPr in spec order" {
+    provide { std.sys.Host } {
+        let html = r#"<table style="border-collapse: collapse;"><tr><td style="background-color: #2f5496;"><p><span style="font-size: 11pt;"><span style="font-family: Calibri,sans-serif;"><span style="font-size: 12.0pt;"><span style="color: white;">Project Phase</span></span></span></span></p></td></tr></table>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? { assert_rpr_in_spec_order(rpr)? }
+        assert xml.contains("<w:color w:val=\"ffffff\"")
+        html_to_docx.support.ran(SUITE, 127)
+    }
+}
+
+test "rpr-child-order:148 <w:rPr> child element order (ECMA-376 EG_RPrBase) bold + italic + underline + strike + color + size in one run stays ordered" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="color: #ff0000; font-size: 14pt;"><strong><em><u><del>everything</del></u></em></strong></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? { assert_rpr_in_spec_order(rpr)? }
+        html_to_docx.support.ran(SUITE, 148)
+    }
+}
+
+test "rpr-child-order:159 <w:rPr> child element order (ECMA-376 EG_RPrBase) every <w:rPr> in a complex multi-row table stays in spec order" {
+    provide { std.sys.Host } {
+        let html = r#"
+      <table style="border-collapse: collapse;">
+        <tr>
+          <td style="background-color: #2f5496; border: 1px solid black;">
+            <p><span style="font-size: 11pt;"><span style="font-family: Calibri, sans-serif;">
+              <span style="font-size: 12pt;"><span style="color: white;">Header A</span></span>
+            </span></span></p>
+          </td>
+          <td style="background-color: #2f5496;">
+            <p><span style="font-size: 11pt;"><span style="font-family: Calibri, sans-serif;">
+              <span style="font-size: 12pt;"><span style="color: white;">Header B</span></span>
+            </span></span></p>
+          </td>
+        </tr>
+        <tr>
+          <td>
+            <p><span style="font-family: Arial;"><strong>Bold body</strong></span></p>
+          </td>
+          <td>
+            <p><em><u style="color: #008000;">Underlined green</u></em></p>
+          </td>
+        </tr>
+      </table>
+    "#
+        let xml = document_of(html)?
+        let fragments = all_rpr_fragments(xml)?
+        assert fragments.len() > 0
+        for rpr in fragments { assert_rpr_in_spec_order(rpr)? }
+        html_to_docx.support.ran(SUITE, 159)
+    }
+}
+
+test "rpr-child-order:207 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present font + size" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="font-family: Arial; font-size: 14pt;">text</p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("Arial") {
+                assert_rpr_in_spec_order(rpr)?
+                assert_element_present(rpr, "rFonts")?
+                assert_element_present(rpr, "sz")?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 207)
+    }
+}
+
+test "rpr-child-order:221 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present font + color" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="font-family: Arial; color: #ff0000;">text</p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("Arial") {
+                assert_rpr_in_spec_order(rpr)?
+                assert_element_present(rpr, "rFonts")?
+                assert_element_present(rpr, "color")?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 221)
+    }
+}
+
+test "rpr-child-order:235 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present color + size" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="color: #00aa00; font-size: 14pt;">text</p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("00aa00") {
+                assert_rpr_in_spec_order(rpr)?
+                assert_element_present(rpr, "color")?
+                assert_element_present(rpr, "sz")?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 235)
+    }
+}
+
+test "rpr-child-order:249 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present bold + italic" {
+    provide { std.sys.Host } {
+        let html = r#"<p><strong><em>text</em></strong></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("<w:b/>") && rpr.contains("<w:i/>") {
+                assert_rpr_in_spec_order(rpr)?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 249)
+    }
+}
+
+test "rpr-child-order:261 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present bold + underline" {
+    provide { std.sys.Host } {
+        let html = r#"<p><strong><u>text</u></strong></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("<w:b/>") {
+                assert_rpr_in_spec_order(rpr)?
+                assert_element_present(rpr, "b")?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 261)
+    }
+}
+
+test "rpr-child-order:274 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present bold + strikethrough" {
+    provide { std.sys.Host } {
+        let html = r#"<p><strong><del>text</del></strong></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("<w:b/>") {
+                assert_rpr_in_spec_order(rpr)?
+                assert_element_present(rpr, "b")?
+                assert_element_present(rpr, "strike")?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 274)
+    }
+}
+
+test "rpr-child-order:288 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present color + underline" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="color: #0000ff;"><u>text</u></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("0000ff") {
+                assert_rpr_in_spec_order(rpr)?
+                assert_element_present(rpr, "color")?
+                assert_element_present(rpr, "u")?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 288)
+    }
+}
+
+test "rpr-child-order:302 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present color + highlight (mark) — order is correct when both present" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="color: #000080;"><mark>highlighted</mark></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? { assert_rpr_in_spec_order(rpr)? }
+        html_to_docx.support.ran(SUITE, 302)
+    }
+}
+
+test "rpr-child-order:316 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present size + highlight" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="font-size: 18pt;"><mark>highlighted</mark></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("<w:highlight") { assert_rpr_in_spec_order(rpr)? }
+        }
+        html_to_docx.support.ran(SUITE, 316)
+    }
+}
+
+test "rpr-child-order:328 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present size + background-color" {
+    provide { std.sys.Host } {
+        let html = r#"<p><span style="font-size: 14pt; background-color: #ffeecc;">text</span></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("shd") { assert_rpr_in_spec_order(rpr)? }
+        }
+        html_to_docx.support.ran(SUITE, 328)
+    }
+}
+
+test "rpr-child-order:343 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present size + CSS line-through (text-decoration) on a span" {
+    provide { std.sys.Host } {
+        let html = r#"<p><span style="font-size: 14pt; text-decoration: line-through">gone</span></p>"#
+        let xml = document_of(html)?
+        let struck: Vec<str> = []
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("<w:strike") { struck.push(rpr.clone()) }
+        }
+        assert struck.len() > 0
+        for rpr in struck {
+            assert_element_present(rpr, "sz")?
+            assert_rpr_in_spec_order(rpr)?
+        }
+        html_to_docx.support.ran(SUITE, 343)
+    }
+}
+
+test "rpr-child-order:356 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present underline + strikethrough (combined text-decoration)" {
+    provide { std.sys.Host } {
+        let html = r#"<p><u><del>both</del></u></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("<w:u") || rpr.contains("<w:strike") {
+                assert_rpr_in_spec_order(rpr)?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 356)
+    }
+}
+
+test "rpr-child-order:368 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present vertical-align (superscript) + color" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="color: #ff8800;">E = mc<sup>2</sup></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("vertAlign") { assert_rpr_in_spec_order(rpr)? }
+        }
+        html_to_docx.support.ran(SUITE, 368)
+    }
+}
+
+test "rpr-child-order:380 <w:rPr> child element order (ECMA-376 EG_RPrBase) Pairwise: every two-attribute combo emits in order with both elements present subscript + size + color" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="color: #444444; font-size: 11pt;">H<sub>2</sub>O</p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("vertAlign") { assert_rpr_in_spec_order(rpr)? }
+        }
+        html_to_docx.support.ran(SUITE, 380)
+    }
+}
+
+test "rpr-child-order:399 <w:rPr> child element order (ECMA-376 EG_RPrBase) Triple+ combinations stay in spec order font + size + color + bold" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="font-family: Arial; font-size: 12pt; color: #ff0000;"><strong>quad</strong></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("Arial") { assert_rpr_in_spec_order(rpr)? }
+        }
+        for rpr in run_rpr_fragments(xml)? {
+            if rpr.contains("Arial") {
+                assert_rpr_in_spec_order(rpr)?
+                assert_element_present(rpr, "rFonts")?
+                assert_element_present(rpr, "b")?
+                assert_element_present(rpr, "color")?
+                assert_element_present(rpr, "sz")?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 399)
+    }
+}
+
+test "rpr-child-order:421 <w:rPr> child element order (ECMA-376 EG_RPrBase) Triple+ combinations stay in spec order font + size + color + italic + underline" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="font-family: Times New Roman; font-size: 16pt; color: #336699;"><em><u>quintuple</u></em></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("336699") { assert_rpr_in_spec_order(rpr)? }
+        }
+        html_to_docx.support.ran(SUITE, 421)
+    }
+}
+
+test "rpr-child-order:435 <w:rPr> child element order (ECMA-376 EG_RPrBase) Triple+ combinations stay in spec order font + size + color + bold + italic + underline + strikethrough" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="font-family: Calibri; font-size: 14pt; color: #ff0000;"><strong><em><u><del>everything</del></u></em></strong></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("Calibri") { assert_rpr_in_spec_order(rpr)? }
+        }
+        html_to_docx.support.ran(SUITE, 435)
+    }
+}
+
+test "rpr-child-order:449 <w:rPr> child element order (ECMA-376 EG_RPrBase) Triple+ combinations stay in spec order font + color + highlight + size" {
+    provide { std.sys.Host } {
+        let html = r#"<p style="font-family: Verdana; color: #220000; font-size: 11pt;"><mark>highlighted Verdana</mark></p>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? {
+            if rpr.contains("Verdana") { assert_rpr_in_spec_order(rpr)? }
+        }
+        html_to_docx.support.ran(SUITE, 449)
+    }
+}
+
+test "rpr-child-order:469 <w:rPr> child element order (ECMA-376 EG_RPrBase) Customer-pattern repros legal table header (dark cell + white text, the original report)" {
+    provide { std.sys.Host } {
+        let html = r#"<table style="border-collapse: collapse;"><tr><td style="background-color: #2f5496; vertical-align: top; border: 1px solid black;"><p><span style="font-size: 11pt;"><span style="font-family: Calibri,sans-serif;"><span style="font-size: 12.0pt;"><span style="color: white;">Project Phase</span></span></span></span></p></td></tr></table>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? { assert_rpr_in_spec_order(rpr)? }
+        assert xml.contains("<w:color w:val=\"ffffff\"")
+        assert xml.contains("<w:shd w:val=\"clear\" w:fill=\"2f5496\"")
+        html_to_docx.support.ran(SUITE, 469)
+    }
+}
+
+test "rpr-child-order:487 <w:rPr> child element order (ECMA-376 EG_RPrBase) Customer-pattern repros three sibling header cells all in spec order, all retain white color" {
+    provide { std.sys.Host } {
+        let html = r#"<table><tr><td style="background-color: #2f5496;"><p><span style="font-family: Calibri;"><span style="font-size: 12pt;"><span style="color: white;">A</span></span></span></p></td><td style="background-color: #2f5496;"><p><span style="font-family: Calibri;"><span style="font-size: 12pt;"><span style="color: white;">B</span></span></span></p></td><td style="background-color: #2f5496;"><p><span style="font-family: Calibri;"><span style="font-size: 12pt;"><span style="color: white;">C</span></span></span></p></td></tr></table>"#
+        let xml = document_of(html)?
+        let white_count: u64 = 0
+        for rpr in all_rpr_fragments(xml)? {
+            assert_rpr_in_spec_order(rpr)?
+            if rpr.contains("<w:color w:val=\"ffffff\"") { white_count += 1 }
+        }
+        assert white_count >= 3
+        html_to_docx.support.ran(SUITE, 487)
+    }
+}
+
+test "rpr-child-order:506 <w:rPr> child element order (ECMA-376 EG_RPrBase) Customer-pattern repros inverse customer pattern: light text on dark background with sub/sup" {
+    provide { std.sys.Host } {
+        let html = r#"<table><tr><td style="background-color: #000000;"><p><span style="color: #f0f0f0; font-size: 11pt; font-family: Arial;">Formula H<sub>2</sub>O at 100&deg;C</span></p></td></tr></table>"#
+        let xml = document_of(html)?
+        for rpr in all_rpr_fragments(xml)? { assert_rpr_in_spec_order(rpr)? }
+        assert xml.contains("<w:color w:val=\"f0f0f0\"")
+        html_to_docx.support.ran(SUITE, 506)
+    }
+}

@@ -1,0 +1,134 @@
+/// Ported from reference/tests/image-measurement.test.js.
+namespace html_to_docx.image_measurement
+
+priv const SUITE: str = "image-measurement"
+
+/// `Buffer.from(base64, 'base64')`.
+priv fn from_base64(s: str) -> Vec<u8> fails { html_to_docx.support.Problem } {
+    let b = std.bytes.of_str(s)
+    std.enc.base64_decode_vec(b.view_of(), .Standard) catch { _ => fail html_to_docx.support.Problem { message: "bad base64 in test" } }
+}
+
+/// The 1x1 PNG the JavaScript suite decodes.
+priv fn one_pixel_png() -> Vec<u8> fails { html_to_docx.support.Problem } {
+    from_base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==")?
+}
+
+/// `buildSvg(width, height)`.
+priv fn build_svg(width: str, height: str) -> Vec<u8> {
+    let text = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$width\" height=\"$height\" viewBox=\"0 0 72 36\"><rect width=\"72\" height=\"36\" fill=\"red\"/></svg>"
+    std.bytes.of_str(text)
+}
+
+/// `onePixelPng.slice(0, 20)`.
+priv fn first_bytes(v: Vec<u8>, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(v[i]) }
+    out
+}
+
+/// `measureImage(buffer)` through the recorded internal call.
+priv fn measure(content: Vec<u8>) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let keys: buf<str> = std.buf.one("$$bytes")
+    let values: buf<std.json.Value> = std.buf.one(.Str { value: std.enc.base64_str(content, .Standard) })
+    let arg = std.json.Value.Object { keys: keys, values: values }
+    let items: buf<std.json.Value> = std.buf.one(arg)
+    let args = std.json.Value.List { items: items }
+    html_to_docx.support.call_value(SUITE, "utils/image.measureImage", args)?
+}
+
+priv fn number_field(v: std.json.Value, name: str) -> u64 fails { html_to_docx.support.Problem } {
+    let found = html_to_docx.support.field(v, name)?.as_u64()
+    match found {
+        .Some(n) => n,
+        .None => fail html_to_docx.support.Problem { message: "field $name is not a number" },
+    }
+}
+
+priv fn text_field(v: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    let found = html_to_docx.support.field(v, name)?.as_str()
+    match found {
+        .Some(s) => s.clone(),
+        .None => fail html_to_docx.support.Problem { message: "field $name is not a string" },
+    }
+}
+
+test "image-measurement:47 converts a 72 x 36 SVG in each unit to pixels" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, u64, u64)> = [
+            ("", 72, 36),
+            ("px", 72, 36),
+            ("pt", 96, 48),
+            ("pc", 1152, 576),
+            ("cm", 2721, 1361),
+            ("mm", 272, 136),
+            ("in", 6912, 3456),
+            ("em", 1152, 576),
+            ("rem", 1152, 576),
+            ("ex", 576, 288),
+        ]
+        for row in rows {
+            let measured = measure(build_svg("72${row.0}", "36${row.0}"))?
+            assert !measured.out.is_null()
+            assert number_field(measured.out, "width")? == row.1
+            assert number_field(measured.out, "height")? == row.2
+        }
+        html_to_docx.support.ran(SUITE, 47, rows.len())
+    }
+}
+
+test "image-measurement:58 treats a percentage width as pixels rather than scaling by it" {
+    provide { std.sys.Host } {
+        let measured = measure(build_svg("72%", "36%"))?
+        assert number_field(measured.out, "width")? == 72
+        assert number_field(measured.out, "height")? == 36
+        html_to_docx.support.ran(SUITE, 58)
+    }
+}
+
+test "image-measurement:67 falls back to the viewBox when no width or height is declared" {
+    provide { std.sys.Host } {
+        let measured = measure(std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 300 150\"/>"))?
+        assert number_field(measured.out, "width")? == 300
+        assert number_field(measured.out, "height")? == 150
+        html_to_docx.support.ran(SUITE, 67)
+    }
+}
+
+test "image-measurement:78 reports a 1x1 PNG as 1px x 1px" {
+    provide { std.sys.Host } {
+        let measured = measure(one_pixel_png()?)?
+        assert number_field(measured.out, "width")? == 1
+        assert number_field(measured.out, "height")? == 1
+        assert text_field(measured.out, "wUnits")? == "px"
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "image-measurement:86 preserves the fields callers read alongside the dimensions" {
+    provide { std.sys.Host } {
+        let measured = measure(one_pixel_png()?)?
+        assert text_field(measured.out, "type")? == "png"
+        assert text_field(measured.out, "mime")? == "image/png"
+        html_to_docx.support.ran(SUITE, 86)
+    }
+}
+
+test "image-measurement:104 returns null for unrecognised input instead of throwing" {
+    provide { std.sys.Host } {
+        let one = one_pixel_png()?
+        let empty: Vec<u8> = []
+        let rows: Vec<(str, Vec<u8>)> = [
+            ("an empty buffer", empty),
+            ("random bytes", std.bytes.of_str("this is definitely not an image")),
+            ("an HTML error page", std.bytes.of_str("<!DOCTYPE html><html><body>404</body></html>")),
+            ("a PNG truncated before its IHDR", first_bytes(one, 20)),
+        ]
+        for row in rows {
+            let measured = measure(row.1)?
+            assert measured.throws.is_none()
+            assert measured.out.is_null()
+        }
+        html_to_docx.support.ran(SUITE, 104, rows.len())
+    }
+}

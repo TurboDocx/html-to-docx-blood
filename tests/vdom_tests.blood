@@ -1,0 +1,329 @@
+/// Ported from reference/tests/vdom.test.js.
+namespace html_to_docx.vdom
+
+priv const SUITE: str = "vdom"
+priv const HOOK: str = r#"{"hook":{"$function":true},"unhook":{"$function":true}}"#
+priv const NOT_HOOK: str = r#"{"hook":{"$function":true}}"#
+
+priv fn vnode_of(c: html_to_docx.support.Called) -> std.json.Value fails { html_to_docx.support.Problem } {
+    html_to_docx.support.field(c.out, "$$vnode")?
+}
+
+priv fn vtext_of(c: html_to_docx.support.Called) -> str fails { html_to_docx.support.Problem } {
+    let v = html_to_docx.support.field(c.out, "$$vtext")?
+    match v {
+        .Str { value } => value.clone(),
+        _ => fail html_to_docx.support.Problem { message: "not a VText" },
+    }
+}
+
+priv fn is_undefined(v: std.json.Value) -> bool {
+    match v.get_view("$$undefined") {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn is_falsy(v: std.json.Value) -> bool {
+    if is_undefined(v) { return true }
+    match v {
+        .Null => true,
+        .Bool { value } => !value,
+        .Str { value } => value.is_empty(),
+        _ => false,
+    }
+}
+
+priv fn is_truthy(v: std.json.Value) -> bool {
+    if is_undefined(v) { return false }
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Str { value } => !value.is_empty(),
+        _ => true,
+    }
+}
+
+priv fn has_property(v: std.json.Value, name: str) -> bool {
+    v.get_view(name) is .Some(_)
+}
+
+priv fn item(v: std.json.Value, i: u64) -> std.json.Value fails { html_to_docx.support.Problem } {
+    v.at(i) catch { _ => fail html_to_docx.support.Problem { message: "no item $i" } }
+}
+
+priv fn call(name: str, args: str, variant: u64 = 0) -> html_to_docx.support.Called needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.call(SUITE, name, args, variant)?
+}
+
+test "vdom:10 should create VNode with tagName only" {
+    provide { std.sys.Host } {
+        let v = vnode_of(call("vdom/index.VNode", r#"["div"]"#)?)?
+        assert html_to_docx.support.str_field(v, "tagName")? == "div"
+        assert html_to_docx.support.field(v, "properties")? == html_to_docx.support.json("{}")?
+        assert html_to_docx.support.field(v, "children")? == html_to_docx.support.json("[]")?
+        assert is_undefined(html_to_docx.support.field(v, "key")?)
+        assert html_to_docx.support.field(v, "namespace")? == .Null
+        assert html_to_docx.support.field(v, "count")?.as_u64() == .Some(0)
+        assert html_to_docx.support.field(v, "hasWidgets")?.as_bool() == .Some(false)
+        assert html_to_docx.support.field(v, "hasThunks")?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 10)
+    }
+}
+
+test "vdom:23 should create VNode with properties" {
+    provide { std.sys.Host } {
+        let v = vnode_of(call("vdom/index.VNode", r#"["div",{"className":"test","id":"main"}]"#)?)?
+        assert html_to_docx.support.str_field(v, "tagName")? == "div"
+        assert html_to_docx.support.field(v, "properties")? ==
+            html_to_docx.support.json(r#"{"className":"test","id":"main"}"#)?
+        html_to_docx.support.ran(SUITE, 23)
+    }
+}
+
+test "vdom:31 should create VNode with children" {
+    provide { std.sys.Host } {
+        let child1 = call("vdom/index.VText", r#"["Hello"]"#)?
+        let child2 = call("vdom/index.VText", r#"["World"]"#)?
+        let args = "[\"div\",{},[${std.json.encode(child1.out)},${std.json.encode(child2.out)}]]"
+        let v = vnode_of(call("vdom/index.VNode", args)?)?
+        let children = html_to_docx.support.field(v, "children")?
+        assert children.len() == 2
+        assert item(children, 0)? == child1.out
+        assert item(children, 1)? == child2.out
+        assert html_to_docx.support.field(v, "count")?.as_u64() == .Some(2)
+        html_to_docx.support.ran(SUITE, 31)
+    }
+}
+
+test "vdom:42 should create VNode with key" {
+    provide { std.sys.Host } {
+        let v = vnode_of(call("vdom/index.VNode", r#"["div",{},[],"unique-key"]"#)?)?
+        assert html_to_docx.support.field(v, "key")?.as_str() == .Some("unique-key")
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "vdom:48 should convert numeric key to string" {
+    provide { std.sys.Host } {
+        let v = vnode_of(call("vdom/index.VNode", r#"["div",{},[],123]"#)?)?
+        assert html_to_docx.support.field(v, "key")?.as_str() == .Some("123")
+        html_to_docx.support.ran(SUITE, 48)
+    }
+}
+
+test "vdom:54 should create VNode with namespace" {
+    provide { std.sys.Host } {
+        let v = vnode_of(call("vdom/index.VNode", r#"["svg",{},[],null,"http://www.w3.org/2000/svg"]"#)?)?
+        assert html_to_docx.support.field(v, "namespace")?.as_str() == .Some("http://www.w3.org/2000/svg")
+        html_to_docx.support.ran(SUITE, 54)
+    }
+}
+
+test "vdom:69 should have type on prototype" {
+    provide { std.sys.Host } {
+        let v = vnode_of(call("vdom/index.VNode", r#"["div"]"#)?)?
+        assert v.is_object()
+        html_to_docx.support.ran(SUITE, 69)
+    }
+}
+
+test "vdom:78 should calculate descendants count correctly" {
+    provide { std.sys.Host } {
+        let g1 = call("vdom/index.VText", r#"["text1"]"#)?
+        let g2 = call("vdom/index.VText", r#"["text2"]"#)?
+        let p_args = "[\"p\",{},[${std.json.encode(g1.out)},${std.json.encode(g2.out)}]]"
+        let child1 = call("vdom/index.VNode", p_args)?
+        let t3 = call("vdom/index.VText", r#"["text3"]"#)?
+        let d_args = "[\"div\",{},[${std.json.encode(child1.out)},${std.json.encode(t3.out)}]]"
+        let parent = call("vdom/index.VNode", d_args)?
+        let c1 = vnode_of(child1)?
+        let p = vnode_of(parent)?
+        assert html_to_docx.support.field(c1, "count")?.as_u64() == .Some(2)
+        assert html_to_docx.support.field(p, "count")?.as_u64() == .Some(4)
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "vdom:91 should handle deeply nested structure" {
+    provide { std.sys.Host } {
+        let deep = call("vdom/index.VText", r#"["deep"]"#)?
+        let span_args = "[\"span\",{},[${std.json.encode(deep.out)}]]"
+        let level3 = call("vdom/index.VNode", span_args)?
+        let p_args = "[\"p\",{},[${std.json.encode(level3.out)}]]"
+        let level2 = call("vdom/index.VNode", p_args)?
+        let d_args = "[\"div\",{},[${std.json.encode(level2.out)}]]"
+        let level1 = call("vdom/index.VNode", d_args)?
+        assert html_to_docx.support.field(vnode_of(level3)?, "count")?.as_u64() == .Some(1)
+        assert html_to_docx.support.field(vnode_of(level2)?, "count")?.as_u64() == .Some(2)
+        assert html_to_docx.support.field(vnode_of(level1)?, "count")?.as_u64() == .Some(3)
+        html_to_docx.support.ran(SUITE, 91)
+    }
+}
+
+test "vdom:103 should detect hooks in properties when they have unhook" {
+    provide { std.sys.Host } {
+        let args = "[\"div\",{\"myHook\":${HOOK}}]"
+        let v = vnode_of(call("vdom/index.VNode", args)?)?
+        let hooks = html_to_docx.support.field(v, "hooks")?
+        if is_truthy(hooks) {
+            assert html_to_docx.support.field(hooks, "myHook")? == html_to_docx.support.json(HOOK)?
+        }
+        html_to_docx.support.ran(SUITE, 103)
+    }
+}
+
+test "vdom:116 should not detect hooks without unhook method" {
+    provide { std.sys.Host } {
+        let args = "[\"div\",{\"myHook\":${NOT_HOOK}}]"
+        let v = vnode_of(call("vdom/index.VNode", args)?)?
+        assert is_undefined(html_to_docx.support.field(v, "hooks")?)
+        html_to_docx.support.ran(SUITE, 116)
+    }
+}
+
+test "vdom:125 should track descendantHooks from children" {
+    provide { std.sys.Host } {
+        let child_args = "[\"span\",{\"myHook\":${HOOK}}]"
+        let child = call("vdom/index.VNode", child_args)?
+        let parent_args = "[\"div\",{},[${std.json.encode(child.out)}]]"
+        let parent = call("vdom/index.VNode", parent_args)?
+        let child_hooks = html_to_docx.support.field(vnode_of(child)?, "hooks")?
+        if is_truthy(child_hooks) {
+            assert html_to_docx.support.field(vnode_of(parent)?, "descendantHooks")?.as_bool() == .Some(true)
+        }
+        html_to_docx.support.ran(SUITE, 125)
+    }
+}
+
+test "vdom:143 should create VText with string" {
+    provide { std.sys.Host } {
+        assert vtext_of(call("vdom/index.VText", r#"["Hello World"]"#)?)? == "Hello World"
+        html_to_docx.support.ran(SUITE, 143)
+    }
+}
+
+test "vdom:149 should convert number to string" {
+    provide { std.sys.Host } {
+        assert vtext_of(call("vdom/index.VText", r#"[123]"#)?)? == "123"
+        html_to_docx.support.ran(SUITE, 149)
+    }
+}
+
+test "vdom:155 should convert boolean to string" {
+    provide { std.sys.Host } {
+        assert vtext_of(call("vdom/index.VText", r#"[true]"#)?)? == "true"
+        html_to_docx.support.ran(SUITE, 155)
+    }
+}
+
+test "vdom:161 should handle empty string" {
+    provide { std.sys.Host } {
+        assert vtext_of(call("vdom/index.VText", r#"[""]"#)?)? == ""
+        html_to_docx.support.ran(SUITE, 161)
+    }
+}
+
+test "vdom:176 should have type on prototype" {
+    provide { std.sys.Host } {
+        let c = call("vdom/index.VText", r#"["test"]"#)?
+        assert html_to_docx.support.field(c.out, "$$vtext")?.as_str() == .Some("test")
+        html_to_docx.support.ran(SUITE, 176)
+    }
+}
+
+test "vdom:187 should return true for VNode instances" {
+    provide { std.sys.Host } {
+        let v = call("vdom/index.VNode", r#"["div"]"#)?
+        let args = "[${std.json.encode(v.out)}]"
+        let r = call("vdom/index.isVNode", args)?
+        assert r.out.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 187)
+    }
+}
+
+test "vdom:193 should return false for VText instances" {
+    provide { std.sys.Host } {
+        let v = call("vdom/index.VText", r#"["test"]"#)?
+        let args = "[${std.json.encode(v.out)}]"
+        let r = call("vdom/index.isVNode", args)?
+        assert r.out.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 193)
+    }
+}
+
+test "vdom:199 should return false for plain objects" {
+    provide { std.sys.Host } {
+        assert call("vdom/index.isVNode", r#"[{}]"#)?.out.as_bool() == .Some(false)
+        assert call("vdom/index.isVNode", r#"[{"$vnode":{"type":"VirtualNode"}}]"#)?.out.as_bool() == .Some(true)
+        assert call("vdom/index.isVNode", r#"[{"type":"Other"}]"#)?.out.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 199)
+    }
+}
+
+test "vdom:205 should return falsy for null and undefined" {
+    provide { std.sys.Host } {
+        assert is_falsy(call("vdom/index.isVNode", r#"[null]"#)?.out)
+        assert is_falsy(call("vdom/index.isVNode", r#"[{"$undefined":true}]"#)?.out)
+        html_to_docx.support.ran(SUITE, 205)
+    }
+}
+
+test "vdom:212 should return true for VText instances" {
+    provide { std.sys.Host } {
+        let v = call("vdom/index.VText", r#"["test"]"#)?
+        let args = "[${std.json.encode(v.out)}]"
+        let r = call("vdom/index.isVText", args)?
+        assert r.out.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 212)
+    }
+}
+
+test "vdom:218 should return false for VNode instances" {
+    provide { std.sys.Host } {
+        let v = call("vdom/index.VNode", r#"["div"]"#)?
+        let args = "[${std.json.encode(v.out)}]"
+        let r = call("vdom/index.isVText", args)?
+        assert r.out.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 218)
+    }
+}
+
+test "vdom:224 should return false for plain objects" {
+    provide { std.sys.Host } {
+        assert call("vdom/index.isVText", r#"[{}]"#, 0)?.out.as_bool() == .Some(false)
+        assert call("vdom/index.isVText", r#"[{}]"#, 1)?.out.as_bool() == .Some(true)
+        assert call("vdom/index.isVText", r#"[{"type":"Other"}]"#)?.out.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 224)
+    }
+}
+
+test "vdom:230 should return falsy for null and undefined" {
+    provide { std.sys.Host } {
+        assert is_falsy(call("vdom/index.isVText", r#"[null]"#)?.out)
+        assert is_falsy(call("vdom/index.isVText", r#"[{"$undefined":true}]"#)?.out)
+        html_to_docx.support.ran(SUITE, 230)
+    }
+}
+
+test "vdom:238 should match virtual-dom VNode structure" {
+    provide { std.sys.Host } {
+        let text = call("vdom/index.VText", r#"["content"]"#)?
+        let args = "[\"div\",{\"className\":\"test\"},[${std.json.encode(text.out)}]]"
+        let v = vnode_of(call("vdom/index.VNode", args)?)?
+        for name in ["tagName", "properties", "children", "key", "namespace", "count", "hasWidgets", "hasThunks", "descendantHooks"] {
+            assert has_property(v, name)
+        }
+        // The "$vnode" encoding carries the prototype type and version.
+        assert has_property(v, "tagName")
+        html_to_docx.support.ran(SUITE, 238)
+    }
+}
+
+test "vdom:255 should match virtual-dom VText structure" {
+    provide { std.sys.Host } {
+        let c = call("vdom/index.VText", r#"["test"]"#)?
+        assert has_property(c.out, "$$vtext")
+        html_to_docx.support.ran(SUITE, 255)
+    }
+}

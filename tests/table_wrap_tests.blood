@@ -1,0 +1,65 @@
+/// Ported from reference/tests/table-wrap.test.js.
+namespace html_to_docx.table_wrap
+
+priv const SUITE: str = "table-wrap"
+priv const TWIPS_PER_PX: u64 = 15
+
+/// `documentXml(html)`: converts with browserLayout and returns word/document.xml.
+priv fn document_xml(body: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+/// `tableProperties(xml)`: the first w:tblPr, or "".
+priv fn table_properties(xml: str) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.capture(xml, r"<w:tblPr>[\s\S]*?</w:tblPr>", 0)? ?? ""
+}
+
+/// `TABLE(attributes)`.
+priv fn table(attributes: str) -> str {
+    "<table $attributes style=\"width: 300px; table-layout: fixed\"><tr><td>Fee</td><td>$$950</td></tr></table><p>Text beside it</p>"
+}
+
+/// The first `<w:tblpPr [^>]*/>`, or "".
+priv fn float_of(properties: str) -> str fails { html_to_docx.support.Problem } {
+    html_to_docx.support.capture(properties, r"<w:tblpPr [^>]*/>", 0)? ?? ""
+}
+
+test "table-wrap:26 a table the text wraps round floats at the left margin, its distance on its right and below" {
+    provide { std.sys.Host } {
+        let properties = table_properties(document_xml(table("align=\"left\" data-wrap=\"left\" data-wrap-gap=\"12\""))?)?
+        let float = float_of(properties)?
+        assert float.contains("w:vertAnchor=\"text\"")
+        assert float.contains("w:horzAnchor=\"margin\"")
+        assert float.contains("w:tblpXSpec=\"left\"")
+        assert float.contains("w:rightFromText=\"${12 * TWIPS_PER_PX}\"")
+        assert float.contains("w:bottomFromText=\"${12 * TWIPS_PER_PX}\"")
+        assert float.contains("w:leftFromText=\"0\"")
+        assert html_to_docx.support.is_match(properties, r#"<w:tblOverlap w:val="never"/>"#)?
+        let float_at = properties.find("w:tblpPr") catch { _ => fail html_to_docx.support.Problem { message: "no tblpPr" } }
+        let width_at = properties.find("w:tblW") catch { _ => fail html_to_docx.support.Problem { message: "no tblW" } }
+        assert float_at < width_at
+        html_to_docx.support.ran(SUITE, 26)
+    }
+}
+
+test "table-wrap:43 a table the text wraps round floats at the right margin, its distance on its left" {
+    provide { std.sys.Host } {
+        let properties = table_properties(document_xml(table("align=\"right\" data-wrap=\"right\" data-wrap-gap=\"20\""))?)?
+        let float = float_of(properties)?
+        assert float.contains("w:tblpXSpec=\"right\"")
+        assert float.contains("w:leftFromText=\"${20 * TWIPS_PER_PX}\"")
+        assert float.contains("w:rightFromText=\"0\"")
+        html_to_docx.support.ran(SUITE, 43)
+    }
+}
+
+test "table-wrap:53 a table the text wraps round writes a table that does not wrap as before" {
+    provide { std.sys.Host } {
+        let properties = table_properties(document_xml(table("align=\"left\""))?)?
+        assert !properties.contains("tblpPr")
+        assert !properties.contains("tblOverlap")
+        html_to_docx.support.ran(SUITE, 53)
+    }
+}

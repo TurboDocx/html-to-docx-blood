@@ -30,6 +30,8 @@ runs); they carry the names of the JavaScript helpers they port. Read both first
   `tests/manifest.json`. A `test.each` is one Blood test that loops over its rows.
 - Assert everything the JavaScript test asserts, just as strictly. Never weaken, drop or merge an
   assertion, and never work out an expected value from the output: copy it from the JavaScript.
+- An assertion you cannot express is not yours to leave out, not even with a comment: name it in
+  `BLOCKED.md`. Every file is read against the JavaScript afterwards.
 - End each test with `html_to_docx.support.ran(SUITE, <line>, <rows>)`.
 - Inputs must match the JavaScript to the byte, white space included: a JavaScript template literal
   keeps its newlines and indentation. If an input is not found, `node tools/cases.mjs <suite>` prints

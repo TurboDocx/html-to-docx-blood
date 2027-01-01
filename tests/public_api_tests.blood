@@ -1,0 +1,402 @@
+/// Ported from reference/tests/public-api.test.js.
+namespace html_to_docx.public_api
+
+priv const SUITE: str = "public-api"
+
+/// `HTMLtoDOCX(html, null, options, null)` with JSON text for the html and options.
+priv fn render_json(html_json: str, options_json: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.json(html_json)?,
+        header: .Null,
+        options: html_to_docx.support.json(options_json)?,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `render({ html, options })` for an ordinary HTML string.
+priv fn render(html: str, options: str = "{}") -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(html),
+        header: .Null,
+        options: html_to_docx.support.json(options)?,
+        footer: .Null,
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// `textOf(input)`: the text of every `w:t` in the body.
+priv fn text_of(d: html_to_docx.support.Docx) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let body = d.body()?
+    body.texts()
+}
+
+/// `properties(options)`: the children of `docProps/core.xml`, as `[name, text]`.
+priv fn core_properties(options: str) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = render("<p></p>", options)?
+    let root = d.part("docProps/core.xml")?
+    let out: Vec<(str, str)> = []
+    for child in root.children { out.push((child.name.clone(), child.text.clone())) }
+    out
+}
+
+priv fn property(props: Vec<(str, str)>, name: str) -> Option<str> {
+    for pair in props {
+        if pair.0 == name { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+/// The recorded test clock; the JavaScript assertion `Math.abs(Date.now() - Date.parse(value)) < 60000`.
+priv fn near_now(value: str) -> bool fails { std.Malformed, std.Overflow } {
+    let t = std.time.parse_rfc3339(value)?
+    let now = std.time.parse_rfc3339("2027-01-01T00:00:00.000Z")?
+    let low = std.time.add(now, std.time.seconds(-60))?
+    let high = std.time.add(now, std.time.seconds(60))?
+    t > low && t < high
+}
+
+/// `names.filter((name) => /^word\/(header|footer)\d+\.xml$/.test(name))`, in package order.
+priv fn band_files(d: html_to_docx.support.Docx) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let out: Vec<str> = []
+    for name in d.names() {
+        if html_to_docx.support.capture(name, r"^word/(header|footer)\d+\.xml$", 0)?.is_some() {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+/// `{ text }` of `bands(...)`: file name without `word/`, and its `w:t` texts.
+priv fn band_texts(d: html_to_docx.support.Docx) -> Vec<(str, Vec<str>)> fails { html_to_docx.support.Problem } {
+    let out: Vec<(str, Vec<str>)> = []
+    for name in band_files(d)? {
+        let key = name[5..name.len()].clone()
+        let root = d.part(name)?
+        out.push((key, root.texts()))
+    }
+    out
+}
+
+/// `{ references }` of `bands(...)`: header then footer references, without their `r:id`.
+priv fn band_references(d: html_to_docx.support.Docx) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let body = d.body()?
+    let out: Vec<str> = []
+    for name in ["w:headerReference", "w:footerReference"] {
+        for line in body.briefs(name) {
+            let cleaned = match html_to_docx.support.capture(line, r" r:id=rId\d+|r:id=rId\d+ ", 0)? {
+                .Some(found) => line.replace(found, ""),
+                .None => line.clone(),
+            }
+            out.push(cleaned)
+        }
+    }
+    out
+}
+
+priv fn find_band_text(entries: Vec<(str, Vec<str>)>, name: str) -> Option<Vec<str>> {
+    for entry in entries {
+        if entry.0 == name { return .Some(entry.1.clone()) }
+    }
+    .None
+}
+
+priv fn text_for(d: html_to_docx.support.Docx, name: str) -> Option<Vec<str>> fails { html_to_docx.support.Problem } {
+    if !d.has(name) { return .None }
+    .Some(d.part(name)?.texts())
+}
+
+/// `briefs(styles.find(({ attributes }) => attributes['w:styleId'] === id), 'w:spacing')`.
+priv fn spacing_for(styles: html_to_docx.support.Node, id: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    for style in styles.descendants("w:style") {
+        if style.attr("w:styleId") == .Some(id.clone()) { return style.briefs("w:spacing") }
+    }
+    fail html_to_docx.support.Problem { message: "no style $id" }
+}
+
+test "public-api:23 the HTML takes a fragment" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, Vec<str>)> = [
+            ("<p>a</p>", ["a"]),
+            ("a", ["a"]),
+            ("<p>a", ["a"]),
+            ("a</p>b", ["a", "b"]),
+            ("<p>a&nbsp;&lt;&amp;&eacute;</p>", ["a\u{00A0}<&é"]),
+            (" \n\t ", [""]),
+            ("", [""]),
+        ]
+        for row in rows {
+            let d = render(row.0.clone(), "{}")?
+            assert text_of(d)? == row.1
+        }
+        html_to_docx.support.ran(SUITE, 23, rows.len())
+    }
+}
+
+test "public-api:28 the HTML takes a String object" {
+    provide { std.sys.Host } {
+        let d = render_json(r#"{"$String":"<p>a</p>"}"#, "{}")?
+        assert text_of(d)? == ["a"]
+        html_to_docx.support.ran(SUITE, 28)
+    }
+}
+
+test "public-api:32 the HTML makes an empty document of null" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["null", "123", "true", "{}", "[]"]
+        for html_json in rows {
+            let d = render_json(html_json, "{}")?
+            assert text_of(d)? == [""]
+        }
+        html_to_docx.support.ran(SUITE, 32, rows.len())
+    }
+}
+
+test "public-api:40 the HTML keeps the text of <, which the minifier rejects" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, Vec<str>)> = [
+            ("<", ["<"]),
+            ("<p>lost</p><p a=b a=c <b>x", ["lost", "x"]),
+        ]
+        for row in rows {
+            let d = render(row.0.clone(), "{}")?
+            assert text_of(d)? == row.1
+        }
+        html_to_docx.support.ran(SUITE, 40, rows.len())
+    }
+}
+
+test "public-api:44 the HTML keeps the white space between elements only when told not to minify" {
+    provide { std.sys.Host } {
+        let body = "<p>a  <b>b</b></p>"
+        let d = render(body, "{}")?
+        assert text_of(d)? == ["a ", "b"]
+        let untouched = render(body, r#"{"preprocessing":{"skipHTMLMinify":true}}"#)?
+        assert text_of(untouched)? == ["a  ", "b"]
+        html_to_docx.support.ran(SUITE, 44)
+    }
+}
+
+test "public-api:54 the options takes undefined" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["{}", "{}", r#"{"unknown":1}"#, r#""text""#, "7"]
+        for options in rows {
+            let d = render("<p>a</p>", options)?
+            assert text_of(d)? == ["a"]
+        }
+        html_to_docx.support.ran(SUITE, 54, rows.len())
+    }
+}
+
+test "public-api:58 the options takes the default for each one that is null" {
+    provide { std.sys.Host } {
+        let body = "<h1>a</h1><ol><li>b</li></ol><table><tr><td>c</td></tr></table>"
+        let with_nulls = render(
+            body,
+            r#"{"deterministicIds":true,"title":null,"subject":null,"creator":null,"keywords":null,"description":null,"lastModifiedBy":null,"revision":null,"createdAt":null,"modifiedAt":null,"font":null,"fontSize":null,"complexScriptFontSize":null,"direction":null,"heading":null,"imageProcessing":null,"numbering":null,"lang":null,"pageSize":null,"margins":null,"table":null,"symbolFont":null,"headerType":null,"footerType":null}"#,
+        )?
+        let with_defaults = render(body, r#"{"deterministicIds":true}"#)?
+        let parts: Vec<str> = ["document", "styles", "numbering", "fontTable", "settings"]
+        for part in parts {
+            assert with_nulls.text("word/$part.xml")? == with_defaults.text("word/$part.xml")?
+        }
+        html_to_docx.support.ran(SUITE, 58)
+    }
+}
+
+test "public-api:78 the fonts and the list indents has every font of the text in the font table" {
+    provide { std.sys.Host } {
+        let d = render("<p style=\"font-family: Foo\">a</p><p style=\"font-family: Bar, serif\">b</p>", "{}")?
+        let root = d.part("word/fontTable.xml")?
+        let names: Vec<str> = []
+        for font in root.descendants("w:font") {
+            names.push(font.attr("w:name") ?? "")
+        }
+        assert names.contains("Foo")
+        assert names.contains("Bar")
+        html_to_docx.support.ran(SUITE, 78)
+    }
+}
+
+test "public-api:88 the fonts and the list indents indents a list as usual for an indent of -5" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            r#"{"numbering":{"levelIndent":-5,"hangingIndent":-5}}"#,
+            r#"{"numbering":{"levelIndent":"x","hangingIndent":"x"}}"#,
+            r#"{"numbering":{"levelIndent":null,"hangingIndent":null}}"#,
+        ]
+        for options in rows {
+            let d = render("<ul><li>a</li></ul>", options)?
+            let root = d.part("word/numbering.xml")?
+            let found = root.briefs("w:ind")
+            assert found.len() > 0
+            assert found[0] == "ind[left=720 hanging=360]"
+        }
+        html_to_docx.support.ran(SUITE, 88, rows.len())
+    }
+}
+
+test "public-api:98 the heading styles take only the space that is given" {
+    provide { std.sys.Host } {
+        let d = render(
+            "<p></p>",
+            r#"{"heading":{"heading1":{"spacing":null},"heading2":{"spacing":{"before":0}},"heading3":{"spacing":{"after":0}}}}"#,
+        )?
+        let styles = d.part("word/styles.xml")?
+        assert spacing_for(styles.clone(), "Heading1")? == []
+        assert spacing_for(styles.clone(), "Heading2")? == ["spacing[before=0]"]
+        assert spacing_for(styles, "Heading3")? == ["spacing[after=0]"]
+        html_to_docx.support.ran(SUITE, 98)
+    }
+}
+
+test "public-api:129 docProps/core.xml has what the options say" {
+    provide { std.sys.Host } {
+        let props = core_properties(r#"{"title":"Title","subject":"Subject","creator":"Creator","keywords":["one","two"],"description":"Description","lastModifiedBy":"Editor","revision":3,"createdAt":{"$date":"1970-01-01T00:00:00.000Z"},"modifiedAt":{"$date":"1970-01-01T00:00:01.000Z"}}"#)?
+        let expected: Vec<(str, str)> = [
+            ("dc:title", "Title"),
+            ("dc:subject", "Subject"),
+            ("dc:creator", "Creator"),
+            ("cp:keywords", "one, two"),
+            ("dc:description", "Description"),
+            ("cp:lastModifiedBy", "Editor"),
+            ("cp:revision", "3"),
+            ("dcterms:created", "1970-01-01T00:00:00.000Z"),
+            ("dcterms:modified", "1970-01-01T00:00:01.000Z"),
+        ]
+        assert props.len() == expected.len()
+        for i in 0..expected.len() {
+            assert property(props.clone(), expected[i].0.clone()) == .Some(expected[i].1.clone())
+        }
+        html_to_docx.support.ran(SUITE, 129)
+    }
+}
+
+test "public-api:155 docProps/core.xml credits the converter, and dates the document now, without them" {
+    provide { std.sys.Host } {
+        let props = core_properties("{}")?
+        assert property(props.clone(), "dc:title") == .Some("")
+        assert property(props.clone(), "dc:creator") == .Some("Powered by TurboDocx html-to-docx")
+        assert property(props.clone(), "cp:keywords") == .Some("Powered by TurboDocx html-to-docx")
+        assert property(props.clone(), "cp:revision") == .Some("1")
+        for name in ["dcterms:created", "dcterms:modified"] {
+            let found = property(props.clone(), name) ?? ""
+            assert near_now(found)?
+        }
+        html_to_docx.support.ran(SUITE, 155)
+    }
+}
+
+test "public-api:168 docProps/core.xml dates the document now when a date is not a Date" {
+    provide { std.sys.Host } {
+        let props = core_properties(r#"{"createdAt":"2020-01-01","modifiedAt":1577836800000}"#)?
+        for name in ["dcterms:created", "dcterms:modified"] {
+            let found = property(props.clone(), name) ?? ""
+            assert near_now(found)?
+        }
+        html_to_docx.support.ran(SUITE, 168)
+    }
+}
+
+test "public-api:175 docProps/core.xml leaves the keywords out when they are not a list" {
+    provide { std.sys.Host } {
+        let props = core_properties(r#"{"keywords":"one"}"#)?
+        assert property(props, "cp:keywords") == .None
+        html_to_docx.support.ran(SUITE, 175)
+    }
+}
+
+test "public-api:212 the header and the footer with {}" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, Vec<(str, Vec<str>)>, Vec<str>)> = [
+            ("{}", [], []),
+            (
+                r#"{"header":true}"#,
+                [("header1.xml", ["Top"])],
+                ["headerReference[type=default]"],
+            ),
+            (
+                r#"{"footer":true}"#,
+                [("footer1.xml", ["Bottom"])],
+                ["footerReference[type=default]"],
+            ),
+            (
+                r#"{"header":true,"headerType":"even","footer":true,"footerType":"first"}"#,
+                [("header1.xml", ["Top"]), ("footer1.xml", ["Bottom"])],
+                ["headerReference[type=even]", "footerReference[type=first]"],
+            ),
+        ]
+        for row in rows {
+            let input = html_to_docx.support.html_bands(
+                "<p>a</p>",
+                .Some("<p>Top</p>"),
+                row.0.clone(),
+                .Some("<p>Bottom</p>"),
+            )?
+            let d = html_to_docx.support.convert(SUITE, input)?
+            let texts = band_texts(d)?
+            assert texts.len() == row.1.len()
+            for expected in row.1 {
+                match find_band_text(texts.clone(), expected.0) {
+                    .Some(found) => assert found == expected.1,
+                    .None => fail html_to_docx.support.Problem { message: "missing band ${expected.0}" },
+                }
+            }
+            assert band_references(d)? == row.2
+        }
+        html_to_docx.support.ran(SUITE, 212, rows.len())
+    }
+}
+
+test "public-api:226 the header and the footer have the page number in the footer only: {footer: true}" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, bool, Vec<str>)> = [
+            (r#"{"footer":true}"#, false, []),
+            (
+                r#"{"footer":true,"pageNumber":true}"#,
+                false,
+                ["fldSimple[instr=PAGE]{r}"],
+            ),
+            (
+                r#"{"header":true,"footer":true,"pageNumber":true}"#,
+                true,
+                ["fldSimple[instr=PAGE]{r}"],
+            ),
+        ]
+        for row in rows {
+            let input = html_to_docx.support.html_with("<p></p>", row.0.clone())?
+            let d = html_to_docx.support.convert(SUITE, input)?
+            assert d.has("word/header1.xml") == row.1
+            let root = d.part("word/footer1.xml")?
+            assert root.briefs("w:fldSimple") == row.2
+        }
+        html_to_docx.support.ran(SUITE, 226, rows.len())
+    }
+}
+
+test "public-api:232 the header and the footer can be left off the first page, with only one of them: {header: true}" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            r#"{"header":true,"skipFirstHeaderFooter":true}"#,
+            r#"{"footer":true,"skipFirstHeaderFooter":true}"#,
+        ]
+        for options in rows {
+            let input = html_to_docx.support.html_with("<p></p>", options)?
+            let d = html_to_docx.support.convert(SUITE, input)?
+            let body = d.body()?
+            assert body.briefs("w:titlePg") == ["titlePg"]
+        }
+        html_to_docx.support.ran(SUITE, 232, rows.len())
+    }
+}
+
+test "public-api:240 the header and the footer are empty when they are asked for without HTML" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with("<p>a</p>", r#"{"header":true,"footer":true}"#)?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        let empty: Vec<str> = []
+        assert text_for(d, "word/header1.xml")? == .Some(empty.clone())
+        assert text_for(d, "word/footer1.xml")? == .Some(empty)
+        html_to_docx.support.ran(SUITE, 240)
+    }
+}

@@ -1,0 +1,140 @@
+/// Ported from reference/tests/ppr-child-order.test.js.
+namespace html_to_docx.ppr_child_order
+
+priv const SUITE: str = "ppr-child-order"
+
+/// CT_PPrBase followed by the CT_PPr additions, in spec sequence.
+priv fn spec_order() -> Vec<str> {
+    ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
+     "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",
+     "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
+     "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap",
+     "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId",
+     "cnfStyle", "rPr", "sectPr", "pPrChange"]
+}
+
+/// Direct child element names of the first <w:pPr> in a paragraph, in order.
+priv fn ppr_children(paragraph_xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let inner = match html_to_docx.support.capture(paragraph_xml, r"<w:pPr>([\s\S]*?)</w:pPr>")? {
+        .Some(x) => x,
+        .None => return [],
+    }
+    let names: Vec<str> = []
+    let at: u64 = 0
+    while at < inner.len() {
+        let open = inner.find_from("<w:", at) catch { _ => break }
+        let after = open + 3
+        let end = after
+        while end < inner.len() {
+            let c = inner[end..end + 1].clone()
+            if (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") { end += 1 } else { break }
+        }
+        if end == after { at = after; continue }
+        let name = inner[after..end].clone()
+        let gt = inner.find_from(">", end) catch { _ => break }
+        let tag_end = gt + 1
+        if inner[gt - 1..gt] == "/" {
+            names.push(name)
+            at = tag_end
+        } else {
+            let closing = "</w:$name>"
+            let close = inner.find_from(closing, tag_end) catch { _ => break }
+            names.push(name)
+            at = close + closing.len()
+        }
+    }
+    names
+}
+
+/// Only elements that are part of CT_PPr take part in the ordering check.
+priv fn known_children(paragraph_xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    let order = spec_order()
+    let out: Vec<str> = []
+    for name in ppr_children(paragraph_xml)? {
+        if order.contains(name) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// `expectSpecOrder(paragraphXml)`.
+priv fn expect_spec_order(paragraph_xml: str) fails { html_to_docx.support.Problem } {
+    let order = spec_order()
+    let known = known_children(paragraph_xml)?
+    let sorted: Vec<str> = []
+    for name in order {
+        for child in known.clone() {
+            if child == name { sorted.push(child.clone()) }
+        }
+    }
+    assert known == sorted
+}
+
+/// `paragraphsOf(html, options = {})`.
+priv fn paragraphs_of(body: str, options: str = "{}") -> Vec<html_to_docx.support.Paragraph> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, options)?
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.paragraphs()?
+}
+
+priv fn first_paragraph(body: str, options: str = "{}") -> html_to_docx.support.Paragraph needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let all = paragraphs_of(body, options)?
+    if all.len() == 0 { fail html_to_docx.support.Problem { message: "no paragraph" } }
+    all[0].clone()
+}
+
+test "ppr-child-order:86 text-align declared before line-height still emits <w:spacing> before <w:jc>" {
+    provide { std.sys.Host } {
+        let p = first_paragraph("<p style=\"text-align: center; line-height: 1.5; margin-bottom: 10px\">Centered</p>")?
+        assert ppr_children(p.xml)? == ["spacing", "jc"]
+        html_to_docx.support.ran(SUITE, 86)
+    }
+}
+
+test "ppr-child-order:94 indentation is emitted after spacing and before justification" {
+    provide { std.sys.Host } {
+        let p = first_paragraph("<p style=\"text-align: right; margin-left: 20px; margin-right: 10px\">Indented</p>")?
+        assert ppr_children(p.xml)? == ["spacing", "ind", "jc"]
+        html_to_docx.support.ran(SUITE, 94)
+    }
+}
+
+test "ppr-child-order:102 list item keeps <w:numPr> ahead of spacing and justification" {
+    provide { std.sys.Host } {
+        let p = first_paragraph("<ul><li style=\"text-align: center\">Item</li></ul>")?
+        assert ppr_children(p.xml)? == ["numPr", "spacing", "jc"]
+        html_to_docx.support.ran(SUITE, 102)
+    }
+}
+
+test "ppr-child-order:108 heading page break keeps <w:pStyle> first and <w:pageBreakBefore> next" {
+    provide { std.sys.Host } {
+        let p = first_paragraph("<h2 style=\"text-align: center; page-break-before: always\">Chapter</h2>")?
+        assert ppr_children(p.xml)? == ["pStyle", "pageBreakBefore", "spacing", "jc"]
+        html_to_docx.support.ran(SUITE, 108)
+    }
+}
+
+test "ppr-child-order:116 shaded block paragraph emits <w:pBdr> before <w:shd>" {
+    provide { std.sys.Host } {
+        let p = first_paragraph("<p style=\"background-color: #eeeeee; display: block\">Shaded</p>")?
+        assert ppr_children(p.xml)? == ["pBdr", "shd", "spacing"]
+        html_to_docx.support.ran(SUITE, 116)
+    }
+}
+
+test "ppr-child-order:124 RTL documents emit <w:bidi> after <w:pStyle> and before spacing" {
+    provide { std.sys.Host } {
+        let p = first_paragraph("<h1 style=\"text-align: right\">Title</h1>", r#"{"direction": "rtl"}"#)?
+        assert known_children(p.xml)? == ["pStyle", "bidi", "spacing", "jc"]
+        html_to_docx.support.ran(SUITE, 124)
+    }
+}
+
+test "ppr-child-order:133 every paragraph of a mixed document follows the spec sequence" {
+    provide { std.sys.Host } {
+        let paragraphs = paragraphs_of("\n      <h1 style=\"text-align: center; page-break-before: always\">Heading</h1>\n      <p style=\"text-align: justify; margin-left: 1in; line-height: 2; margin-bottom: 4pt\">Body</p>\n      <p style=\"text-align: center; background-color: yellow; display: block\">Shaded</p>\n      <ol><li style=\"text-align: right; margin-right: 12px\">One</li></ol>\n      <blockquote>Quote</blockquote>\n    ")?
+        assert paragraphs.len() > 0
+        for p in paragraphs { expect_spec_order(p.xml)? }
+        html_to_docx.support.ran(SUITE, 133)
+    }
+}

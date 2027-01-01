@@ -1,0 +1,317 @@
+/// Ported from reference/tests/heading-styles.test.js.
+namespace html_to_docx.heading_styles
+
+priv const SUITE: str = "heading-styles"
+
+/// `generateStylesXML(...)` through the recorded call.
+priv fn styles(args: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let called = html_to_docx.support.call(SUITE, "schemas/styles.default", args)?
+    called.out.as_str() ?? ""
+}
+
+/// The first `<w:style ... w:styleId="$id">...</w:style>` section, as the tests match it.
+priv fn section(styles_xml: str, id: str) -> str fails { html_to_docx.support.Problem } {
+    let pattern = "<w:style w:type=\"paragraph\" w:styleId=\"$id\">[\\s\\S]*?</w:style>"
+    html_to_docx.support.capture(styles_xml, pattern, 0)? ?? ""
+}
+
+test "heading-styles:7 Heading Styles Generation Default heading styles should generate styles XML with default heading options" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        assert styles_xml.contains("<w:style w:type=\"paragraph\" w:styleId=\"Heading1\">")
+        assert styles_xml.contains("<w:style w:type=\"paragraph\" w:styleId=\"Heading2\">")
+        assert styles_xml.contains("<w:style w:type=\"paragraph\" w:styleId=\"Heading3\">")
+        assert styles_xml.contains("<w:style w:type=\"paragraph\" w:styleId=\"Heading4\">")
+        assert styles_xml.contains("<w:style w:type=\"paragraph\" w:styleId=\"Heading5\">")
+        assert styles_xml.contains("<w:style w:type=\"paragraph\" w:styleId=\"Heading6\">")
+        html_to_docx.support.ran(SUITE, 7)
+    }
+}
+
+test "heading-styles:19 Heading Styles Generation Default heading styles should include correct default font sizes" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        assert styles_xml.contains("<w:sz w:val=\"48\" />")
+        assert styles_xml.contains("<w:sz w:val=\"36\" />")
+        assert styles_xml.contains("<w:sz w:val=\"28\" />")
+        assert styles_xml.contains("<w:sz w:val=\"24\" />")
+        assert styles_xml.contains("<w:sz w:val=\"20\" />")
+        html_to_docx.support.ran(SUITE, 19)
+    }
+}
+
+test "heading-styles:30 Heading Styles Generation Default heading styles should include bold formatting for all headings" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        let bold_count = html_to_docx.support.count(styles_xml, r"<w:b />")?
+        assert bold_count >= 6
+        html_to_docx.support.ran(SUITE, 30)
+    }
+}
+
+test "heading-styles:39 Heading Styles Generation Default heading styles should include correct outline levels" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        assert styles_xml.contains("<w:outlineLvl w:val=\"0\" />")
+        assert styles_xml.contains("<w:outlineLvl w:val=\"1\" />")
+        assert styles_xml.contains("<w:outlineLvl w:val=\"2\" />")
+        assert styles_xml.contains("<w:outlineLvl w:val=\"3\" />")
+        assert styles_xml.contains("<w:outlineLvl w:val=\"4\" />")
+        assert styles_xml.contains("<w:outlineLvl w:val=\"5\" />")
+        html_to_docx.support.ran(SUITE, 39)
+    }
+}
+
+test "heading-styles:51 Heading Styles Generation Default heading styles should include keepLines and keepNext properties" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        let keep_lines_count = html_to_docx.support.count(styles_xml, r"<w:keepLines />")?
+        let keep_next_count = html_to_docx.support.count(styles_xml, r"<w:keepNext />")?
+        assert keep_lines_count == 6
+        assert keep_next_count == 6
+        html_to_docx.support.ran(SUITE, 51)
+    }
+}
+
+test "heading-styles:65 Heading Styles Generation Custom heading configuration should override font size for custom heading" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"font":"Times New Roman","fontSize":72,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}}]"#)?
+        assert styles_xml.contains("<w:sz w:val=\"72\" />")
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "heading-styles:79 Heading Styles Generation Custom heading configuration should override font family for custom heading" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"font":"Arial","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}}]"#)?
+        assert styles_xml.contains("w:ascii=\"Arial\"")
+        html_to_docx.support.ran(SUITE, 79)
+    }
+}
+
+test "heading-styles:93 Heading Styles Generation Custom heading configuration should handle custom spacing before and after" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading2":{"font":"Times New Roman","fontSize":36,"bold":true,"spacing":{"before":600,"after":200},"keepLines":true,"keepNext":true,"outlineLevel":1}}]"#)?
+        assert styles_xml.contains("w:before=\"600\"")
+        assert styles_xml.contains("w:after=\"200\"")
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}
+
+test "heading-styles:111 Heading Styles Generation Custom heading configuration should disable bold when explicitly set to false" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading3":{"font":"Times New Roman","fontSize":28,"bold":false,"spacing":{"before":280,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":2}}]"#)?
+        let heading3_section = section(styles_xml, "Heading3")?
+        assert !heading3_section.contains("<w:b />")
+        html_to_docx.support.ran(SUITE, 111)
+    }
+}
+
+test "heading-styles:132 Heading Styles Generation Edge cases and validation should validate outline level within 0-5 range" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":10}}]"#)?
+        let heading1_section = section(styles_xml, "Heading1")?
+        assert heading1_section.contains("<w:outlineLvl w:val=\"5\" />")
+        html_to_docx.support.ran(SUITE, 132)
+    }
+}
+
+test "heading-styles:151 Heading Styles Generation Edge cases and validation should handle negative outline level" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading2":{"font":"Times New Roman","fontSize":36,"bold":true,"spacing":{"before":360,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":-5}}]"#)?
+        let heading2_section = section(styles_xml, "Heading2")?
+        assert heading2_section.contains("<w:outlineLvl w:val=\"0\" />")
+        html_to_docx.support.ran(SUITE, 151)
+    }
+}
+
+test "heading-styles:169 Heading Styles Generation Edge cases and validation should not render font size when undefined" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading4":{"font":"Times New Roman","fontSize":{"$undefined":true},"bold":true,"spacing":{"before":240,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":3}}]"#)?
+        let heading4_section = section(styles_xml, "Heading4")?
+        assert !heading4_section.contains("<w:sz")
+        html_to_docx.support.ran(SUITE, 169)
+    }
+}
+
+test "heading-styles:188 Heading Styles Generation Edge cases and validation should handle zero font size (invalid)" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading5":{"font":"Times New Roman","fontSize":0,"bold":true,"spacing":{"before":220,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":4}}]"#)?
+        let heading5_section = section(styles_xml, "Heading5")?
+        assert !heading5_section.contains("<w:sz")
+        html_to_docx.support.ran(SUITE, 188)
+    }
+}
+
+test "heading-styles:207 Heading Styles Generation Edge cases and validation should handle negative font size (invalid)" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading6":{"font":"Times New Roman","fontSize":-10,"bold":true,"spacing":{"before":200,"after":40},"keepLines":true,"keepNext":true,"outlineLevel":5}}]"#)?
+        let heading6_section = section(styles_xml, "Heading6")?
+        assert !heading6_section.contains("<w:sz")
+        html_to_docx.support.ran(SUITE, 207)
+    }
+}
+
+test "heading-styles:228 Heading Styles Generation Spacing configuration edge cases should handle spacing with only before value" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":300},"keepLines":true,"keepNext":true,"outlineLevel":0}}]"#)?
+        assert styles_xml.contains("w:before=\"300\"")
+        let heading1_section = section(styles_xml, "Heading1")?
+        let spacing_match = html_to_docx.support.capture(heading1_section, r"<w:spacing[^>]*>", 0)? ?? ""
+        assert !spacing_match.contains("w:after=")
+        html_to_docx.support.ran(SUITE, 228)
+    }
+}
+
+test "heading-styles:250 Heading Styles Generation Spacing configuration edge cases should handle spacing with only after value" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading2":{"font":"Times New Roman","fontSize":36,"bold":true,"spacing":{"after":150},"keepLines":true,"keepNext":true,"outlineLevel":1}}]"#)?
+        assert styles_xml.contains("w:after=\"150\"")
+        html_to_docx.support.ran(SUITE, 250)
+    }
+}
+
+test "heading-styles:266 Heading Styles Generation Spacing configuration edge cases should handle spacing with before=0 (valid value)" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading3":{"font":"Times New Roman","fontSize":28,"bold":true,"spacing":{"before":0,"after":100},"keepLines":true,"keepNext":true,"outlineLevel":2}}]"#)?
+        assert styles_xml.contains("w:before=\"0\"")
+        assert styles_xml.contains("w:after=\"100\"")
+        html_to_docx.support.ran(SUITE, 266)
+    }
+}
+
+test "heading-styles:285 Heading Styles Generation Spacing configuration edge cases should merge with default spacing when spacing object is undefined" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading4":{"font":"Arial","fontSize":24,"bold":true}}]"#)?
+        let heading4_section = section(styles_xml, "Heading4")?
+        assert heading4_section.contains("<w:spacing")
+        assert heading4_section.contains("w:before=\"240\"")
+        assert heading4_section.contains("w:after=\"40\"")
+        html_to_docx.support.ran(SUITE, 285)
+    }
+}
+
+test "heading-styles:308 Heading Styles Generation Spacing configuration edge cases should handle empty spacing object" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading5":{"font":"Times New Roman","fontSize":22,"bold":true,"spacing":{},"keepLines":true,"keepNext":true,"outlineLevel":4}}]"#)?
+        let heading5_section = section(styles_xml, "Heading5")?
+        assert !heading5_section.contains("<w:spacing")
+        html_to_docx.support.ran(SUITE, 308)
+    }
+}
+
+test "heading-styles:329 Heading Styles Generation Deep merge configuration should merge partial configuration with defaults" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"fontSize":60}}]"#)?
+        let heading1_section = section(styles_xml, "Heading1")?
+        assert heading1_section.contains("<w:sz w:val=\"60\" />")
+        assert heading1_section.contains("<w:b />")
+        assert heading1_section.contains("<w:keepLines />")
+        assert heading1_section.contains("<w:keepNext />")
+        html_to_docx.support.ran(SUITE, 329)
+    }
+}
+
+test "heading-styles:353 Heading Styles Generation Deep merge configuration should preserve unmodified headings with defaults" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"fontSize":60}}]"#)?
+        let heading2_section = section(styles_xml, "Heading2")?
+        assert heading2_section.contains("<w:sz w:val=\"36\" />")
+        assert heading2_section.contains("w:before=\"360\"")
+        assert heading2_section.contains("w:after=\"80\"")
+        html_to_docx.support.ran(SUITE, 353)
+    }
+}
+
+test "heading-styles:377 Heading Styles Generation XML structure and validity should generate valid XML structure" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        assert styles_xml.contains("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+        assert styles_xml.contains("<w:styles")
+        assert styles_xml.contains("</w:styles>")
+        assert styles_xml.contains("xmlns:w=")
+        assert styles_xml.contains("xmlns:r=")
+        html_to_docx.support.ran(SUITE, 377)
+    }
+}
+
+test "heading-styles:391 Heading Styles Generation XML structure and validity should include proper style hierarchy elements" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        assert styles_xml.contains("<w:basedOn w:val=\"Normal\" />")
+        assert styles_xml.contains("<w:next w:val=\"Normal\" />")
+        assert styles_xml.contains("<w:uiPriority w:val=\"9\" />")
+        assert styles_xml.contains("<w:qFormat />")
+        html_to_docx.support.ran(SUITE, 391)
+    }
+}
+
+test "heading-styles:402 Heading Styles Generation XML structure and validity should include semiHidden for H3-H6" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        let heading3_section = section(styles_xml, "Heading3")?
+        assert heading3_section.contains("<w:semiHidden />")
+        let heading1_section = section(styles_xml, "Heading1")?
+        assert !heading1_section.contains("<w:semiHidden />")
+        html_to_docx.support.ran(SUITE, 402)
+    }
+}
+
+test "heading-styles:417 Heading Styles Generation XML structure and validity should include unhideWhenUsed for H2-H6" {
+    provide { std.sys.Host } {
+        let styles_xml = styles("[]")?
+        let heading2_section = section(styles_xml, "Heading2")?
+        assert heading2_section.contains("<w:unhideWhenUsed />")
+        let heading1_section = section(styles_xml, "Heading1")?
+        assert !heading1_section.contains("<w:unhideWhenUsed />")
+        html_to_docx.support.ran(SUITE, 417)
+    }
+}
+
+test "heading-styles:434 Heading Styles Generation Font handling and XML escaping should escape special characters in font names" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"font":"Times & New Roman","fontSize":48,"bold":true,"spacing":{"before":480,"after":0},"keepLines":true,"keepNext":true,"outlineLevel":0}}]"#)?
+        assert styles_xml.contains("Times &amp; New Roman")
+        assert !styles_xml.contains("w:ascii=\"Times & New Roman\"")
+        html_to_docx.support.ran(SUITE, 434)
+    }
+}
+
+test "heading-styles:450 Heading Styles Generation Font handling and XML escaping should prevent XML injection in font names" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading2":{"font":"\"><malicious>","fontSize":36,"bold":true,"spacing":{"before":360,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":1}}]"#)?
+        assert styles_xml.contains("&quot;&gt;&lt;malicious&gt;")
+        assert !styles_xml.contains("\"><malicious>")
+        html_to_docx.support.ran(SUITE, 450)
+    }
+}
+
+test "heading-styles:466 Heading Styles Generation Font handling and XML escaping should render font tag even when font matches default document font" {
+    provide { std.sys.Host } {
+        let default_font = "Calibri"
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading3":{"font":"Calibri","fontSize":28,"bold":true,"spacing":{"before":280,"after":80},"keepLines":true,"keepNext":true,"outlineLevel":2}}]"#)?
+        let _ = default_font
+        let heading3_section = section(styles_xml, "Heading3")?
+        assert heading3_section.contains("<w:rFonts")
+        assert heading3_section.contains("w:ascii=\"Calibri\"")
+        html_to_docx.support.ran(SUITE, 466)
+    }
+}
+
+test "heading-styles:490 Heading Styles Generation Keep properties should disable keepLines when set to false" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading4":{"font":"Times New Roman","fontSize":24,"bold":true,"spacing":{"before":240,"after":40},"keepLines":false,"keepNext":true,"outlineLevel":3}}]"#)?
+        let heading4_section = section(styles_xml, "Heading4")?
+        assert !heading4_section.contains("<w:keepLines />")
+        html_to_docx.support.ran(SUITE, 490)
+    }
+}
+
+test "heading-styles:508 Heading Styles Generation Keep properties should disable keepNext when set to false" {
+    provide { std.sys.Host } {
+        let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading5":{"font":"Times New Roman","fontSize":22,"bold":true,"spacing":{"before":220,"after":40},"keepLines":true,"keepNext":false,"outlineLevel":4}}]"#)?
+        let heading5_section = section(styles_xml, "Heading5")?
+        assert !heading5_section.contains("<w:keepNext />")
+        html_to_docx.support.ran(SUITE, 508)
+    }
+}

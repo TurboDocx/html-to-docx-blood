@@ -1,0 +1,137 @@
+/// Ported from reference/tests/table-fixed-layout.test.js.
+namespace html_to_docx.table_fixed_layout
+
+priv const SUITE: str = "table-fixed-layout"
+
+priv const EMU_PER_PX: f64 = 9525.0
+
+// The engine's default page: Letter, less its 1800-twip margins = 8640 twips.
+priv const TEXT_WIDTH: f64 = 8640.0
+
+priv fn document_xml(body: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: html_to_docx.support.json(r#"{"$undefined": true}"#)?,
+        options: html_to_docx.support.json(r#"{"browserLayout": true}"#)?,
+    }
+    let docx = html_to_docx.support.convert(SUITE, input)?
+    docx.document()?
+}
+
+priv fn number(s: str) -> f64 fails { html_to_docx.support.Problem } {
+    std.num.parse_f64(s) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $s" } }
+}
+
+/// `gridOf(xml)`.
+priv fn grid_of(xml: str) -> Vec<f64> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r#"<w:gridCol w:w="([\d.]+)""#, 1)?.map { w => number(w)? }
+}
+
+/// Each row's cells, as their declared widths in twips.
+priv fn cell_widths_of(xml: str) -> Vec<Vec<Option<f64>>> fails { html_to_docx.support.Problem } {
+    let rows: Vec<Vec<Option<f64>>> = []
+    for row in html_to_docx.support.matches(xml, r"<w:tr>[\s\S]*?</w:tr>")? {
+        let cells: Vec<Option<f64>> = []
+        for cell in html_to_docx.support.matches(row, r"<w:tc>[\s\S]*?</w:tc>")? {
+            let width = match html_to_docx.support.capture(cell, r#"<w:tcW w:w="([\d.]+)""#, 1)? {
+                .Some(w) => std.Option.Some<f64>(number(w)?),
+                .None => std.Option.None<f64>,
+            }
+            cells.push(width)
+        }
+        rows.push(cells)
+    }
+    rows
+}
+
+priv fn close(actual: f64, expected: f64, digits: u64) -> bool {
+    let tolerance = if digits == 0 { 0.5 } else { 0.05 }
+    let diff = actual - expected
+    let magnitude = if diff < 0.0 { -diff } else { diff }
+    magnitude < tolerance
+}
+
+test "table-fixed-layout:38 lays the table out fixed" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<table style=\"width: 100%; table-layout: fixed\"><tr><td>A</td><td>B</td></tr></table>")?
+        assert xml.contains("<w:tblLayout w:type=\"fixed\"/>")
+        html_to_docx.support.ran(SUITE, 38)
+    }
+}
+
+test "table-fixed-layout:46 leaves a table that does not ask for it to Word" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<table style=\"width: 100%\"><tr><td>A</td><td>B</td></tr></table>")?
+        assert !xml.contains("<w:tblLayout")
+        html_to_docx.support.ran(SUITE, 46)
+    }
+}
+
+test "table-fixed-layout:54 builds its grid from its columns, and gives each cell its column" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<table style=\"width: 100%; table-layout: fixed\"><colgroup><col style=\"width: 25%\"><col style=\"width: 75%\"></colgroup><tr><td>A</td><td>B</td></tr></table>")?
+        assert grid_of(xml)? == [TEXT_WIDTH / 4.0, (TEXT_WIDTH * 3.0) / 4.0]
+        let rows = cell_widths_of(xml)?
+        assert rows.len() == 1
+        assert rows[0] == [.Some(TEXT_WIDTH / 4.0), .Some((TEXT_WIDTH * 3.0) / 4.0)]
+        html_to_docx.support.ran(SUITE, 54)
+    }
+}
+
+test "table-fixed-layout:65 reads a column set in pixels" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<table style=\"width: 100%; table-layout: fixed\"><colgroup><col style=\"width: 100px\"><col></colgroup><tr><td>A</td><td>B</td></tr></table>")?
+        // 100px is 1500 twips; the column with no width takes the rest.
+        assert grid_of(xml)? == [1500.0, TEXT_WIDTH - 1500.0]
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "table-fixed-layout:76 gives a merged cell every column it spans, and the cells below theirs" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<table style=\"width: 100%; table-layout: fixed\"><colgroup><col style=\"width: 20%\"><col style=\"width: 30%\"><col style=\"width: 50%\"></colgroup><tr><td colspan=\"2\">AB</td><td>C</td></tr><tr><td>A</td><td>B</td><td>C</td></tr></table>")?
+        let rows = cell_widths_of(xml)?
+        assert rows.len() == 2
+        assert rows[0] == [.Some(TEXT_WIDTH / 2.0), .Some(TEXT_WIDTH / 2.0)]
+        assert rows[1] == [.Some(TEXT_WIDTH / 5.0), .Some((TEXT_WIDTH * 3.0) / 10.0), .Some(TEXT_WIDTH / 2.0)]
+        html_to_docx.support.ran(SUITE, 76)
+    }
+}
+
+test "table-fixed-layout:90 skips the column a cell above still covers" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<table style=\"width: 100%; table-layout: fixed\"><colgroup><col style=\"width: 20%\"><col style=\"width: 30%\"><col style=\"width: 50%\"></colgroup><tr><td rowspan=\"2\">A</td><td>B</td><td>C</td></tr><tr><td>B</td><td>C</td></tr></table>")?
+        let rows = cell_widths_of(xml)?
+        if rows.len() < 2 { fail html_to_docx.support.Problem { message: "no second row" } }
+        let second = rows[1]
+        // The covered cell carries the column it continues; the two real ones theirs.
+        let last_two = [second[second.len() - 2].clone(), second[second.len() - 1].clone()]
+        assert last_two == [.Some((TEXT_WIDTH * 3.0) / 10.0), .Some(TEXT_WIDTH / 2.0)]
+        html_to_docx.support.ran(SUITE, 90)
+    }
+}
+
+test "table-fixed-layout:103 splits a table with no columns evenly, by its first row" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<table style=\"width: 100%; table-layout: fixed\"><tr><td>A</td><td>B</td><td>C</td></tr></table>")?
+        let rows = cell_widths_of(xml)?
+        assert rows.len() == 1
+        assert rows[0] == [.Some(TEXT_WIDTH / 3.0), .Some(TEXT_WIDTH / 3.0), .Some(TEXT_WIDTH / 3.0)]
+        html_to_docx.support.ran(SUITE, 103)
+    }
+}
+
+test "table-fixed-layout:112 caps a picture to its own column's content, not an even share" {
+    provide { std.sys.Host } {
+        let pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+        let body = "<table style=\"width: 100%; table-layout: fixed\"><colgroup><col style=\"width: 25%\"><col style=\"width: 75%\"></colgroup><tr><td style=\"padding: 0\"><img src=\"$pixel\" width=\"900\" height=\"300\"></td><td>B</td></tr></table>"
+        let xml = document_xml(body)?
+        let cx = match html_to_docx.support.capture(xml, r#"<wp:extent cx="(\d+)""#, 1)? {
+            .Some(x) => x,
+            .None => fail html_to_docx.support.Problem { message: "no extent" },
+        }
+        let width = number(cx)? / EMU_PER_PX
+        assert close(width, TEXT_WIDTH / 4.0 / 15.0, 0)
+        html_to_docx.support.ran(SUITE, 112)
+    }
+}

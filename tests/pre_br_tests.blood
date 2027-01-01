@@ -1,0 +1,52 @@
+/// Ported from reference/tests/pre-br.test.js.
+namespace html_to_docx.pre_br
+
+priv const SUITE: str = "pre-br"
+
+/// `xml.replaceAll(/>\s+</g, '><')`.
+priv fn compact(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let out = ""
+    let at = 0u64
+    for found in html_to_docx.support.matches(xml, r">\s+<")? {
+        let gap = xml.find_from(found, at) catch { _ => continue }
+        out.push(xml[at..gap])
+        out.push("><")
+        at = gap + found.len()
+    }
+    out.push(xml[at..xml.len()])
+    out
+}
+
+test "pre-br:11 <br> inside <pre> wraps the line break in a run" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.Input {
+            html: html_to_docx.support.text_value("<pre><code>a<br>b</code></pre>"),
+            header: html_to_docx.support.json("{}")?,
+            options: .Null,
+            footer: .Null,
+        }
+        let d = html_to_docx.support.convert(SUITE, input)?
+        let xml = d.document()?
+        assert html_to_docx.support.is_match(xml, r#"<w:br w:type="textWrapping"/>"#)?
+        assert !(html_to_docx.support.is_match(xml, r"</w:r>\s*<w:br ")?)
+        html_to_docx.support.ran(SUITE, 11)
+    }
+}
+
+test "pre-br:23 wraps the line break in a run inside %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "<p><strong>a<br>b</strong></p>",
+            "<p><em><br></em></p>",
+            "<table><tr><td><code>a<br>b</code></td></tr></table>",
+        ]
+        for html in rows.clone() {
+            let input = html_to_docx.support.html(html)
+            let d = html_to_docx.support.convert(SUITE, input)?
+            let compact_xml = compact(d.document()?)?
+            assert html_to_docx.support.count(compact_xml, r"<w:br ")? == 1
+            assert compact_xml.contains("<w:r><w:br w:type=\"textWrapping\"/></w:r>")
+        }
+        html_to_docx.support.ran(SUITE, 23, rows.len())
+    }
+}

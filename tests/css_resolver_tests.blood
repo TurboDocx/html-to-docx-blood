@@ -1,0 +1,1001 @@
+/// Ported from reference/tests/css-resolver.test.js.
+namespace html_to_docx.css_resolver
+
+priv const SUITE: str = "css-resolver"
+
+// ---------------------------------------------------------------- vnodes
+
+priv fn vnode_of(v: std.json.Value) -> Option<std.json.Value> {
+    match v.get_view("$$vnode") {
+        .Some(n) => .Some(n.to_owned()),
+        .None => if v.get_view("tagName").is_some() { .Some(v.clone()) } else { .None },
+    }
+}
+
+priv fn tag_name(n: std.json.Value) -> Option<str> {
+    match n.get_view("tagName") {
+        .Some(t) => t.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn push_children(node: std.json.Value, mut queue: Vec<std.json.Value>) {
+    match node.get_view("children") {
+        .Some(ch) => {
+            let kids = ch.to_owned()
+            if kids.is_array() {
+                for i in 0..kids.len() {
+                    match kids.at_view(i) { .Some(x) => queue.push(x.to_owned()), .None => {} }
+                }
+            }
+        }
+        .None => {}
+    }
+}
+
+/// `findNode(vtree, tagName)`: breadth first.
+priv fn find_node(vtree: std.json.Value, tag: str) -> Option<std.json.Value> {
+    let queue: Vec<std.json.Value> = []
+    if vtree.is_array() {
+        for i in 0..vtree.len() {
+            match vtree.at_view(i) { .Some(x) => queue.push(x.to_owned()), .None => {} }
+        }
+    } else {
+        queue.push(vtree.clone())
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let item = queue[at].clone()
+        at += 1
+        match vnode_of(item) {
+            .Some(node) => {
+                if tag_name(node.clone()) == .Some(tag.clone()) { return .Some(node) }
+                push_children(node, mut queue)
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// `collectTagNames(vtree)`.
+priv fn collect_tag_names(vtree: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    let queue: Vec<std.json.Value> = []
+    if vtree.is_array() {
+        for i in 0..vtree.len() {
+            match vtree.at_view(i) { .Some(x) => queue.push(x.to_owned()), .None => {} }
+        }
+    } else {
+        queue.push(vtree.clone())
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let item = queue[at].clone()
+        at += 1
+        match vnode_of(item) {
+            .Some(node) => {
+                match tag_name(node.clone()) { .Some(t) => names.push(t), .None => {} }
+                push_children(node, mut queue)
+            }
+            .None => {}
+        }
+    }
+    names
+}
+
+priv fn empty_object() -> std.json.Value {
+    let b = std.json.object()
+    b.finish()
+}
+
+/// `styleOf(node)`: the node's style object, or `{}`.
+priv fn style_of(node: Option<std.json.Value>) -> std.json.Value {
+    match node {
+        .Some(n) => match n.get_view("properties") {
+            .Some(p) => match p.get_view("style") {
+                .Some(s) => s.to_owned(),
+                .None => empty_object(),
+            },
+            .None => empty_object(),
+        },
+        .None => empty_object(),
+    }
+}
+
+priv fn style_str(style: std.json.Value, key: str) -> Option<str> {
+    match style.get_view(key) {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn style_has(style: std.json.Value, key: str) -> bool {
+    style.get_view(key) is .Some(_)
+}
+
+priv fn assert_style_eq(style: std.json.Value, expected: Vec<(str, str)>) {
+    assert style.len() == expected.len()
+    for pair in expected {
+        assert style_str(style, pair.0.clone()) == .Some(pair.1.clone())
+    }
+}
+
+priv fn style_values_joined(style: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    match style {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                match values[i].as_str() { .Some(s) => parts.push(s), .None => {} }
+            }
+        }
+        _ => {}
+    }
+    std.text.join(parts, " ")
+}
+
+// ---------------------------------------------------------------- calls
+
+priv fn parse_ok(css: Option<str>, html: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let opts = std.json.object()
+    match css {
+        .Some(c) => opts.push("css", html_to_docx.support.text_value(c)),
+        .None => {}
+    }
+    let options = opts.finish()
+    let args = "[${std.json.encode(options)},${std.json.encode(html)}]"
+    let c = html_to_docx.support.call(SUITE, "helpers/html-parser.default()", args)?
+    assert c.throws.is_none()
+    c.out
+}
+
+/// `styleWith({ css, html, tagName })`.
+priv fn style_with(css: str, html: str, tag: str = "p") -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let vtree = parse_ok(.Some(css.clone()), html)?
+    style_of(find_node(vtree, tag))
+}
+
+// ---------------------------------------------------------------- htmlparser2 DOM
+
+/// The children of a parseDocument result (a root object), or a children array as it is.
+priv fn dom_children(dom: std.json.Value) -> std.json.Value {
+    if dom.is_array() { return dom.clone() }
+    match dom.get_view("children") {
+        .Some(c) => c.to_owned(),
+        .None => {
+            let items = std.buf.new<std.json.Value>()
+            std.json.Value.List { items }
+        },
+    }
+}
+
+priv fn dom_first(dom: std.json.Value) -> Option<std.json.Value> {
+    let list = dom_children(dom)
+    match list.at_view(0) {
+        .Some(x) => .Some(x.to_owned()),
+        .None => .None,
+    }
+}
+
+/// `selectAll(name, dom)`: every descendant element with this tag name.
+priv fn dom_all(dom: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let queue: Vec<std.json.Value> = []
+    let top = dom_children(dom)
+    for i in 0..top.len() {
+        match top.at_view(i) { .Some(x) => queue.push(x.to_owned()), .None => {} }
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let node = queue[at].clone()
+        at += 1
+        let node_name = match node.get_view("name") { .Some(n) => n.as_str() ?? "", .None => "" }
+        if node_name == name { out.push(node.clone()) }
+        let kids = dom_children(node)
+        if kids.is_array() {
+            for i in 0..kids.len() {
+                match kids.at_view(i) { .Some(x) => queue.push(x.to_owned()), .None => {} }
+            }
+        }
+    }
+    out
+}
+
+/// `dom[0].attribs.style` (`selectAll('p', dom)[0]` for a root).
+priv fn dom_first_style(dom: std.json.Value) -> str {
+    match dom_first(dom) {
+        .Some(node) => match node.get_view("attribs") {
+            .Some(a) => match a.get_view("style") {
+                .Some(s) => s.as_str() ?? "",
+                .None => "",
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn p_dom(attribs: str) -> str {
+    let before = r#"[{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"data":"t","type":"text"}],"name":"p","attribs":"#
+    let after = r#","type":"tag"}]"#
+    let out = before.clone()
+    out.push(attribs)
+    out.push(after)
+    out
+}
+
+priv fn root_p_class_brand() -> str {
+    r#"{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"data":"hi","type":"text"}],"name":"p","attribs":{"class":"brand"},"type":"tag"}],"type":"root"}"#
+}
+
+priv fn root_style_and_p() -> str {
+    r#"{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"data":"p{color:red}","type":"text"}],"name":"style","attribs":{},"type":"style"},{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"data":"hi","type":"text"}],"name":"p","attribs":{},"type":"tag"}],"type":"root"}"#
+}
+
+priv fn html_dom() -> str {
+    r#"[{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"children":[{"startIndex":null,"endIndex":null,"data":"t","type":"text"}],"name":"p","attribs":{},"type":"tag"}],"name":"body","attribs":{},"type":"tag"}],"name":"html","attribs":{},"type":"tag"}]"#
+}
+
+priv fn after_dom(c: html_to_docx.support.Called, original: std.json.Value) -> std.json.Value fails { html_to_docx.support.Problem } {
+    if c.after.is_null() { return original.clone() }
+    let first = c.after.at(0) catch { _ => fail html_to_docx.support.Problem { message: "no after arguments" } }
+    match first.get_view("dom") {
+        .Some(d) => d.to_owned(),
+        .None => fail html_to_docx.support.Problem { message: "no dom after the call" },
+    }
+}
+
+/// `applyStylesheet({ dom, css })`, returning the DOM after it ran.
+priv fn apply_style(dom_json: str, css: str) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let original = html_to_docx.support.json(dom_json)?
+    let args = "[{\"dom\":${dom_json},\"css\":${std.json.encode(css)}}]"
+    let c = html_to_docx.support.call(SUITE, "helpers/css-resolver.applyStylesheet", args)?
+    assert c.throws.is_none()
+    after_dom(c, original)?
+}
+
+priv struct Extracted { pub css: str, pub dom: std.json.Value }
+
+/// `extractAndStripStyleTags({ dom })`.
+priv fn extract_style(dom_json: str) -> Extracted needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let original = html_to_docx.support.json(dom_json)?
+    let args = "[{\"dom\":${dom_json}}]"
+    let c = html_to_docx.support.call(SUITE, "helpers/css-resolver.extractAndStripStyleTags", args)?
+    assert c.throws.is_none()
+    Extracted { css: c.out.as_str() ?? "", dom: after_dom(c, original)? }
+}
+
+// ---------------------------------------------------------------- tests
+
+test "css-resolver:55 CSS resolver - selector support via convertHTML type selector applies to matching element" {
+    provide { std.sys.Host } {
+        let style = style_with("p { color: red; }", "<p>hello</p>")?
+        assert style_str(style, "color") == .Some("red")
+        html_to_docx.support.ran(SUITE, 55)
+    }
+}
+
+test "css-resolver:60 CSS resolver - selector support via convertHTML class selector applies to matching element" {
+    provide { std.sys.Host } {
+        let style = style_with(".brand { color: blue; }", r#"<p class="brand">hi</p>"#)?
+        assert style_str(style, "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 60)
+    }
+}
+
+test "css-resolver:65 CSS resolver - selector support via convertHTML id selector applies to matching element" {
+    provide { std.sys.Host } {
+        let style = style_with("#lead { color: green; }", r#"<p id="lead">hi</p>"#)?
+        assert style_str(style, "color") == .Some("green")
+        html_to_docx.support.ran(SUITE, 65)
+    }
+}
+
+test "css-resolver:70 CSS resolver - selector support via convertHTML descendant selector applies only to nested match" {
+    provide { std.sys.Host } {
+        let vtree = parse_ok(.Some("div span { color: orange; }"), "<div><span>in</span></div><span>out</span>")?
+        let div = find_node(vtree, "div")
+        let inner: Option<std.json.Value> = match div {
+            .Some(d) => find_node(d, "span"),
+            .None => .None,
+        }
+        assert style_str(style_of(inner), "color") == .Some("orange")
+        html_to_docx.support.ran(SUITE, 70)
+    }
+}
+
+test "css-resolver:80 CSS resolver - selector support via convertHTML grouped selectors apply to all listed elements" {
+    provide { std.sys.Host } {
+        let vtree = parse_ok(.Some("h1, h2 { text-align: center; }"), "<h1>a</h1><h2>b</h2>")?
+        assert style_str(style_of(find_node(vtree.clone(), "h1")), "text-align") == .Some("center")
+        assert style_str(style_of(find_node(vtree, "h2")), "text-align") == .Some("center")
+        html_to_docx.support.ran(SUITE, 80)
+    }
+}
+
+test "css-resolver:86 CSS resolver - selector support via convertHTML no css and no <style> leaves elements untouched" {
+    provide { std.sys.Host } {
+        let vtree = parse_ok(.None, "<p>hi</p>")?
+        assert_style_eq(style_of(find_node(vtree, "p")), [])
+        html_to_docx.support.ran(SUITE, 86)
+    }
+}
+
+test "css-resolver:93 CSS resolver - cascade and specificity higher specificity wins regardless of source order" {
+    provide { std.sys.Host } {
+        let css = ".brand { color: red; } p { color: blue; }"
+        let vtree = parse_ok(.Some(css.clone()), r#"<p class="brand">x</p>"#)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("red")
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}
+
+test "css-resolver:100 CSS resolver - cascade and specificity id beats class for the same property" {
+    provide { std.sys.Host } {
+        let css = "#x { color: green; } .brand { color: red; }"
+        let vtree = parse_ok(.Some(css.clone()), r#"<p id="x" class="brand">x</p>"#)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("green")
+        html_to_docx.support.ran(SUITE, 100)
+    }
+}
+
+test "css-resolver:106 CSS resolver - cascade and specificity equal specificity resolves by later source order" {
+    provide { std.sys.Host } {
+        let css = ".a { color: red; } .b { color: blue; }"
+        let vtree = parse_ok(.Some(css.clone()), r#"<p class="a b">x</p>"#)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 106)
+    }
+}
+
+test "css-resolver:112 CSS resolver - cascade and specificity inline style wins over a matching stylesheet rule" {
+    provide { std.sys.Host } {
+        let css = "p { color: red; }"
+        let vtree = parse_ok(.Some(css.clone()), r#"<p style="color: purple;">x</p>"#)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("purple")
+        html_to_docx.support.ran(SUITE, 112)
+    }
+}
+
+test "css-resolver:118 CSS resolver - cascade and specificity stylesheet fills properties the inline style does not set" {
+    provide { std.sys.Host } {
+        let css = "p { color: red; text-align: center; }"
+        let vtree = parse_ok(.Some(css.clone()), r#"<p style="color: purple;">x</p>"#)?
+        let style = style_of(find_node(vtree, "p"))
+        assert style_str(style, "color") == .Some("purple")
+        assert style_str(style, "text-align") == .Some("center")
+        html_to_docx.support.ran(SUITE, 118)
+    }
+}
+
+test "css-resolver:128 CSS resolver - embedded <style> tags <style> rules are applied to the document body" {
+    provide { std.sys.Host } {
+        let html = "<style>p { color: teal; }</style><p>hi</p>"
+        let vtree = parse_ok(.Some(""), html)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("teal")
+        html_to_docx.support.ran(SUITE, 128)
+    }
+}
+
+test "css-resolver:134 CSS resolver - embedded <style> tags <style> element is stripped so its text does not leak as content" {
+    provide { std.sys.Host } {
+        let html = "<style>p { color: teal; }</style><p>hi</p>"
+        let vtree = parse_ok(.Some(""), html)?
+        assert !collect_tag_names(vtree).contains("style")
+        html_to_docx.support.ran(SUITE, 134)
+    }
+}
+
+test "css-resolver:140 CSS resolver - embedded <style> tags attached css and <style> combine; <style> wins ties by source order" {
+    provide { std.sys.Host } {
+        let html = "<style>p { color: blue; }</style><p>hi</p>"
+        let vtree = parse_ok(.Some("p { color: red; }"), html)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 140)
+    }
+}
+
+test "css-resolver:149 CSS resolver - robustness malformed css does not throw and valid rules still apply" {
+    provide { std.sys.Host } {
+        let css = "p { color: red; background } .brand { color: blue; }"
+        let vtree = parse_ok(.Some(css.clone()), r#"<p>a</p><span class="brand">b</span>"#)?
+        assert style_str(style_of(find_node(vtree.clone(), "p")), "color") == .Some("red")
+        assert style_str(style_of(find_node(vtree, "span")), "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 149)
+    }
+}
+
+test "css-resolver:161 CSS resolver - robustness an unparseable selector is skipped and other rules still apply" {
+    provide { std.sys.Host } {
+        let css = ":::garbage { color: red; } p { color: green; }"
+        let vtree = parse_ok(.Some(css.clone()), "<p>a</p>")?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("green")
+        html_to_docx.support.ran(SUITE, 161)
+    }
+}
+
+test "css-resolver:170 CSS resolver - robustness empty css string is a no-op" {
+    provide { std.sys.Host } {
+        let vtree = parse_ok(.Some(""), "<p>hi</p>")?
+        assert_style_eq(style_of(find_node(vtree, "p")), [])
+        html_to_docx.support.ran(SUITE, 170)
+    }
+}
+
+test "css-resolver:175 CSS resolver - robustness @media (and other at-rules) are ignored, not applied unconditionally" {
+    provide { std.sys.Host } {
+        let css = "@media print { p { color: red; } }"
+        let vtree = parse_ok(.Some(css.clone()), "<p>x</p>")?
+        let style = style_of(find_node(vtree, "p"))
+        assert style_str(style, "color") == .None
+        html_to_docx.support.ran(SUITE, 175)
+    }
+}
+
+test "css-resolver:183 CSS resolver - robustness a top-level rule still applies when an at-rule precedes it" {
+    provide { std.sys.Host } {
+        let css = "@media print { p { color: red; } } p { color: blue; }"
+        let vtree = parse_ok(.Some(css.clone()), "<p>x</p>")?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 183)
+    }
+}
+
+test "css-resolver:191 CSS resolver - functional pseudo-class specificity :where() has no specificity, so a type selector before it wins" {
+    provide { std.sys.Host } {
+        let vtree = parse_ok(.Some("p { color: blue; } :where(p) { color: red; }"), "<p>x</p>")?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 191)
+    }
+}
+
+test "css-resolver:196 CSS resolver - functional pseudo-class specificity a class named where still counts as a class" {
+    provide { std.sys.Host } {
+        let vtree = parse_ok(.Some(".where { color: blue; } p { color: red; }"), r#"<p class="where">x</p>"#)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 196)
+    }
+}
+
+test "css-resolver:204 CSS resolver - functional pseudo-class specificity a functional pseudo-class argument does not inflate specificity" {
+    provide { std.sys.Host } {
+        let css = "p.a { color: blue; } :where(p) { color: red; }"
+        let vtree = parse_ok(.Some(css.clone()), r#"<p class="a">x</p>"#)?
+        assert style_str(style_of(find_node(vtree, "p")), "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 204)
+    }
+}
+
+test "css-resolver:214 CSS resolver - module API (applyStylesheet / extractAndStripStyleTags) applyStylesheet mutates matched node style attribute" {
+    provide { std.sys.Host } {
+        let dom = apply_style(root_p_class_brand(), ".brand { color: red; }")?
+        let ps = dom_all(dom, "p")
+        assert ps.len() == 1
+        let found = match ps[0].get_view("attribs") {
+            .Some(a) => match a.get_view("style") { .Some(s) => s.as_str() ?? "", .None => "" },
+            .None => "",
+        }
+        assert found.contains("color: red")
+        html_to_docx.support.ran(SUITE, 214)
+    }
+}
+
+test "css-resolver:221 CSS resolver - module API (applyStylesheet / extractAndStripStyleTags) extractAndStripStyleTags returns css text and removes the node" {
+    provide { std.sys.Host } {
+        let result = extract_style(root_style_and_p())?
+        assert result.css.contains("color:red")
+        assert dom_all(result.dom, "style").len() == 0
+        html_to_docx.support.ran(SUITE, 221)
+    }
+}
+
+test "css-resolver:239 CSS resolver - what a stylesheet may hold a <style media=print> applies only when it is CSS for the screen" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, Option<str>)> = [
+            (r#"media="print""#, .None),
+            (r#"type="text/x-template""#, .None),
+            (r#"media="screen""#, .Some("red")),
+            (r#"media="all" type="text/css""#, .Some("red")),
+            ("", .Some("red")),
+        ]
+        for row in rows {
+            let html = "<style ${row.0}>p { color: red; }</style><p>t</p>"
+            let vtree = parse_ok(.Some(""), html)?
+            let style = style_of(find_node(vtree, "p"))
+            assert style_str(style, "color") == row.1
+        }
+        html_to_docx.support.ran(SUITE, 239, rows.len())
+    }
+}
+
+test "css-resolver:245 CSS resolver - what a stylesheet may hold a <style> that does not apply is still left out of the text" {
+    provide { std.sys.Host } {
+        let vtree = parse_ok(.Some(""), r#"<style media="print">p {}</style><p>t</p>"#)?
+        assert find_node(vtree, "style").is_none()
+        html_to_docx.support.ran(SUITE, 245)
+    }
+}
+
+test "css-resolver:250 CSS resolver - what a stylesheet may hold property names are read in any case" {
+    provide { std.sys.Host } {
+        let style = style_with("p { COLOR: red; }", "<p>t</p>")?
+        assert style_str(style, "color") == .Some("red")
+        html_to_docx.support.ran(SUITE, 250)
+    }
+}
+
+test "css-resolver:257 CSS resolver - what a stylesheet may hold a value nested too deep does not stop the conversion" {
+    provide { std.sys.Host } {
+        let deep = std.text.repeat("(", 5000)
+        let close = std.text.repeat(")", 5000)
+        let nots = std.text.repeat(":not(", 5000)
+        let rows: Vec<str> = [
+            "p { width: ${deep}1px${close}; }",
+            "${nots}p${close} { color: red; }",
+        ]
+        for css in rows {
+            let _ = parse_ok(.Some(css.clone()), "<p>t</p>")?
+        }
+        html_to_docx.support.ran(SUITE, 257, rows.len())
+    }
+}
+
+test "css-resolver:261 CSS resolver - what a stylesheet may hold a property set by many rules is kept once" {
+    provide { std.sys.Host } {
+        let dom = apply_style(p_dom("{}"), "p { color: red; margin: 0; } p { color: blue; }")?
+        assert dom_first_style(dom) == "margin: 0; color: blue; "
+        html_to_docx.support.ran(SUITE, 261)
+    }
+}
+
+test "css-resolver:280 CSS resolver - values the library cannot read color: inherit is dropped and an earlier color stays" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["inherit", "currentColor", "banana", "rgb(1 2)", "hsl(none 50% 40%)", "#12345", "var(--brand)"]
+        for value in rows {
+            let style = style_with("p { color: #ff0000; } .a { color: $value; }", r#"<p class="a">t</p>"#)?
+            assert style_str(style, "color") == .Some("#ff0000")
+        }
+        html_to_docx.support.ran(SUITE, 280, rows.len())
+    }
+}
+
+test "css-resolver:293 CSS resolver - values the library cannot read background: url(a.png) is dropped" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("background", "url(a.png)"),
+            ("background-color", "var(--bg)"),
+            ("font-size", "calc(1rem + 2px)"),
+            ("font-size", "inherit"),
+            ("font-family", "var(--font)"),
+            ("--brand", "#ff0000"),
+        ]
+        for row in rows {
+            let style = style_with("p { ${row.0}: ${row.1}; }", r#"<p class="a">t</p>"#)?
+            assert_style_eq(style, [])
+        }
+        html_to_docx.support.ran(SUITE, 293, rows.len())
+    }
+}
+
+test "css-resolver:302 CSS resolver - values the library cannot read color: RED is kept" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("color", "RED"),
+            ("color", "#036"),
+            ("background", "transparent"),
+            ("font-size", "1.5em"),
+        ]
+        for row in rows {
+            let style = style_with("p { ${row.0}: ${row.1}; }", r#"<p class="a">t</p>"#)?
+            assert style_str(style, row.0.clone()) == .Some(row.1.clone())
+        }
+        html_to_docx.support.ran(SUITE, 302, rows.len())
+    }
+}
+
+test "css-resolver:320 CSS resolver - values the library cannot read the color rgb(255,0,0) is written as #ff0000, as it looks on paper" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("rgb(255,0,0)", "#ff0000"),
+            ("rgb(255 0 0)", "#ff0000"),
+            ("rgb(100% 0% 0% / 100%)", "#ff0000"),
+            ("rgb(999, 0, 0)", "#ff0000"),
+            ("hsl(120,100%,50%)", "#00ff00"),
+            ("hsla(120deg 100% 50% / 1)", "#00ff00"),
+            ("rgba(255,255,255,.9)", "#ffffff"),
+            ("rgba(0,0,0,.05)", "#f2f2f2"),
+            ("#00000080", "#7f7f7f"),
+            ("#f00f", "#ff0000"),
+            ("#0000", "transparent"),
+            ("Transparent", "transparent"),
+            ("rgba(0,0,0,0)", "transparent"),
+        ]
+        for row in rows {
+            let style = style_with("p { color: ${row.0}; background-color: ${row.0} }", r#"<p class="a">t</p>"#)?
+            assert_style_eq(style, [("color", row.1.clone()), ("background-color", row.1.clone())])
+        }
+        html_to_docx.support.ran(SUITE, 320, rows.len())
+    }
+}
+
+test "css-resolver:327 CSS resolver - values the library cannot read of a background, only the color is written" {
+    provide { std.sys.Host } {
+        let long = std.text.repeat("a", 5000)
+        let css = "p { background: url(\"${long}\") no-repeat center / auto #036 }"
+        let style = style_with(css, r#"<p class="a">t</p>"#)?
+        assert_style_eq(style, [("background", "#036")])
+        html_to_docx.support.ran(SUITE, 327)
+    }
+}
+
+test "css-resolver:370 CSS resolver - values the library cannot read a light color is dropped with the background of its own rule" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("its own rule", ".a { background: var(--b); color: #fff }", r#"<p class="a">t</p>"#),
+            ("a gradient", ".a { background: linear-gradient(red, blue); color: white }", r#"<p class="a">t</p>"#),
+            ("another rule", ".a { color: #fff } .b { background-color: rgba(var(--b), 1) !important }", r#"<p class="a b">t</p>"#),
+            ("an element around it", ".b { background: var(--b) } p { color: #fff }", r#"<div class="b"><p>t</p></div>"#),
+            ("an !important color", ".a { background: var(--b); color: #fff !important }", r#"<p class="a">t</p>"#),
+            ("a paragraph in a dark <li>", "li { background: #036 } p { color: #fff }", "<ul><li><p>t</p></li></ul>"),
+            ("a cyan text", ".a { background: var(--b); color: #00ffff }", r#"<p class="a">t</p>"#),
+            ("a picture", ".a { background-image: url(a.png); color: #fff }", r#"<p class="a">t</p>"#),
+            ("a gradient that ends in a color", ".a { background: linear-gradient(rgba(0,0,0,.5), #ffffff); color: #fff }", r#"<p class="a">t</p>"#),
+            ("a <div>", ".b { background: #036 } p { color: #fff }", r#"<div class="b"><p>t</p></div>"#),
+            ("a <ul>", "ul { background: #036 } p { color: #fff }", "<ul><li><p>t</p></li></ul>"),
+            ("an inline <div>", "p { color: #fff }", r#"<div style="background-color: #036"><p>t</p></div>"#),
+        ]
+        for row in rows {
+            let style = style_with(row.1, row.2)?
+            assert !style_has(style, "color")
+        }
+        html_to_docx.support.ran(SUITE, 370, rows.len())
+    }
+}
+
+test "css-resolver:402 CSS resolver - values the library cannot read a light color is kept when no background was dropped" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str)> = [
+            ("no background was dropped", "p { color: #fff }", "<p>t</p>"),
+            ("a background can be read", "p { background: #036; background: var(--b); color: #fff }", "<p>t</p>"),
+            ("an inline background can be read", "p { background: var(--b); color: #fff }", r#"<p style="background: #036">t</p>"#),
+            ("an element between has a background", "div { background: var(--b) } p { color: #fff; background: #036 }", "<div><p>t</p></div>"),
+            ("`none` was dropped", "p { background: none; color: #fff }", "<p>t</p>"),
+            ("the row behind it has a background", "tr { background: #036 } td { background: var(--b) } p { color: #fff }", "<table><tr><td><p>t</p></td></tr></table>"),
+            ("the background behind it is light too", "div { background: #fff } p { color: #fff }", "<div><p>t</p></div>"),
+        ]
+        for row in rows {
+            let style = style_with(row.1, row.2)?
+            assert style_str(style, "color") == .Some("#fff")
+        }
+        html_to_docx.support.ran(SUITE, 402, rows.len())
+    }
+}
+
+test "css-resolver:406 CSS resolver - values the library cannot read a light color goes when an element in it loses its background" {
+    provide { std.sys.Host } {
+        let html = r#"<table><tr class="h"><th>t</th></tr></table>"#
+        let css = ".h { color: #fff } .h th { background: linear-gradient(red, blue) }"
+        let style = style_with(css, html, "th")?
+        assert style_str(style, "color") == .Some("#000000")
+        html_to_docx.support.ran(SUITE, 406)
+    }
+}
+
+test "css-resolver:412 CSS resolver - values the library cannot read a color on the background of a link or a <strong> is kept" {
+    provide { std.sys.Host } {
+        let css = "a, strong { background: #036; color: #fff }"
+        let vtree = parse_ok(.Some(css.clone()), r##"<p><a href="#">t</a><strong>t</strong></p>"##)?
+        assert style_str(style_of(find_node(vtree.clone(), "a")), "color") == .Some("#fff")
+        assert style_str(style_of(find_node(vtree, "strong")), "color") == .Some("#fff")
+        html_to_docx.support.ran(SUITE, 412)
+    }
+}
+
+test "css-resolver:419 CSS resolver - values the library cannot read a dark color does not stand in for one that is lost on a dark background" {
+    provide { std.sys.Host } {
+        let css = "p { color: #333 } .a { background: #444; color: var(--light) }"
+        let style = style_with(css, r#"<p class="a">t</p>"#)?
+        assert_style_eq(style, [("background", "#444"), ("color", "#ffffff")])
+        let in_row = "<table><tr><td><p class=\"a\">t</p></td></tr></table>"
+        let row_css = "tr { background: #444 } p { color: #333 } .a { color: var(--light) }"
+        let row_style = style_with(row_css, in_row)?
+        assert style_str(row_style, "color") == .Some("#ffffff")
+        html_to_docx.support.ran(SUITE, 419)
+    }
+}
+
+test "css-resolver:470 CSS resolver - values the library cannot read a color that is lost on a light background in dark text" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str, str, Option<str>)> = [
+            ("a color that is lost on a light background in dark text", ".a { background: #036; color: #fff } span { background: #ffc107; color: var(--dark) }", r#"<p class="a"><span>t</span></p>"#, .Some("#000000")),
+            ("dark text on a light table that is not written, in a dark cell", ".d { background: #036 } .c { background: #fff } span { color: #333 }", r#"<table><tr><td class="d"><table class="c"><tr><td><span>t</span></td></tr></table></td></tr></table>"#, .Some("#ffffff")),
+            ("a light element in one whose lost color became white", "p { background: #036; color: var(--x) } span { background: #f8f9fa }", "<p>a <span>t</span></p>", .Some("#000000")),
+            ("light text on an inline background that is transparent", "span { color: #fff; background: var(--x) }", r#"<p><span style="font-size: 11pt; background: transparent;">t</span></p>"#, .None),
+            ("no color next to an inline background that is transparent", "span { color: inherit }", r#"<p><span style="font-size: 11pt; background-color: transparent;">t</span></p>"#, .None),
+            ("light text without a background anywhere, hidden on purpose", "span { color: #fff }", "<p><span>t</span></p>", .Some("#fff")),
+            ("light text on a light background, hidden on purpose", "p { background: #fff } span { color: #fff }", "<p><span>t</span></p>", .Some("#fff")),
+        ]
+        for row in rows {
+            let style = style_with(row.1, row.2, "span")?
+            assert style_str(style, "color") == row.3
+        }
+        html_to_docx.support.ran(SUITE, 470, rows.len())
+    }
+}
+
+test "css-resolver:478 CSS resolver - values the library cannot read a background is taken away: p { background: #036 } .a { background: none }" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "p { background: #036 } .a { background: none }",
+            "p { background: #036 } .a { background-color: transparent }",
+            "p { background: #036 } .a { background-color: transparent !important }",
+        ]
+        for css in rows {
+            let style = style_with(css, r#"<p class="a">t</p>"#)?
+            let joined = style_values_joined(style)
+            assert !html_to_docx.support.is_match(joined, "#036")?
+        }
+        html_to_docx.support.ran(SUITE, 478, rows.len())
+    }
+}
+
+test "css-resolver:483 CSS resolver - values the library cannot read a color that is lost on a light background is left to the document" {
+    provide { std.sys.Host } {
+        let css = ".a { background: #ffcc00; color: var(--dark) }"
+        let style = style_with(css, r#"<p class="a">t</p>"#)?
+        assert_style_eq(style, [("background", "#ffcc00")])
+        html_to_docx.support.ran(SUITE, 483)
+    }
+}
+
+test "css-resolver:488 CSS resolver - values the library cannot read a dark color is kept when its background is dropped" {
+    provide { std.sys.Host } {
+        let style = style_with("p { background: var(--b); color: #333 }", r#"<p class="a">t</p>"#)?
+        assert style_str(style, "color") == .Some("#333")
+        html_to_docx.support.ran(SUITE, 488)
+    }
+}
+
+test "css-resolver:492 CSS resolver - values the library cannot read an inline value is passed on as before" {
+    provide { std.sys.Host } {
+        let style = style_with("", r#"<p style="color: banana; font-size: inherit">t</p>"#)?
+        assert_style_eq(style, [("color", "banana"), ("font-size", "inherit")])
+        html_to_docx.support.ran(SUITE, 492)
+    }
+}
+
+test "css-resolver:505 CSS resolver - shorthands, !important and :root a later shorthand removes the longhands it covers" {
+    provide { std.sys.Host } {
+        let css = "p { margin-left: 40px; border-top-color: red; } .b { margin: 0; border: 0; }"
+        let dom = apply_style(p_dom(r#"{"class":"b"}"#), css)?
+        assert dom_first_style(dom) == "margin: 0; border: 0; "
+        html_to_docx.support.ran(SUITE, 505)
+    }
+}
+
+test "css-resolver:510 CSS resolver - shorthands, !important and :root a shorthand leaves what it does not set" {
+    provide { std.sys.Host } {
+        let css = "p { border-collapse: collapse; page-break-before: always; } .b { border: 0; page: x; }"
+        let dom = apply_style(p_dom(r#"{"class":"b"}"#), css)?
+        assert dom_first_style(dom) == "border-collapse: collapse; page-break-before: always; border: 0; page: x; "
+        html_to_docx.support.ran(SUITE, 510)
+    }
+}
+
+test "css-resolver:518 CSS resolver - shorthands, !important and :root a longhand after its shorthand is kept" {
+    provide { std.sys.Host } {
+        let css = "p { margin: 0; } .b { margin-left: 40px; }"
+        let dom = apply_style(p_dom(r#"{"class":"b"}"#), css)?
+        assert dom_first_style(dom) == "margin: 0; margin-left: 40px; "
+        html_to_docx.support.ran(SUITE, 518)
+    }
+}
+
+test "css-resolver:525 CSS resolver - shorthands, !important and :root an inline shorthand removes the stylesheet longhands it covers" {
+    provide { std.sys.Host } {
+        let css = "p { margin-left: 40px; color: red; }"
+        let dom = apply_style(p_dom(r#"{"style":"margin:0"}"#), css)?
+        assert dom_first_style(dom) == "color: red; margin:0"
+        html_to_docx.support.ran(SUITE, 525)
+    }
+}
+
+test "css-resolver:530 CSS resolver - shorthands, !important and :root an inline style alone is not rewritten" {
+    provide { std.sys.Host } {
+        let dom = apply_style(p_dom(r#"{"style":"margin-left:40px;margin:0"}"#), "h1 { color: red; }")?
+        assert dom_first_style(dom) == "margin-left:40px;margin:0"
+        html_to_docx.support.ran(SUITE, 530)
+    }
+}
+
+test "css-resolver:535 CSS resolver - shorthands, !important and :root !important beats a more specific rule and the inline style" {
+    provide { std.sys.Host } {
+        let css = "p { color: red !important; text-align: center; } #x { color: blue; }"
+        let style = style_with(css, r#"<p id="x" style="color: green">t</p>"#)?
+        assert_style_eq(style, [("color", "red"), ("text-align", "center")])
+        html_to_docx.support.ran(SUITE, 535)
+    }
+}
+
+test "css-resolver:543 CSS resolver - shorthands, !important and :root an !important shorthand removes every longhand it covers" {
+    provide { std.sys.Host } {
+        let css = "p { margin-left: 80px } p { margin: 0 !important }"
+        let html = r#"<p style="margin-top: 5px; font-size: 9pt">t</p>"#
+        let style = style_with(css, html)?
+        assert_style_eq(style, [("margin", "0"), ("font-size", "9pt")])
+        html_to_docx.support.ran(SUITE, 543)
+    }
+}
+
+test "css-resolver:552 CSS resolver - shorthands, !important and :root an inline !important beats one in a stylesheet" {
+    provide { std.sys.Host } {
+        let css = "p { color: #ff0000 !important; margin-left: 9px !important }"
+        let html = r#"<p style="color: #00ff00 !important; margin: 0 !important">t</p>"#
+        let style = style_with(css, html)?
+        match style_str(style, "color") {
+            .Some(v) => assert html_to_docx.support.is_match(v, "^#00ff00")?,
+            .None => fail html_to_docx.support.Problem { message: "no color" },
+        }
+        assert !style_has(style, "margin-left")
+        html_to_docx.support.ran(SUITE, 552)
+    }
+}
+
+test "css-resolver:560 CSS resolver - shorthands, !important and :root an inline !important longhand beats an !important shorthand in a stylesheet" {
+    provide { std.sys.Host } {
+        let css = "p { margin: 0 !important; background: #fff !important }"
+        let html = r#"<p style="margin-left: 80px !important; background-color: #003366 !important">t</p>"#
+        let style = style_with(css, html)?
+        match style_str(style, "margin-left") {
+            .Some(v) => assert html_to_docx.support.is_match(v, "^80px")?,
+            .None => fail html_to_docx.support.Problem { message: "no margin-left" },
+        }
+        match style_str(style, "background-color") {
+            .Some(v) => assert html_to_docx.support.is_match(v, "^#003366")?,
+            .None => fail html_to_docx.support.Problem { message: "no background-color" },
+        }
+        assert !style_has(style, "background")
+        html_to_docx.support.ran(SUITE, 560)
+    }
+}
+
+test "css-resolver:570 CSS resolver - shorthands, !important and :root :root is the <html> element, not the top of a fragment" {
+    provide { std.sys.Host } {
+        let css = ":root { color: black; } p { color: red; }"
+        let fragment = apply_style(p_dom("{}"), css)?
+        assert dom_first_style(fragment) == "color: red; "
+        let document = apply_style(html_dom(), css)?
+        assert dom_first_style(document) == "color: black; "
+        html_to_docx.support.ran(SUITE, 570)
+    }
+}
+
+test "css-resolver:584 CSS resolver - what a stylesheet may cost a stylesheet that costs too much to match is not applied" {
+    provide { std.sys.Host } {
+        let paragraphs = std.text.repeat("<p>t</p>", 150)
+        let css = "p { color: blue; } :not(p) ~ p ~ p ~ p ~ p { color: red; }"
+        let style = style_with(css, paragraphs)?
+        assert style_str(style, "color") == .None
+        html_to_docx.support.ran(SUITE, 584)
+    }
+}
+
+test "css-resolver:590 CSS resolver - what a stylesheet may cost a stylesheet that writes too much on every element is not applied" {
+    provide { std.sys.Host } {
+        let paragraphs = std.text.repeat("<p>t</p>", 150)
+        let css = "p { color: blue; } p { font-family: ${std.text.repeat("a", 50000)}; }"
+        let style = style_with(css, paragraphs)?
+        assert style_str(style, "color") == .None
+        html_to_docx.support.ran(SUITE, 590)
+    }
+}
+
+test "css-resolver:595 CSS resolver - what a stylesheet may cost a stylesheet with too many errors to read is not applied" {
+    provide { std.sys.Host } {
+        let css = "p { color: #ff0000 } ${std.text.repeat("p{a}", 40000)}"
+        let style = style_with(css, "<p>t</p>")?
+        assert_style_eq(style, [])
+        html_to_docx.support.ran(SUITE, 595)
+    }
+}
+
+test "css-resolver:600 CSS resolver - what a stylesheet may cost a stylesheet with some errors is applied" {
+    provide { std.sys.Host } {
+        let css = "${std.text.repeat("p{a}", 300)} p { color: #ff0000 }"
+        let style = style_with(css, "<p>t</p>")?
+        assert style_str(style, "color") == .Some("#ff0000")
+        html_to_docx.support.ran(SUITE, 600)
+    }
+}
+
+test "css-resolver:605 CSS resolver - what a stylesheet may cost a long value on many elements is not applied" {
+    provide { std.sys.Host } {
+        let css = "p { font-family: ${std.text.repeat("a", 9000)} }"
+        let html = "<div>${std.text.repeat("<p>t</p>", 500)}</div>"
+        let vtree = parse_ok(.Some(css), html)?
+        assert_style_eq(style_of(find_node(vtree, "p")), [])
+        html_to_docx.support.ran(SUITE, 605)
+    }
+}
+
+test "css-resolver:611 CSS resolver - what a stylesheet may cost a font stack in several rules is applied to a small document" {
+    provide { std.sys.Host } {
+        let fonts = "${std.text.repeat("Some Font Name, ", 12)}sans-serif"
+        let css = "td { font-family: $fonts }.t td { font-family: $fonts }table.t td { font-family: $fonts }"
+        let html = "<table class=\"t\"><tr>${std.text.repeat("<td></td>", 30)}</tr></table>"
+        let style = style_with(css, html, "td")?
+        match style_str(style, "font-family") {
+            .Some(v) => assert html_to_docx.support.is_match(v, "^Some Font")?,
+            .None => fail html_to_docx.support.Problem { message: "no font-family" },
+        }
+        html_to_docx.support.ran(SUITE, 611)
+    }
+}
+
+test "css-resolver:618 CSS resolver - what a stylesheet may cost a rule that looks at every pair of elements in a large document is not applied" {
+    provide { std.sys.Host } {
+        let css = "b { color: #ff0000 } b:has(~ i) { color: #0000ff }"
+        let many = std.text.repeat("<b>t</b>", 12000)
+        let html = "<div>$many</div>"
+        let vtree = parse_ok(.Some(css), html)?
+        assert_style_eq(style_of(find_node(vtree, "b")), [])
+        html_to_docx.support.ran(SUITE, 618)
+    }
+}
+
+test "css-resolver:624 CSS resolver - what a stylesheet may cost rules that search a long attribute are not applied" {
+    provide { std.sys.Host } {
+        let rules = std.text.repeat("[title*=\"b\"] { color: #ff0000 }", 2000)
+        let css = "p { color: #ff0000 } $rules"
+        let html = "<p title=\"${std.text.repeat("a", 100000)}\">t</p>"
+        let vtree = parse_ok(.Some(css), html)?
+        assert_style_eq(style_of(find_node(vtree, "p")), [])
+        html_to_docx.support.ran(SUITE, 624)
+    }
+}
+
+test "css-resolver:630 CSS resolver - what a stylesheet may cost a rule for a name the document does not hold costs nothing" {
+    provide { std.sys.Host } {
+        let paragraphs = std.text.repeat("<p>t</p>", 150)
+        let rules = std.text.repeat(".absent ~ p ~ p ~ p ~ p, #absent ~ p ~ p ~ p ~ p, h6 ~ p ~ p ~ p ~ p {}", 50)
+        let css = "p { color: blue; } $rules"
+        let style = style_with(css, paragraphs)?
+        assert style_str(style, "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 630)
+    }
+}
+
+test "css-resolver:637 CSS resolver - what a stylesheet may cost a large stylesheet for a small part of a large document applies" {
+    provide { std.sys.Host } {
+        let css = ""
+        for index in 0..3000 {
+            css.push(".c${index} { color: blue; }")
+        }
+        let paragraphs = std.text.repeat("<p>t</p>", 150)
+        let html = "<p class=\"c2999\">t</p>$paragraphs"
+        let style = style_with(css, html)?
+        assert style_str(style, "color") == .Some("blue")
+        html_to_docx.support.ran(SUITE, 637)
+    }
+}
+
+test "css-resolver:642 CSS resolver - what a stylesheet may cost :contains() is not CSS and matches nothing" {
+    provide { std.sys.Host } {
+        let paragraphs = std.text.repeat("<p>t</p>", 150)
+        let style = style_with(r#"p:contains("t") { color: red; }"#, paragraphs)?
+        assert style_str(style, "color") == .None
+        html_to_docx.support.ran(SUITE, 642)
+    }
+}
+
+test "css-resolver:646 CSS resolver - what a stylesheet may cost a name from Object.prototype is not a pseudo-class or a property to keep" {
+    provide { std.sys.Host } {
+        let css = "p:toString { color: red; } p:constructor { color: red; } p { __proto__: x; constructor: y; }"
+        let dom = apply_style(p_dom("{}"), css)?
+        assert dom_first_style(dom) == "__proto__: x; constructor: y; "
+        let obj = html_to_docx.support.json("{}")?
+        assert obj.get_view("x").is_none()
+        html_to_docx.support.ran(SUITE, 646)
+    }
+}

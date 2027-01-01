@@ -221,8 +221,9 @@ pub fn convert(suite: str, i: html_to_docx.Input, variant: u64 = 0) -> Docx need
 
 /// What the recorded conversion logged.
 pub fn recorded_logs(case: std.json.Value) -> Vec<html_to_docx.Log> fails { Problem } {
-    let all = field(case, "logs")?
     let out: Vec<html_to_docx.Log> = []
+    if case.get_view("logs").is_none() { return out }
+    let all = field(case, "logs")?
     for i in 0..all.len() {
         let l = all.at(i) catch { _ => fail problem("bad log") }
         out.push(html_to_docx.Log { level: str_at(l, 0)?, message: str_at(l, 1)? })
@@ -273,6 +274,7 @@ pub fn call_value(suite: str, name: str, args: std.json.Value, variant: u64 = 0)
                 out: match c.get_view("out") { .Some(o) => o.to_owned(), .None => .Null },
                 throws: match c.get_view("throws") { .Some(t) => t.as_str(), .None => .None },
                 requests: recorded_requests(c)?,
+                logs: recorded_logs(c)?,
                 after: match c.get_view("after") { .Some(a) => a.to_owned(), .None => .Null },
             },
             .Live => live_call(g, c, name, args)?,

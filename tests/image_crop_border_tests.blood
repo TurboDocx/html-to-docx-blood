@@ -1,0 +1,146 @@
+/// Ported from reference/tests/image-crop-border.test.js.
+namespace html_to_docx.image_crop_border
+
+priv const SUITE: str = "image-crop-border"
+
+priv const PIXEL: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+
+/// `documentXml(html)`: HTMLtoDOCX(html, undefined, { browserLayout: true }).
+priv fn document_xml(html: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(html),
+        header: html_to_docx.support.json(r#"{"$undefined":true}"#)?,
+        options: html_to_docx.support.json(r#"{"browserLayout": true}"#)?,
+        footer: .Null,
+    }
+    let d = html_to_docx.support.convert(SUITE, input)?
+    d.document()?
+}
+
+priv fn parse_u64(s: str) -> u64 fails { html_to_docx.support.Problem } {
+    std.num.parse_u64(s) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $s" } }
+}
+
+priv fn must_capture(text: str, pattern: str, group: u64 = 1) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(text, pattern, group)? {
+        .Some(s) => s.clone(),
+        .None => fail html_to_docx.support.Problem { message: "no match for $pattern" },
+    }
+}
+
+/// `Math.round(Number(emu) / 9525)` for a positive EMU count.
+priv fn round_emu(emu: u64) -> u64 { (emu + 4762) / 9525 }
+
+test "image-crop-border:25 a picture's crop and border cuts off what the crop names, each side its own" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" data-crop-top=\"0.1\" data-crop-right=\"0.25\" data-crop-bottom=\"0\" data-crop-left=\"0.05\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<a:srcRect b="0" l="5000" r="25000" t="10000"/>"#)?
+        html_to_docx.support.ran(SUITE, 25)
+    }
+}
+
+test "image-crop-border:33 a picture's crop and border crops nothing when the picture names no crop" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<a:srcRect b="0" l="0" r="0" t="0"/>"#)?
+        html_to_docx.support.ran(SUITE, 33)
+    }
+}
+
+test "image-crop-border:39 a picture's crop and border ignores a crop that is not a fraction of the picture" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" data-crop-left=\"2\" data-crop-top=\"-1\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<a:srcRect b="0" l="0" r="0" t="0"/>"#)?
+        html_to_docx.support.ran(SUITE, 39)
+    }
+}
+
+test "image-crop-border:47 a picture's crop and border drops the crop of an axis whose two sides leave no picture" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" data-crop-left=\"0.6\" data-crop-right=\"0.6\" data-crop-top=\"0.5\" data-crop-bottom=\"0.5\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<a:srcRect b="0" l="0" r="0" t="0"/>"#)?
+        html_to_docx.support.ran(SUITE, 47)
+    }
+}
+
+test "image-crop-border:55 a picture's crop and border still crops an axis whose two sides leave a picture" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" data-crop-left=\"0.1\" data-crop-right=\"0.2\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<a:srcRect b="0" l="10000" r="20000" t="0"/>"#)?
+        html_to_docx.support.ran(SUITE, 55)
+    }
+}
+
+test "image-crop-border:63 a picture's crop and border draws a border around the picture" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" data-border-width=\"2\" data-border-color=\"#1F4E79\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<a:ln w="19050">\s*<a:solidFill>\s*<a:srgbClr val="1F4E79"/>\s*</a:solidFill>\s*</a:ln>"#)?
+        html_to_docx.support.ran(SUITE, 63)
+    }
+}
+
+test "image-crop-border:74 a picture's crop and border keeps the picture its size and leaves room for its border outside it, as Word does" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" data-border-width=\"3\" data-border-color=\"#666666\"></p>")?
+        let length = r#"<wp:extent cx="(\d+)" cy="(\d+)""#
+        let cx = must_capture(xml, length, 1)?
+        let cy = must_capture(xml, length, 2)?
+        assert parse_u64(cx)? == 100 * 9525
+        assert parse_u64(cy)? == 50 * 9525
+        assert html_to_docx.support.is_match(xml, r#"<wp:effectExtent l="28575" t="28575" r="28575" b="28575"/>"#)?
+        html_to_docx.support.ran(SUITE, 74)
+    }
+}
+
+test "image-crop-border:90 a picture's crop and border holds a bordered picture and its border together to the line" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"2000\" height=\"100\" data-border-width=\"10\" data-border-color=\"#666666\"></p>")?
+        let cx = must_capture(xml, r#"<wp:extent cx="(\d+)""#)?
+        assert round_emu(parse_u64(cx)?) == 576 - 20
+        html_to_docx.support.ran(SUITE, 90)
+    }
+}
+
+test "image-crop-border:101 a picture's crop and border reaches no further than the picture without a border" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<wp:effectExtent b="0" l="0" r="0" t="0"/>|<wp:effectExtent l="0" t="0" r="0" b="0"/>"#)?
+        html_to_docx.support.ran(SUITE, 101)
+    }
+}
+
+test "image-crop-border:109 a picture's crop and border draws no border for a picture without one" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\"></p>")?
+        assert !xml.contains("<a:ln")
+        html_to_docx.support.ran(SUITE, 109)
+    }
+}
+
+test "image-crop-border:115 a picture's crop and border keeps the size it was given, stretched as the author left it" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"200\" height=\"40\"></p>")?
+        let length = r#"<wp:extent cx="(\d+)" cy="(\d+)""#
+        let cx = must_capture(xml, length, 1)?
+        let cy = must_capture(xml, length, 2)?
+        assert parse_u64(cx)? == 200 * 9525
+        assert parse_u64(cy)? == 40 * 9525
+        html_to_docx.support.ran(SUITE, 115)
+    }
+}
+
+test "image-crop-border:123 a picture's crop and border gives Word the picture's alt text, where its Alt Text pane reads it" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" alt=\"Samurai portrait\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<wp:docPr id="\d+" name="[^"]+" descr="Samurai portrait"/>"#)?
+        html_to_docx.support.ran(SUITE, 123)
+    }
+}
+
+test "image-crop-border:136 crop rounding drops an axis whose rounded sides leave nothing" {
+    provide { std.sys.Host } {
+        let xml = document_xml("<p><img src=\"$PIXEL\" width=\"100\" height=\"50\" data-crop-left=\"0.6\" data-crop-right=\"0.399996\"></p>")?
+        assert html_to_docx.support.is_match(xml, r#"<a:srcRect b="0" l="0" r="0" t="0"/>"#)?
+        html_to_docx.support.ran(SUITE, 136)
+    }
+}

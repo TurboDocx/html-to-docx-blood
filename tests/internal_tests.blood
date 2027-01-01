@@ -6,7 +6,7 @@
 namespace html_to_docx.support
 
 /// What a call gave: its result, or the message it threw; and its arguments when it changed them.
-pub struct Called { pub out: std.json.Value = .Null, pub throws: Option<str> = .None, pub after: std.json.Value = .Null, pub requests: Vec<html_to_docx.Request> = [] }
+pub struct Called { pub out: std.json.Value = .Null, pub throws: Option<str> = .None, pub after: std.json.Value = .Null, pub requests: Vec<html_to_docx.Request> = [], pub logs: Vec<html_to_docx.Log> = [] }
 
 pub fn dispatch(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
     let _ = html_to_docx.Host.now_ms()

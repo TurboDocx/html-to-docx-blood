@@ -1,0 +1,587 @@
+/// Ported from reference/tests/math.test.js.
+namespace html_to_docx.math
+
+priv const SUITE: str = "math"
+priv const MATHML_NS: str = r#"xmlns="http://www.w3.org/1998/Math/MathML""#
+priv const STUB_OPTIONS: str = r#"{"math":{"converter":{"$function":true}}}"#
+
+/// `bodyXml(parsed)`: the document with whitespace around newlines removed.
+priv fn without_blank_newlines(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let out = ""
+    let at = 0u64
+    for found in html_to_docx.support.matches(xml, r"\s*\n\s*")? {
+        let gap = xml.find_from(found, at) catch { _ => continue }
+        out.push(xml[at..gap])
+        at = gap + found.len()
+    }
+    out.push(xml[at..xml.len()])
+    out
+}
+
+priv fn body_xml(d: html_to_docx.support.Docx) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    without_blank_newlines(d.document()?)?
+}
+
+/// `<w:t(?: [^>]*)?>([^<]*)` over the document.
+priv fn text_runs(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.groups(xml, r"<w:t(?: [^>]*)?>([^<]*)", 1)?
+}
+
+/// `convert(htmlString, stubConverter, options)`.
+priv fn with_stub(body: str, options: str = STUB_OPTIONS, variant: u64 = 0) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, options)?
+    html_to_docx.support.convert(SUITE, input, variant)?
+}
+
+priv fn without_stub(body: str, options: Option<str> = .None) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = match options {
+        .Some(o) => html_to_docx.support.html_with(body, o)?,
+        .None => html_to_docx.support.html(body),
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+/// The recorded equations of a conversion, as the `Host.math` calls it made.
+priv fn recorded_math(input: html_to_docx.Input, variant: u64 = 0) -> std.json.Value needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    let g = html_to_docx.support.golden(SUITE)?
+    let key = html_to_docx.support.key_of(input)
+    for n in 0..g.cases() {
+        let c = g.case(n)?
+        if html_to_docx.support.str_field(c, "key")? != key { continue }
+        if (html_to_docx.support.field(c, "variant")?.as_u64() ?? 0) != variant { continue }
+        return html_to_docx.support.field(c, "math")?
+    }
+    fail html_to_docx.support.Problem { message: "no math recording" }
+}
+
+priv fn has_warning(d: html_to_docx.support.Docx) -> bool {
+    for l in d.logs { if l.level == "warn" { return true } }
+    false
+}
+
+priv fn warned_about(d: html_to_docx.support.Docx, needle: str) -> bool {
+    for l in d.logs { if l.level == "warn" && l.message.contains(needle) { return true } }
+    false
+}
+
+priv fn math_entry(input: html_to_docx.Input, variant: u64 = 0) -> std.json.Value needs { std.sys.Fs } fails { html_to_docx.support.Problem } {
+    let all = recorded_math(input, variant)?
+    if all.len() != 1 { fail html_to_docx.support.Problem { message: "expected one math entry, got ${all.len()}" } }
+    all.at(0) catch { _ => fail html_to_docx.support.Problem { message: "no math entry" } }
+}
+
+test "math:42 writes what it wrote before: KaTeX markup shows its HTML copy once, not the source" {
+    provide { std.sys.Host } {
+        let katex =
+            "<span class=\"katex-mathml\"><math ${MATHML_NS}><semantics><mrow><mi>x</mi><mn>2</mn></mrow><annotation encoding=\"application/x-tex\">x^2</annotation></semantics></math></span><span class=\"katex-html\" aria-hidden=\"true\"><b>x</b><i>2</i></span>"
+        let d = without_stub("<p>Let ${katex} be</p>")?
+        let xml = body_xml(d)?
+        let text = std.text.join(text_runs(xml)?, "")
+        assert text == "Let x2 be"
+        assert !has_warning(d)
+        html_to_docx.support.ran(SUITE, 42)
+    }
+}
+
+test "math:64 treats <math> in %s as any unknown element" {
+    provide { std.sys.Host } {
+        let eq_math = "<math display=\"block\"><mi>x</mi><mn>2</mn></math>"
+        let eq_unknown = "<unknown display=\"block\"><mi>x</mi><mn>2</mn></unknown>"
+        let wrappers: Vec<str> = [
+            "<p>a {eq} b</p>",
+            "<p><strong>a {eq}</strong> b</p>",
+            "<h2>a {eq}</h2>",
+            "<ul><li>a {eq}</li></ul>",
+            "<table><tr><td>{eq}</td></tr></table>",
+            "<figure>{eq}</figure>",
+            "<p>a</p>{eq}<p>b</p>",
+        ]
+        let options: Vec<str> = [
+            r#"{"deterministicIds":true,"preprocessing":{"skipHTMLMinify":true}}"#,
+            r#"{"deterministicIds":true,"preprocessing":{"skipHTMLMinify":true},"browserLayout":true}"#,
+        ]
+        let rows = wrappers.len()
+        for wrap in wrappers {
+            for opt in options {
+                let math_html = wrap.replace("{eq}", eq_math)
+                let unknown_html = wrap.replace("{eq}", eq_unknown)
+                let math_d = without_stub(math_html, .Some(opt.clone()))?
+                let unknown_d = without_stub(unknown_html, .Some(opt.clone()))?
+                assert body_xml(math_d)? == body_xml(unknown_d)?
+            }
+        }
+        html_to_docx.support.ran(SUITE, 64, rows)
+    }
+}
+
+test "math:79 minifies equations as before" {
+    provide { std.sys.Host } {
+        let d = without_stub("<p><strong>Let <math><mi>x</mi></math></strong> be</p>")?
+        let xml = body_xml(d)?
+        let runs = text_runs(xml)?
+        assert runs == ["Let ", "x", "be"]
+        html_to_docx.support.ran(SUITE, 79)
+    }
+}
+
+test "math:87 a converter that is not a function counts as none" {
+    provide { std.sys.Host } {
+        let html = "<p>a <math ${MATHML_NS}><mi>x</mi></math> b</p>"
+        let options = r#"{"deterministicIds":true}"#
+        let without = without_stub(html, .Some(options))?
+        let with_string = without_stub(html, .Some(r#"{"deterministicIds":true,"math":{"converter":"mml2omml"}}"#))?
+        assert body_xml(with_string)? == body_xml(without)?
+        html_to_docx.support.ran(SUITE, 87)
+    }
+}
+
+test "math:99 receives the serialized MathML with namespace and escaped text" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<p><math class=\"eq\" style=\"color:red\"><mn>0</mn><mo>&lt;</mo><mi>n</mi></math></p>",
+            STUB_OPTIONS,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert d.equations == 1
+        let entry = math_entry(input)?
+        assert html_to_docx.support.str_field(entry, "mathml")? ==
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mn>0</mn><mo>&lt;</mo><mi>n</mi></math>"
+        let context = html_to_docx.support.field(entry, "context")?
+        assert html_to_docx.support.field(context, "display")?.as_bool() == .Some(false)
+        html_to_docx.support.ran(SUITE, 99)
+    }
+}
+
+test "math:114 passes display: true for display='block' equations" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<math ${MATHML_NS} display=\"block\"><mi>x</mi></math>",
+            STUB_OPTIONS,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert d.equations == 1
+        let entry = math_entry(input)?
+        let context = html_to_docx.support.field(entry, "context")?
+        assert html_to_docx.support.field(context, "display")?.as_bool() == .Some(true)
+        assert html_to_docx.support.str_field(entry, "mathml")?.contains("display=\"block\"")
+        html_to_docx.support.ran(SUITE, 114)
+    }
+}
+
+test "math:122 self-closing MathML elements do not swallow their siblings" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<p><math ${MATHML_NS}><mi>a</mi><mspace width=\"1em\"/><mo>&#x2264;</mo><mi>b</mi></math></p>",
+            STUB_OPTIONS,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert d.equations == 1
+        let entry = math_entry(input)?
+        assert html_to_docx.support.str_field(entry, "mathml")? ==
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>a</mi><mspace width=\"1em\"/><mo>≤</mo><mi>b</mi></math>"
+        html_to_docx.support.ran(SUITE, 122)
+    }
+}
+
+test "math:134 keeps attributes that matter in MathML, with their quotes escaped" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<p><math ${MATHML_NS} dir=\"rtl\" id=\"e\" data-a=\"1\" aria-label=\"l\"><mpadded width=\"2em\" height=\"1em\"><mo data-b=\"2\" stretchy='a\"&lt;b' accent=\"&#x27E8;&amp;lt;\">(</mo></mpadded></math></p>",
+            STUB_OPTIONS,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert d.equations == 1
+        let entry = math_entry(input)?
+        let mathml = html_to_docx.support.str_field(entry, "mathml")?
+        let kept = [
+            "dir=\"rtl\"",
+            "width=\"2em\"",
+            "height=\"1em\"",
+            "stretchy=\"a&quot;&lt;b\"",
+            "accent=\"⟨&amp;lt;\"",
+        ]
+        for item in kept { assert mathml.contains(item) }
+        assert !(html_to_docx.support.is_match(mathml, r#" (?:id|data-a|data-b|aria-label)="#)?)
+        html_to_docx.support.ran(SUITE, 134)
+    }
+}
+
+test "math:154 reads tag names and the display value in any case" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<MATH display=\"BLOCK\"><MI>x</MI></MATH>",
+            STUB_OPTIONS,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert d.equations == 1
+        let entry = math_entry(input)?
+        assert html_to_docx.support.str_field(entry, "mathml")?.contains("<mi>x</mi>")
+        let context = html_to_docx.support.field(entry, "context")?
+        assert html_to_docx.support.field(context, "display")?.as_bool() == .Some(true)
+        html_to_docx.support.ran(SUITE, 154)
+    }
+}
+
+test "math:163 drops insignificant whitespace between MathML elements" {
+    provide { std.sys.Host } {
+        let input = html_to_docx.support.html_with(
+            "<p><math ${MATHML_NS}>\n  <mrow>\n    <mi> x </mi>\n    <mtext> and </mtext>\n  </mrow>\n</math></p>",
+            STUB_OPTIONS,
+        )?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        assert d.equations == 1
+        let entry = math_entry(input)?
+        assert html_to_docx.support.str_field(entry, "mathml")? ==
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mtext> and </mtext></mrow></math>"
+        html_to_docx.support.ran(SUITE, 163)
+    }
+}
+
+test "math:177 declares the math namespace only on equations" {
+    provide { std.sys.Host } {
+        let ns = "xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\""
+        let with_equation = with_stub("<p><math><mi>x</mi></math></p>")?
+        assert with_equation.document()?.contains("<m:oMath ${ns}")
+        let without = with_stub("<p>x</p>")?
+        assert !without.document()?.contains("xmlns:m=")
+        html_to_docx.support.ran(SUITE, 177)
+    }
+}
+
+test "math:185 places an inline equation between the surrounding runs of the same paragraph" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p>Let <math ${MATHML_NS}><mi>x</mi></math> be positive.</p>")?
+        let xml = body_xml(d)?
+        assert html_to_docx.support.is_match(
+            xml,
+            r#"<w:p>.*<w:t xml:space="preserve">Let </w:t></w:r><m:oMath[^>]*><m:r><m:t>x</m:t></m:r></m:oMath><w:r>.*<w:t xml:space="preserve"> be positive.</w:t>.*</w:p>"#,
+        )?
+        html_to_docx.support.ran(SUITE, 185)
+    }
+}
+
+test "math:194 renders a top-level display equation in its own paragraph as m:oMathPara" {
+    provide { std.sys.Host } {
+        let d = with_stub(
+            "<p>Before</p><math ${MATHML_NS} display=\"block\"><mi>x</mi></math><p>After</p>",
+        )?
+        let xml = body_xml(d)?
+        assert html_to_docx.support.is_match(xml, r"<w:p>(<w:pPr>.*?</w:pPr>)?<m:oMathPara[^>]*><m:oMath>")?
+        assert xml.contains("Before")
+        assert xml.contains("After")
+        html_to_docx.support.ran(SUITE, 194)
+    }
+}
+
+/// `/<w:p>(?:(?!<\/w:p>)[\s\S])*<m:oMathPara/`: a paragraph reaches the display equation before it closes.
+priv fn paragraph_reaches_math_para(xml: str) -> bool {
+    let search_at = 0u64
+    while true {
+        let open = xml.find_from("<w:p>", search_at) catch { _ => return false }
+        let after = open + 5
+        let para = xml.find_from("<m:oMathPara", after) catch { _ => 0 }
+        if para == 0 { return false }
+        let close = xml.find_from("</w:p>", after) catch { _ => 0 }
+        if close == 0 { return true }
+        if para < close { return true }
+        search_at = after
+    }
+    false
+}
+
+test "math:205 exports an equation inside a <figure>" {
+    provide { std.sys.Host } {
+        let d = with_stub(
+            "<figure><math ${MATHML_NS} display=\"block\"><mi>x</mi></math></figure>",
+        )?
+        let xml = body_xml(d)?
+        assert paragraph_reaches_math_para(xml)
+        html_to_docx.support.ran(SUITE, 205)
+    }
+}
+
+test "math:215 supports adjacent equations" {
+    provide { std.sys.Host } {
+        let d = with_stub(
+            "<p><math ${MATHML_NS}><mi>a</mi></math><math ${MATHML_NS}><mi>b</mi></math></p>",
+        )?
+        let xml = body_xml(d)?
+        assert html_to_docx.support.count(xml, r"<m:oMath[\s>]")? == 2
+        html_to_docx.support.ran(SUITE, 215)
+    }
+}
+
+test "math:242 renders equations nested in <%s>" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = [
+            "<p><strong>Let <math ${MATHML_NS}><mi>x</mi></math></strong> ok</p>",
+            "<p><span style=\"color:#1a237e\">Let <math ${MATHML_NS}><mi>x</mi></math></span> ok</p>",
+            "<p><a href=\"https://example.com\">Let <math ${MATHML_NS}><mi>x</mi></math></a> ok</p>",
+            "<ul><li>Let <math ${MATHML_NS}><mi>x</mi></math> ok</li></ul>",
+            "<table><tr><td><p>Let <math ${MATHML_NS}><mi>x</mi></math> ok</p></td></tr></table>",
+            "<table><tr><td><math ${MATHML_NS}><mi>x</mi></math></td></tr></table>",
+            "<table><tfoot><tr><td><math><mi>x</mi></math></td></tr></tfoot></table>",
+            "<h2>Let <math><mi>x</mi></math></h2>",
+            "<blockquote>Let <math><mi>x</mi></math></blockquote>",
+            "<pre>Let <math><mi>x</mi></math></pre>",
+            "<p>a<sub><math><mi>x</mi></math></sub></p>",
+            "<section><math><mi>x</mi></math></section>",
+            "<div style=\"color: red\">Let <math><mi>x</mi></math></div>",
+        ]
+        for html in rows.clone() {
+            let d = with_stub(html)?
+            let xml = body_xml(d)?
+            assert html_to_docx.support.count(xml, r"<m:oMath[\s>]")? == 1
+            assert xml.contains("<m:t>x</m:t>")
+            assert !(html_to_docx.support.is_match(xml, r"<w:t[^>]*>x<")?)
+        }
+        html_to_docx.support.ran(SUITE, 242, rows.len())
+    }
+}
+
+priv fn band(text: str) -> str { "<p><strong>$text <math><mi>$text</mi></math></strong> end</p>" }
+
+test "math:251 converts equations in every header and footer" {
+    provide { std.sys.Host } {
+        let header = band("header")
+        let footer = band("footer")
+        let first_header = band("firstHeader")
+        let first_footer = band("firstFooter")
+        let options =
+            "{\"header\":true,\"footer\":true,\"firstPage\":{\"headerHTML\":${std.json.encode(first_header)},\"footerHTML\":${std.json.encode(first_footer)}},\"math\":{\"converter\":{\"$$function\":true}}}"
+        let input = html_to_docx.support.html_bands("<p>body</p>", .Some(header), options, .Some(footer))?
+        let d = html_to_docx.support.convert(SUITE, input)?
+        let joined = ""
+        for name in d.names() {
+            if html_to_docx.support.is_match(name, r"^word/(?:header|footer)\d+\.xml$")? {
+                joined.push(d.text(name)?)
+            }
+        }
+        let xml = without_blank_newlines(joined)?
+        for text in ["header", "footer", "firstHeader", "firstFooter"] {
+            assert xml.contains("<m:t>$text</m:t>")
+        }
+        assert html_to_docx.support.count(xml, r"> end<")? == 4
+        html_to_docx.support.ran(SUITE, 251)
+    }
+}
+
+test "math:276 converts equations when minification is skipped" {
+    provide { std.sys.Host } {
+        let options = r#"{"preprocessing":{"skipHTMLMinify":true},"math":{"converter":{"$function":true}}}"#
+        let d = with_stub("<p>Let <math><mi>x</mi></math></p>", options)?
+        assert body_xml(d)?.contains("<m:t>x</m:t>")
+        html_to_docx.support.ran(SUITE, 276)
+    }
+}
+
+test "math:285 keeps the space after an inline element that ends with an equation" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><strong>Let <math ${MATHML_NS}><mi>x</mi></math></strong> be.</p>")?
+        assert body_xml(d)?.contains("<w:t xml:space=\"preserve\"> be.</w:t>")
+        html_to_docx.support.ran(SUITE, 285)
+    }
+}
+
+test "math:292 works with right-to-left paragraphs" {
+    provide { std.sys.Host } {
+        let d = with_stub(
+            "<p dir=\"rtl\">لتكن <span dir=\"ltr\"><math ${MATHML_NS}><mi>f</mi></math></span> دالة</p>",
+        )?
+        let xml = body_xml(d)?
+        assert xml.contains("<m:t>f</m:t>")
+        assert xml.contains(" دالة")
+        html_to_docx.support.ran(SUITE, 292)
+    }
+}
+
+test "math:303 escapes raw '<' emitted inside m:t and does not double-escape entities" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><math ${MATHML_NS}><mi>x</mi></math></p>", STUB_OPTIONS, 0)?
+        let xml = body_xml(d)?
+        assert xml.contains("<m:t>a&lt;b</m:t>")
+        assert xml.contains("<m:t>c&lt;d</m:t>")
+        assert !xml.contains("&amp;lt;")
+        html_to_docx.support.ran(SUITE, 303)
+    }
+}
+
+test "math:314 accepts output that already declares namespaces or has an XML declaration" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><math ${MATHML_NS}><mi>x</mi></math></p>", STUB_OPTIONS, 1)?
+        assert body_xml(d)?.contains("<m:t>x</m:t>")
+        html_to_docx.support.ran(SUITE, 314)
+    }
+}
+
+test "math:323 keeps spacing-only runs" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><math ${MATHML_NS}><mi>x</mi></math></p>", STUB_OPTIONS, 2)?
+        assert body_xml(d)?.contains(" </m:t>")
+        html_to_docx.support.ran(SUITE, 323)
+    }
+}
+
+test "math:331 wraps inline converter output in m:oMathPara for display equations" {
+    provide { std.sys.Host } {
+        let d = with_stub("<math ${MATHML_NS} display=\"block\"><mi>x</mi></math>")?
+        assert html_to_docx.support.is_match(
+            body_xml(d)?,
+            r"<m:oMathPara[^>]*><m:oMath><m:r><m:t>x</m:t>",
+        )?
+        html_to_docx.support.ran(SUITE, 331)
+    }
+}
+
+test "math:336 supports asynchronous converters" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><math ${MATHML_NS}><mi>x</mi></math></p>", STUB_OPTIONS, 3)?
+        assert body_xml(d)?.contains("<m:t>x</m:t>")
+        html_to_docx.support.ran(SUITE, 336)
+    }
+}
+
+test "math:343 the fallback text leaves out annotations such as the LaTeX source" {
+    provide { std.sys.Host } {
+        let d = with_stub(
+            "<p><math ${MATHML_NS}><semantics><mi>y</mi><annotation encoding=\"application/x-tex\">\\gamma</annotation><annotation-xml encoding=\"MathML-Content\"><ci>content</ci></annotation-xml></semantics></math></p>",
+        )?
+        let xml = body_xml(d)?
+        assert xml.contains(">y<")
+        assert !(html_to_docx.support.is_match(xml, r"gamma|content")?)
+        html_to_docx.support.ran(SUITE, 343)
+    }
+}
+
+test "math:358 falls back to plain text when the converter throws" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p>Let <math ${MATHML_NS}><mi>y</mi></math></p>")?
+        let xml = body_xml(d)?
+        assert !xml.contains("<m:oMath")
+        assert xml.contains("<w:t xml:space=\"preserve\">y</w:t>")
+        assert warned_about(d, "boom")
+        html_to_docx.support.ran(SUITE, 358)
+    }
+}
+
+test "math:371 falls back to plain text when the output is %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<u64> = [0, 1]
+        for variant in rows.clone() {
+            let d = with_stub("<p><math ${MATHML_NS}><mi>z</mi></math></p>", STUB_OPTIONS, variant)?
+            let xml = body_xml(d)?
+            assert !xml.contains("<m:oMath")
+            assert xml.contains("<w:t xml:space=\"preserve\">z</w:t>")
+        }
+        html_to_docx.support.ran(SUITE, 371, rows.len())
+    }
+}
+
+test "math:380 a comment that mentions <math> does not swallow the content after it" {
+    provide { std.sys.Host } {
+        let d = with_stub(
+            "<p>one<!-- <math> --></p><p>two <math ${MATHML_NS}><mi>x</mi></math></p>",
+        )?
+        let xml = body_xml(d)?
+        assert xml.contains("one")
+        assert xml.contains("two ")
+        assert html_to_docx.support.count(xml, r"<m:oMath[\s>]")? == 1
+        html_to_docx.support.ran(SUITE, 380)
+    }
+}
+
+test "math:390 an equation inside a comment is not exported" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p>a<!-- <math ${MATHML_NS}><mi>x</mi></math> -->b</p>")?
+        assert d.equations == 0
+        html_to_docx.support.ran(SUITE, 390)
+    }
+}
+
+test "math:396 markup that imitates the internal placeholder is left alone (%s)" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["0", ":0", "id:0", "99"]
+        for value in rows.clone() {
+            let d = with_stub(
+                "<p><span data-math=\"$value\"></span>a <math ${MATHML_NS}><mi>x</mi></math></p>",
+            )?
+            let xml = body_xml(d)?
+            assert d.equations == 1
+            assert html_to_docx.support.count(xml, r"<m:oMath[\s>]")? == 1
+            assert !xml.contains("undefined")
+        }
+        html_to_docx.support.ran(SUITE, 396, rows.len())
+    }
+}
+
+test "math:412 markup inside an equation stays text, whatever the converter returns" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><math><mi>&lt;/m:t&gt;&lt;w:evil/&gt;</mi></math></p>")?
+        assert !body_xml(d)?.contains("<w:evil")
+        html_to_docx.support.ran(SUITE, 412)
+    }
+}
+
+test "math:421 an empty equation leaves the text around it" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p>a<math></math>b</p>")?
+        let xml = body_xml(d)?
+        assert xml.contains(">a<")
+        assert xml.contains(">b<")
+        html_to_docx.support.ran(SUITE, 421)
+    }
+}
+
+test "math:427 an unclosed <math> keeps the text before it" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p>before</p><p><math ${MATHML_NS}><mi>x</mi></p>")?
+        assert body_xml(d)?.contains("before")
+        html_to_docx.support.ran(SUITE, 427)
+    }
+}
+
+test "math:432 many unclosed <math> tags are scanned in linear time" {
+    provide { std.sys.Fs = std.sys.SystemFs, std.sys.Stdio = std.sys.SystemStdio, std.sys.Clock = std.sys.Clock.Fixed } {
+        let html = "<p>x</p><!-- "
+        let n: u64 = 0
+        while n < 200000 { html.push("<math "); n += 1 }
+        html.push(" -->")
+        let m: u64 = 0
+        while m < 20 { html.push("<math "); m += 1 }
+        let started = std.time.Timer.start()
+        let d = with_stub(html)?
+        let _ = body_xml(d)?
+        let elapsed_ms = started.elapsed_ms()
+        assert elapsed_ms < 5000
+        html_to_docx.support.ran(SUITE, 432)
+    }
+}
+
+test "math:438 falls back to text when an equation holds another one, which Word calls corrupt" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><math ${MATHML_NS}><mi>z</mi></math></p>", STUB_OPTIONS, 2)?
+        let xml = body_xml(d)?
+        assert !xml.contains("<m:oMath")
+        assert xml.contains(">z<")
+        html_to_docx.support.ran(SUITE, 438)
+    }
+}
+
+test "math:448 accepts several equations side by side in one display equation" {
+    provide { std.sys.Host } {
+        let d = with_stub("<math ${MATHML_NS} display=\"block\"/>")?
+        let xml = body_xml(d)?
+        assert html_to_docx.support.count(xml, r"<m:oMath>")? == 2
+        html_to_docx.support.ran(SUITE, 448)
+    }
+}
+
+test "math:454 falls back to text when the converter returns more than one element" {
+    provide { std.sys.Host } {
+        let d = with_stub("<p><math ${MATHML_NS}><mi>x</mi></math></p>", STUB_OPTIONS, 4)?
+        let xml = body_xml(d)?
+        assert !xml.contains("altChunk")
+        assert xml.contains("<w:t xml:space=\"preserve\">x</w:t>")
+        html_to_docx.support.ran(SUITE, 454)
+    }
+}

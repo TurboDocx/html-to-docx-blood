@@ -1,0 +1,430 @@
+/// Ported from reference/tests/anchored-shapes.test.js.
+namespace html_to_docx.anchored_shapes
+
+priv const SUITE: str = "anchored-shapes"
+priv const WPS_URI: str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+
+priv fn rect_marker() -> str {
+    "<span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"816\" data-height=\"96\" data-fill=\"#EEF2FF\"></span>"
+}
+
+priv fn line_marker() -> str {
+    "<span data-shape=\"line\" data-left=\"96\" data-top=\"95\" data-width=\"624\" data-stroke=\"#DEE2E6\" data-stroke-width=\"2\" data-stroke-style=\"dashed\"></span>"
+}
+
+/// `findAnchors(xml)`: every anchor element, prefixed or not.
+priv fn find_anchors(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(xml, r"<(?:wp:)?anchor\b[\s\S]*?</(?:wp:)?anchor>")?
+}
+
+/// `attributeOf(xml, elementPattern, attributeName)`.
+priv fn attribute_of(xml: str, element: str, attribute: str) -> Option<str> fails { html_to_docx.support.Problem } {
+    let tag = html_to_docx.support.capture(xml, "<${element}\\b[^>]*>", 0)?
+    match tag {
+        .Some(found) => html_to_docx.support.capture(found, "${attribute}=\"([^\"]*)\"")?,
+        .None => .None,
+    }
+}
+
+/// `assertWellFormedXML(parsed.xml, 'document.xml')` and return the document XML.
+priv fn convert_body(body: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_with(body, r#"{"browserLayout": true}"#)?
+    let parsed = html_to_docx.support.convert(SUITE, input)?
+    let xml = parsed.document()?
+    assert html_to_docx.support.well_formed(xml)
+    xml
+}
+
+priv fn first_anchor(anchors: Vec<str>) -> str fails { html_to_docx.support.Problem } {
+    if anchors.len() == 0 { fail html_to_docx.support.Problem { message: "no anchor" } }
+    anchors[0].clone()
+}
+
+/// `[...anchor.matchAll(/<wp:posOffset>(-?\d+)<\/wp:posOffset>/g)].map((m) => Number(m[1]))`.
+priv fn offsets(anchor: str) -> Vec<i64> fails { html_to_docx.support.Problem } {
+    let out: Vec<i64> = []
+    for text in html_to_docx.support.groups(anchor, r"<wp:posOffset>(-?\d+)</wp:posOffset>", 1)? {
+        let n = std.num.parse_i64(text) catch { _ => fail html_to_docx.support.Problem { message: "bad offset $text" } }
+        out.push(n)
+    }
+    out
+}
+
+priv fn capture_required(text: str, pattern: str, group: u64, what: str) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(text, pattern, group)? {
+        .Some(x) => x,
+        .None => fail html_to_docx.support.Problem { message: "no $what" },
+    }
+}
+
+/// `indexOfElement(xmlString, pattern)` as a number: -1 when absent.
+priv fn search_index(xml: str, pattern: str) -> i64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.index_of(xml, pattern)? {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+priv fn sorted_numbers(values: Vec<i64>) -> Vec<i64> {
+    let remaining = values.clone()
+    let out: Vec<i64> = []
+    while remaining.len() > 0 {
+        let min_at: u64 = 0
+        for i in 1..remaining.len() { if remaining[i] < remaining[min_at] { min_at = i } }
+        out.push(remaining[min_at])
+        let next: Vec<i64> = []
+        for i in 0..remaining.len() { if i != min_at { next.push(remaining[i]) } }
+        remaining = next
+    }
+    out
+}
+
+/// `xml.match(/<w:p>(?:(?!<\/w:p>)[\s\S])*<w:drawing>[\s\S]*?<\/w:p>/)[0]`.
+priv fn paragraph_with_drawing(xml: str) -> str fails { html_to_docx.support.Problem } {
+    let drawing = xml.find("<w:drawing>") catch { _ => fail html_to_docx.support.Problem { message: "no drawing" } }
+    let before: Option<u64> = .None
+    let at: u64 = 0
+    while true {
+        let next = xml.find_from("<w:p>", at) catch { _ => break }
+        if next >= drawing { break }
+        before = .Some(next)
+        at = next + 5
+    }
+    let start = match before {
+        .Some(i) => i,
+        .None => fail html_to_docx.support.Problem { message: "no paragraph before drawing" },
+    }
+    let close = xml.find_from("</w:p>", drawing) catch { _ => fail html_to_docx.support.Problem { message: "no paragraph end" } }
+    xml[start..close + 6].clone()
+}
+
+/// `renderParts(convert, parts, options)` as the converted package.
+priv fn convert_parts(body: str, header: str, footer: std.json.Value, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.Input {
+        html: html_to_docx.support.text_value(body),
+        header: html_to_docx.support.text_value(header),
+        options: html_to_docx.support.json(options)?,
+        footer: footer.clone(),
+    }
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+test "anchored-shapes:47 should emit one page-anchored drawing behind the text" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}text</p>")?
+        let anchors = find_anchors(xml)?
+        assert anchors.len() == 1
+        let anchor = anchors[0].clone()
+        assert attribute_of(anchor, "wp:anchor", "behindDoc")? == .Some("1")
+        assert attribute_of(anchor, "wp:anchor", "simplePos")? == .Some("0")
+        assert attribute_of(anchor, "wp:anchor", "locked")? == .Some("0")
+        assert attribute_of(anchor, "wp:anchor", "layoutInCell")? == .Some("1")
+        assert attribute_of(anchor, "wp:anchor", "allowOverlap")? == .Some("1")
+        for distance in ["distT", "distB", "distL", "distR"] {
+            assert attribute_of(anchor, "wp:anchor", distance)? == .Some("0")
+        }
+        assert anchor.contains("<wp:wrapNone/>")
+        assert anchor.contains("<wp:cNvGraphicFramePr/>")
+        html_to_docx.support.ran(SUITE, 47)
+    }
+}
+
+test "anchored-shapes:64 should position against the page in EMU" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-shape=\"rect\" data-left=\"10\" data-top=\"20\" data-width=\"30\" data-height=\"40\" data-fill=\"#123456\"></span></p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        assert anchor.contains("<wp:positionH relativeFrom=\"page\">")
+        assert anchor.contains("<wp:positionV relativeFrom=\"page\">")
+        assert offsets(anchor)? == [95250, 190500]
+        assert attribute_of(anchor, "wp:extent", "cx")? == .Some("285750")
+        assert attribute_of(anchor, "wp:extent", "cy")? == .Some("381000")
+        html_to_docx.support.ran(SUITE, 64)
+    }
+}
+
+test "anchored-shapes:81 should build a filled rect with no outline" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        assert anchor.contains("<a:graphicData uri=\"$WPS_URI\">")
+        assert anchor.contains("prst=\"rect\"")
+        assert anchor.contains("<a:avLst/>")
+        assert anchor.contains("<a:srgbClr val=\"EEF2FF\"/>")
+        assert html_to_docx.support.is_match(anchor, r#"<a:solidFill>\s*<a:srgbClr val="EEF2FF"\/>\s*<\/a:solidFill>"#)?
+        assert html_to_docx.support.is_match(anchor, r"<a:ln>\s*<a:noFill\/>\s*</a:ln>")?
+        assert html_to_docx.support.is_match(anchor, r"<(?:wps:)?bodyPr\/>")?
+        html_to_docx.support.ran(SUITE, 81)
+    }
+}
+
+test "anchored-shapes:93 should give the geometry a zero offset and the marker extent" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        assert anchor.contains("<a:off x=\"0\" y=\"0\"/>")
+        assert attribute_of(anchor, "a:ext", "cx")? == .Some("7772400")
+        assert attribute_of(anchor, "a:ext", "cy")? == .Some("914400")
+        html_to_docx.support.ran(SUITE, 93)
+    }
+}
+
+test "anchored-shapes:104 should build a stroked line with no extent height" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${line_marker()}</p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        assert anchor.contains("prst=\"line\"")
+        assert attribute_of(anchor, "wp:extent", "cy")? == .Some("0")
+        assert attribute_of(anchor, "wp:extent", "cx")? == .Some("5943600")
+        assert attribute_of(anchor, "a:ln", "w")? == .Some("19050")
+        assert anchor.contains("<a:srgbClr val=\"DEE2E6\"/>")
+        assert html_to_docx.support.is_match(anchor, r"</a:prstGeom>\s*<a:ln\b")?
+        html_to_docx.support.ran(SUITE, 104)
+    }
+}
+
+test "anchored-shapes:119 should place the anchor at the line centre y" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${line_marker()}</p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        let found = offsets(anchor)?
+        assert found.len() > 1
+        assert found[1] == 904875
+        html_to_docx.support.ran(SUITE, 119)
+    }
+}
+
+test "anchored-shapes:135 should map data-stroke-style to prstDash" {
+    provide { std.sys.Host } {
+        let rows: Vec<(Option<str>, str)> = [
+            (.Some("solid"), "solid"),
+            (.Some("dashed"), "dash"),
+            (.Some("dotted"), "sysDot"),
+            (.Some("groove"), "solid"),
+            (.None, "solid"),
+        ]
+        for row in rows {
+            let style_attribute = match row.0 {
+                .Some(style) => " data-stroke-style=\"$style\""
+                .None => "".clone()
+            }
+            let html = "<p><span data-shape=\"line\" data-left=\"0\" data-top=\"10\" data-width=\"100\" data-stroke=\"#000000\"${style_attribute}></span></p>"
+            let xml = convert_body(html)?
+            let anchor = first_anchor(find_anchors(xml)?)?
+            assert anchor.contains("<a:prstDash val=\"${row.1}\"/>")
+        }
+        html_to_docx.support.ran(SUITE, 135, rows.len())
+    }
+}
+
+test "anchored-shapes:144 should default the stroke width to one pixel" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-shape=\"line\" data-left=\"0\" data-top=\"10\" data-width=\"100\" data-stroke=\"#000000\"></span></p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        assert attribute_of(anchor, "a:ln", "w")? == .Some("9525")
+        html_to_docx.support.ran(SUITE, 144)
+    }
+}
+
+test "anchored-shapes:154 should accept a three-digit hex" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"10\" data-height=\"10\" data-fill=\"#f00\"></span></p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        assert anchor.contains("<a:srgbClr val=\"FF0000\"/>")
+        html_to_docx.support.ran(SUITE, 154)
+    }
+}
+
+test "anchored-shapes:162 should upper-case a six-digit hex" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p><span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"10\" data-height=\"10\" data-fill=\"#aabbcc\"></span></p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        assert anchor.contains("<a:srgbClr val=\"AABBCC\"/>")
+        html_to_docx.support.ran(SUITE, 162)
+    }
+}
+
+test "anchored-shapes:213 should emit nothing for invalid markers" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("an unknown shape", "<span data-shape=\"circle\" data-left=\"0\" data-top=\"0\" data-width=\"10\"></span>"),
+            ("a missing left", "<span data-shape=\"rect\" data-top=\"0\" data-width=\"10\" data-height=\"10\" data-fill=\"#fff\"></span>"),
+            ("a missing top", "<span data-shape=\"rect\" data-left=\"0\" data-width=\"10\" data-height=\"10\" data-fill=\"#fff\"></span>"),
+            ("a missing width", "<span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-height=\"10\" data-fill=\"#fff\"></span>"),
+            ("a zero width", "<span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"0\" data-height=\"10\" data-fill=\"#fff\"></span>"),
+            ("a missing height", "<span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"10\" data-fill=\"#fff\"></span>"),
+            ("a missing fill", "<span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"10\" data-height=\"10\"></span>"),
+            ("a malformed colour", "<span data-shape=\"rect\" data-left=\"0\" data-top=\"0\" data-width=\"10\" data-height=\"10\" data-fill=\"rebeccapurple\"></span>"),
+            ("a non-numeric length", "<span data-shape=\"rect\" data-left=\"ten\" data-top=\"0\" data-width=\"10\" data-height=\"10\" data-fill=\"#fff\"></span>"),
+            ("a missing stroke on a line", "<span data-shape=\"line\" data-left=\"0\" data-top=\"0\" data-width=\"10\"></span>"),
+        ]
+        for row in rows {
+            let xml = convert_body("<p>${row.1}after</p>")?
+            assert find_anchors(xml)?.len() == 0
+            assert !xml.contains("wordprocessingShape")
+            assert xml.contains("<w:t xml:space=\"preserve\">after</w:t>")
+        }
+        html_to_docx.support.ran(SUITE, 213, rows.len())
+    }
+}
+
+test "anchored-shapes:221 should not throw on a marker with every attribute broken" {
+    provide { std.sys.Host } {
+        let _ = convert_body("<p><span data-shape=\"\" data-left=\"\" data-top=\"\" data-width=\"\"></span></p>")?
+        html_to_docx.support.ran(SUITE, 221)
+    }
+}
+
+test "anchored-shapes:229 should survive the minifier as an empty element" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p>")?
+        assert find_anchors(xml)?.len() == 1
+        html_to_docx.support.ran(SUITE, 229)
+    }
+}
+
+test "anchored-shapes:234 should add no text run to its paragraph" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p>")?
+        let paragraph = paragraph_with_drawing(xml)?
+        assert !paragraph.contains("<w:t ")
+        assert !paragraph.contains("<w:rPr")
+        html_to_docx.support.ran(SUITE, 234)
+    }
+}
+
+test "anchored-shapes:242 should leave neighbouring text untouched" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>before${rect_marker()}after</p>")?
+        assert xml.contains("<w:t xml:space=\"preserve\">before</w:t>")
+        assert xml.contains("<w:t xml:space=\"preserve\">after</w:t>")
+        assert find_anchors(xml)?.len() == 1
+        html_to_docx.support.ran(SUITE, 242)
+    }
+}
+
+test "anchored-shapes:249 should work inside a <strong> and inside a table cell" {
+    provide { std.sys.Host } {
+        let in_strong = convert_body("<p><strong>bold${rect_marker()}</strong></p>")?
+        assert find_anchors(in_strong)?.len() == 1
+        let in_cell = convert_body("<table><tr><td>${rect_marker()}cell</td></tr></table>")?
+        assert find_anchors(in_cell)?.len() == 1
+        html_to_docx.support.ran(SUITE, 249)
+    }
+}
+
+test "anchored-shapes:257 should emit no drawing when no marker is present" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>ordinary paragraph</p>")?
+        assert !xml.contains("<w:drawing>")
+        assert !xml.contains("wordprocessingShape")
+        html_to_docx.support.ran(SUITE, 257)
+    }
+}
+
+test "anchored-shapes:265 should give each shape a unique docPr id" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}${line_marker()}${rect_marker()}</p>")?
+        let ids = html_to_docx.support.groups(xml, r#"<wp:docPr id="(\d+)""#, 1)?
+        assert ids.len() == 3
+        let unique: Vec<str> = []
+        for id in ids {
+            if !unique.contains(id) { unique.push(id.clone()) }
+        }
+        assert unique.len() == 3
+        html_to_docx.support.ran(SUITE, 265)
+    }
+}
+
+test "anchored-shapes:272 should raise relativeHeight with source order" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p><p>${line_marker()}</p>")?
+        let heights: Vec<i64> = []
+        for text in html_to_docx.support.groups(xml, r#"relativeHeight="(\d+)""#, 1)? {
+            let n = std.num.parse_i64(text) catch { _ => fail html_to_docx.support.Problem { message: "bad height $text" } }
+            heights.push(n)
+        }
+        assert heights.len() == 2
+        assert heights[1] > heights[0]
+        html_to_docx.support.ran(SUITE, 272)
+    }
+}
+
+test "anchored-shapes:279 should name each shape after its id" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p>")?
+        let id = capture_required(xml, r#"<wp:docPr id="(\d+)""#, 1, "docPr id")?
+        assert xml.contains("name=\"Shape $id\"")
+        html_to_docx.support.ran(SUITE, 279)
+    }
+}
+
+test "anchored-shapes:287 should emit well-formed shapes in header1.xml and footer1.xml" {
+    provide { std.sys.Host } {
+        let body = "<p>${rect_marker()}body</p>"
+        let header = "<p>${rect_marker()}head</p>"
+        let footer = "<p>${line_marker()}foot</p>"
+        let d = convert_parts(body, header, html_to_docx.support.text_value(footer), r#"{"header":true,"footer":true,"browserLayout":true}"#)?
+        let document_xml = d.text("word/document.xml")?
+        let header_xml = d.text("word/header1.xml")?
+        let footer_xml = d.text("word/footer1.xml")?
+        assert html_to_docx.support.well_formed(document_xml)
+        assert html_to_docx.support.well_formed(header_xml)
+        assert html_to_docx.support.well_formed(footer_xml)
+        assert find_anchors(header_xml)?.len() == 1
+        assert find_anchors(footer_xml)?.len() == 1
+        html_to_docx.support.ran(SUITE, 287)
+    }
+}
+
+test "anchored-shapes:304 should bind the wps and a namespaces inside a header" {
+    provide { std.sys.Host } {
+        let header = "<p>${rect_marker()}head</p>"
+        let d = convert_parts("<p>body</p>", header, html_to_docx.support.json(r#"{"$undefined": true}"#)?, r#"{"header":true,"footer":false,"browserLayout":true}"#)?
+        let header_xml = d.text("word/header1.xml")?
+        assert header_xml.contains(WPS_URI)
+        assert header_xml.contains("http://schemas.openxmlformats.org/drawingml/2006/main")
+        assert !header_xml.contains("xmlns=\"\"")
+        html_to_docx.support.ran(SUITE, 304)
+    }
+}
+
+test "anchored-shapes:320 should not add an image relationship for a shape" {
+    provide { std.sys.Host } {
+        let header = "<p>${rect_marker()}head</p>"
+        let d = convert_parts("<p>body</p>", header, html_to_docx.support.json(r#"{"$undefined": true}"#)?, r#"{"header":true,"footer":false,"browserLayout":true}"#)?
+        let name = "word/_rels/header1.xml.rels"
+        if d.has(name) {
+            assert !d.text(name)?.contains("/image")
+        }
+        html_to_docx.support.ran(SUITE, 320)
+    }
+}
+
+test "anchored-shapes:337 should follow the CT_Anchor sequence" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        let patterns = [r"<wp:simplePos\b", r"<wp:positionH\b", r"<wp:positionV\b", r"<wp:extent\b",
+            r"<wp:effectExtent\b", r"<wp:wrapNone\b", r"<wp:docPr\b", r"<wp:cNvGraphicFramePr\b",
+            r"<a:graphic\b"]
+        let order: Vec<i64> = []
+        for pattern in patterns { order.push(search_index(anchor, pattern)?) }
+        for index in order.clone() { assert index >= 0 }
+        assert order == sorted_numbers(order.clone())
+        html_to_docx.support.ran(SUITE, 337)
+    }
+}
+
+test "anchored-shapes:355 should follow the shape property sequence inside <wps:spPr>" {
+    provide { std.sys.Host } {
+        let xml = convert_body("<p>${rect_marker()}</p>")?
+        let anchor = first_anchor(find_anchors(xml)?)?
+        let shape_properties = capture_required(anchor, r"<(?:wps:)?spPr>[\s\S]*?</(?:wps:)?spPr>", 0, "spPr")?
+        let patterns = [r"<a:xfrm\b", r"<a:prstGeom\b", r"<a:solidFill\b", r"<a:ln\b"]
+        let order: Vec<i64> = []
+        for pattern in patterns { order.push(search_index(shape_properties, pattern)?) }
+        for index in order.clone() { assert index >= 0 }
+        assert order == sorted_numbers(order.clone())
+        html_to_docx.support.ran(SUITE, 355)
+    }
+}

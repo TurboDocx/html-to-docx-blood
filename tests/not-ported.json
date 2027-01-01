@@ -200,6 +200,11 @@
    "line": 212,
    "name": "what the package comes in is a Blob of a Word document where there is no Buffer",
    "reason": "Browser Blob output: a JavaScript runtime detail."
+  },
+  {
+   "line": 222,
+   "name": "what the package comes in is an error that says so where there is neither",
+   "reason": "Checks a JavaScript runtime without Buffer and Blob. The port always returns bytes."
   }
  ],
  "htmlparser2-compatibility": [
@@ -241,6 +246,18 @@
    "line": 144,
    "name": "the strict canonical form forgives the order of attributes",
    "reason": "Tests the comparison helper of zero-regression, which a byte comparison replaces."
+  }
+ ],
+ "vdom": [
+  {
+   "line": 62,
+   "name": "VNode class Prototype properties should have version on prototype",
+   "reason": "Checks a constant on a JavaScript prototype, which Blood does not have."
+  },
+  {
+   "line": 169,
+   "name": "VText class Prototype properties should have version on prototype",
+   "reason": "Checks a constant on a JavaScript prototype, which Blood does not have."
   }
  ]
 }

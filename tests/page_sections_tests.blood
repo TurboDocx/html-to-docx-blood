@@ -1,0 +1,260 @@
+/// Ported from reference/tests/page-sections.test.js.
+namespace html_to_docx.page_sections
+
+priv const SUITE: str = "page-sections"
+
+priv const PIXEL: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+
+priv const LETTER: str = r#"{"width":12240,"height":15840}"#
+priv const MARGINS: str = r#"{"top":1440,"right":1440,"bottom":1440,"left":1440,"header":720,"footer":720}"#
+priv const LANDSCAPE_SECTION: str = r#"{"orientation":"landscape","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":720,"bottom":1440,"left":720,"header":720,"footer":720}}"#
+priv const FULL_WIDTH_TABLE: str = r#"<table style="width: 100%; table-layout: fixed"><colgroup><col style="width: 50%"><col style="width: 50%"></colgroup><tr><td><p>A</p></td><td><p>B</p></td></tr></table>"#
+
+priv fn render(body: str, header: Option<str>, options: str, footer: Option<str>) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let input = html_to_docx.support.html_bands(body, header, options, footer)?
+    html_to_docx.support.convert(SUITE, input)?
+}
+
+priv fn read_part(d: html_to_docx.support.Docx, name: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    if d.has(name) { return d.text(name)? }
+    ""
+}
+
+priv fn sect_prs(xml: str) -> Vec<str> fails { html_to_docx.support.Problem } {
+    html_to_docx.support.matches(xml, r"<w:sectPr>[\s\S]*?</w:sectPr>")?
+}
+
+priv fn must_capture(text: str, pattern: str, group: u64 = 1) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(text, pattern, group)? {
+        .Some(s) => s.clone(),
+        .None => fail html_to_docx.support.Problem { message: "no match for $pattern" },
+    }
+}
+
+priv fn parse_u64(s: str) -> u64 fails { html_to_docx.support.Problem } {
+    std.num.parse_u64(s) catch { _ => fail html_to_docx.support.Problem { message: "not a number: $s" } }
+}
+
+/// `text.indexOf(value)`, in bytes, with -1 when absent.
+priv fn index_like(text: str, pattern: str) -> i64 fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.index_of(text, pattern)? {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+/// `Math.round(Number(cx) / 9525)` for a positive EMU count.
+priv fn round_emu(cx: u64) -> u64 { (cx + 4762) / 9525 }
+
+priv fn table_width_in(d: html_to_docx.support.Docx, text: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let names: Vec<str> = []
+    for name in d.names() {
+        if html_to_docx.support.is_match(name, r"^word/(header|footer)\d+\.xml$")? { names.push(name.clone()) }
+    }
+    let found: Option<str> = .None
+    for name in names {
+        let xml = read_part(d, name)?
+        if xml.contains(text) {
+            found = .Some(xml)
+            break
+        }
+    }
+    let xml = match found {
+        .Some(x) => x,
+        .None => fail html_to_docx.support.Problem { message: "no header or footer with $text" },
+    }
+    parse_u64(must_capture(xml, r##"<w:tblW w:type="dxa" w:w="(\d+)"/>"##, 1)?)?
+}
+
+test "page-sections:43 a document of several sections ends each wrapped section with a break that sets its pages up" {
+    provide { std.sys.Host } {
+        let options = r#"{"orientation":"portrait","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":1440,"bottom":1440,"left":1440,"header":720,"footer":720},"sections":[{"orientation":"landscape","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":720,"bottom":1440,"left":720,"header":720,"footer":720}}],"browserLayout":true}"#
+        let d = render("<div data-docx-section=\"0\"><p>Wide page</p></div><p>Tall page</p>", .None, options, .None)?
+        let document = d.document()?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 2
+        let first = sects[0].clone()
+        let last = sects[1].clone()
+        assert first.contains("<w:type w:val=\"nextPage\"/>")
+        assert html_to_docx.support.is_match(first, r##"<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>"##)?
+        assert html_to_docx.support.is_match(first, "w:left=\"720\"")?
+        assert html_to_docx.support.is_match(last, r##"<w:pgSz w:w="12240" w:h="15840" w:orient="portrait""##)?
+        assert index_like(document, "Wide page")? < index_like(document, "nextPage")?
+        assert index_like(document, "nextPage")? < index_like(document, "Tall page")?
+        html_to_docx.support.ran(SUITE, 43)
+    }
+}
+
+test "page-sections:67 a document of several sections gives every section the document's header and footer" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":1440,"bottom":1440,"left":1440,"header":720,"footer":720},"header":true,"footer":true,"sections":[{"orientation":"landscape","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":720,"bottom":1440,"left":720,"header":720,"footer":720}}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>One</p></div><p>Two</p>", .Some("<p>Header</p>"), options, .Some("<p>Footer</p>"))?
+        let document = d.document()?
+        let rels = read_part(d, "word/_rels/document.xml.rels")?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 2
+        let first = sects[0].clone()
+        let last = sects[1].clone()
+        let header_id = must_capture(last, r##"<w:headerReference r:id="(rId\d+)""##)?
+        let footer_id = must_capture(last, r##"<w:footerReference r:id="(rId\d+)""##)?
+        assert first.contains("<w:headerReference r:id=\"$header_id\" w:type=\"default\"/>")
+        assert first.contains("<w:footerReference r:id=\"$footer_id\" w:type=\"default\"/>")
+        assert rels.contains(header_id)
+        html_to_docx.support.ran(SUITE, 67)
+    }
+}
+
+test "page-sections:89 a document of several sections gives a section a header of its own when it brings one" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":1440,"bottom":1440,"left":1440,"header":720,"footer":720},"header":true,"sections":[{"orientation":"landscape","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":720,"bottom":1440,"left":720,"header":720,"footer":720},"headerHTML":"<p>Wide header</p>"}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>One</p></div><p>Two</p>", .Some("<p>Main header</p>"), options, .None)?
+        let document = d.document()?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 2
+        let first = sects[0].clone()
+        let last = sects[1].clone()
+        let first_header = must_capture(first, r##"<w:headerReference r:id="(rId\d+)""##)?
+        let last_header = must_capture(last, r##"<w:headerReference r:id="(rId\d+)""##)?
+        assert first_header != last_header
+        let header_parts: Vec<str> = []
+        for name in d.names() {
+            if html_to_docx.support.is_match(name, r"^word/header\d+\.xml$")? { header_parts.push(name.clone()) }
+        }
+        assert header_parts.len() == 2
+        let has_wide = false
+        let has_main = false
+        for name in header_parts {
+            let xml = read_part(d, name)?
+            if xml.contains("Wide header") { has_wide = true }
+            if xml.contains("Main header") { has_main = true }
+        }
+        assert has_wide
+        assert has_main
+        html_to_docx.support.ran(SUITE, 89)
+    }
+}
+
+test "page-sections:112 a document of several sections caps a picture to its own section's text width" {
+    provide { std.sys.Host } {
+        let html = "<div data-docx-section=\"0\"><p><img src=\"$PIXEL\" width=\"2000\" height=\"100\"></p></div><p><img src=\"$PIXEL\" width=\"2000\" height=\"100\"></p>"
+        let options = r#"{"orientation":"portrait","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":1440,"bottom":1440,"left":1440,"header":720,"footer":720},"sections":[{"orientation":"landscape","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":720,"bottom":1440,"left":720,"header":720,"footer":720}}],"browserLayout":true}"#
+        let d = render(html, .None, options, .None)?
+        let document = d.document()?
+        let widths: Vec<u64> = []
+        for cx in html_to_docx.support.groups(document, r##"<wp:extent cx="(\d+)""##, 1)? {
+            widths.push(round_emu(parse_u64(cx)?))
+        }
+        assert widths == [960u64, 624u64]
+        html_to_docx.support.ran(SUITE, 112)
+    }
+}
+
+test "page-sections:133 a document of several sections lays a section's own header and footer out on that section's page" {
+    provide { std.sys.Host } {
+        let wide = "<p>Wide header</p>$FULL_WIDTH_TABLE"
+        let wide_footer = "<p>Wide footer</p>$FULL_WIDTH_TABLE"
+        let options = r#"{"orientation":"landscape","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":720,"bottom":1440,"left":720,"header":720,"footer":720},"header":true,"footer":true,"sections":[{"orientation":"portrait","pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":1440,"bottom":1440,"left":1440,"header":720,"footer":720},"headerHTML":"<p>Tall header</p><table style=\"width: 100%; table-layout: fixed\"><colgroup><col style=\"width: 50%\"><col style=\"width: 50%\"></colgroup><tr><td><p>A</p></td><td><p>B</p></td></tr></table>","footerHTML":"<p>Tall footer</p><table style=\"width: 100%; table-layout: fixed\"><colgroup><col style=\"width: 50%\"><col style=\"width: 50%\"></colgroup><tr><td><p>A</p></td><td><p>B</p></td></tr></table>"}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>Tall page</p></div><p>Wide page</p>", .Some(wide.clone()), options, .Some(wide_footer.clone()))?
+        assert table_width_in(d, "Tall header")? == 9360
+        assert table_width_in(d, "Tall footer")? == 9360
+        assert table_width_in(d, "Wide header")? == 14400
+        assert table_width_in(d, "Wide footer")? == 14400
+        html_to_docx.support.ran(SUITE, 133)
+    }
+}
+
+test "page-sections:172 a document of several sections writes a document of one section as it always did" {
+    provide { std.sys.Host } {
+        let options = r#"{"pageSize":{"width":12240,"height":15840},"margins":{"top":1440,"right":1440,"bottom":1440,"left":1440,"header":720,"footer":720}}"#
+        let d = render("<p>Only</p>", .None, options, .None)?
+        let document = d.document()?
+        assert sect_prs(document)?.len() == 1
+        assert !document.contains("nextPage")
+        html_to_docx.support.ran(SUITE, 172)
+    }
+}
+
+test "page-sections:179 a document of several sections minifies a section's own header and footer HTML like the document's" {
+    provide { std.sys.Host } {
+        let options = r#"{"header":true,"footer":true,"sections":[{"headerHTML":"<div>\n  <p>X</p>\n  <p>Y</p>\n</div>","footerHTML":"<div>\n  <p>X</p>\n  <p>Y</p>\n</div>"}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>a</p></div><p>b</p>", .None, options, .None)?
+        let document = d.document()?
+        let rels = read_part(d, "word/_rels/document.xml.rels")?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 1
+        let first = sects[0].clone()
+        let counts: Vec<u64> = []
+        for kind in ["header", "footer"] {
+            let id = must_capture(first, "<w:${kind}Reference r:id=\"(rId\\d+)\"", 1)?
+            let target = must_capture(rels, "Id=\"$id\"[^>]*Target=\"([^\"]+)\"", 1)?
+            let part = read_part(d, "word/$target")?
+            counts.push(html_to_docx.support.count(part, r"<w:p[ >]")?)
+        }
+        assert counts == [2u64, 2u64]
+        html_to_docx.support.ran(SUITE, 179)
+    }
+}
+
+test "page-sections:197 a document of several sections converts a sections margins and page size from units like the documents own" {
+    provide { std.sys.Host } {
+        let options = r#"{"sections":[{"margins":{"top":"1in","left":"2cm"},"pageSize":{"width":"8in"}}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>a</p></div><p>b</p>", .None, options, .None)?
+        let document = d.document()?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 1
+        let first = sects[0].clone()
+        assert !first.contains("NaN")
+        assert first.contains("w:top=\"1440\"")
+        assert first.contains("w:left=\"1140\"")
+        assert first.contains("w:w=\"11520\"")
+        html_to_docx.support.ran(SUITE, 197)
+    }
+}
+
+test "page-sections:208 a document of several sections puts titlePg on the first section, not the body, for skipFirstHeaderFooter" {
+    provide { std.sys.Host } {
+        let options = r#"{"header":true,"footer":true,"skipFirstHeaderFooter":true,"sections":[{"orientation":"landscape"}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>a</p></div><p>b</p>", .None, options, .None)?
+        let document = d.document()?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 2
+        let first = sects[0].clone()
+        let body = sects[1].clone()
+        assert html_to_docx.support.count(first, r"<w:titlePg/>")? == 1
+        assert !body.contains("titlePg")
+        html_to_docx.support.ran(SUITE, 208)
+    }
+}
+
+test "page-sections:220 a document of several sections names the document's own header and footer type in a section break" {
+    provide { std.sys.Host } {
+        let options = r#"{"header":true,"footer":true,"headerType":"even","footerType":"even","sections":[{"orientation":"landscape"}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>a</p></div><p>b</p>", .None, options, .None)?
+        let document = d.document()?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 2
+        let first = sects[0].clone()
+        let body = sects[1].clone()
+        assert html_to_docx.support.is_match(body, r##"<w:headerReference r:id="rId\d+" w:type="even"/>"##)?
+        assert html_to_docx.support.is_match(first, r##"<w:headerReference r:id="rId\d+" w:type="even"/>"##)?
+        assert html_to_docx.support.is_match(first, r##"<w:footerReference r:id="rId\d+" w:type="even"/>"##)?
+        html_to_docx.support.ran(SUITE, 220)
+    }
+}
+
+test "page-sections:234 a document of several sections carries the document's line numbering into a section break, in schema order" {
+    provide { std.sys.Host } {
+        let options = r#"{"lineNumber":true,"lineNumberOptions":{"countBy":1,"start":1,"restart":"continuous"},"sections":[{"orientation":"landscape"}]}"#
+        let d = render("<div data-docx-section=\"0\"><p>a</p></div><p>b</p>", .None, options, .None)?
+        let document = d.document()?
+        let sects = sect_prs(document)?
+        assert sects.len() >= 2
+        let first = sects[0].clone()
+        let body = sects[1].clone()
+        let line_numbers = "<w:lnNumType w:countBy=\"1\" w:start=\"1\" w:restart=\"continuous\"/>"
+        assert body.contains(line_numbers)
+        assert first.contains(line_numbers)
+        assert index_like(first, "<w:pgMar")? < index_like(first, "<w:lnNumType")?
+        html_to_docx.support.ran(SUITE, 234)
+    }
+}
