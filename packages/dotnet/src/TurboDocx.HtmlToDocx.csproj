@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageId>TurboDocx.HtmlToDocx</PackageId>
+    <Version>1.25.0</Version>
+    <Authors>TurboDocx</Authors>
+    <Description>HTML to Word (.docx) for .NET. The Blood port of @turbodocx/html-to-docx, as WebAssembly.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/TurboDocx/html-to-docx-blood</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/TurboDocx/html-to-docx-blood</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>html;docx;word;html-to-docx;turbodocx;blood</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Wasmtime" Version="51.0.2" />
+    <EmbeddedResource Include="html-to-docx.wasm" LogicalName="html-to-docx.wasm" />
+    <None Include="../README.md;../LICENSE;../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,21 @@
+{
+  "name": "@turbodocx/html-to-docx-blood",
+  "version": "1.25.0",
+  "description": "HTML to Word (.docx) as WebAssembly, for Node.js and browsers. The Blood port of @turbodocx/html-to-docx.",
+  "license": "MIT",
+  "homepage": "https://github.com/TurboDocx/html-to-docx-blood#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/TurboDocx/html-to-docx-blood.git", "directory": "packages/npm" },
+  "bugs": "https://github.com/TurboDocx/html-to-docx-blood/issues",
+  "type": "module",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./html-to-docx.wasm": "./html-to-docx.wasm"
+  },
+  "imports": { "#load": { "node": "./load.node.js", "default": "./load.js" } },
+  "files": ["index.js", "load.js", "load.node.js", "index.d.ts", "html-to-docx.wasm", "LICENSE", "THIRD-PARTY-NOTICES.md"],
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=20" },
+  "publishConfig": { "access": "public" },
+  "keywords": ["html-to-docx", "html", "docx", "word", "wasm", "webassembly", "blood", "turbodocx"]
+}

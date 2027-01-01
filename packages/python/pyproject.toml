@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "turbodocx-html-to-docx"
+version = "1.25.0"
+description = "HTML to Word (.docx) for Python. The Blood port of @turbodocx/html-to-docx, as WebAssembly."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
+authors = [{ name = "TurboDocx" }]
+keywords = ["html", "docx", "word", "html-to-docx", "turbodocx", "blood"]
+dependencies = ["wasmtime>=25"]
+
+[project.urls]
+Repository = "https://github.com/TurboDocx/html-to-docx-blood"
+
+[tool.hatch.build]
+artifacts = ["*.wasm"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/turbodocx_html_to_docx"]

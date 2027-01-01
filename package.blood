@@ -1,6 +1,7 @@
 /// `html_to_docx`: converts HTML to Word (.docx) documents. A port of `@turbodocx/html-to-docx`.
 Package {
     name: "html_to_docx"
+    version: "1.25.0"
     toolchain: "0.0.30"
     caps: []
     test_caps: [.Fs, .Stdio, .Clock]

@@ -5,7 +5,7 @@ import json
 import time
 from pathlib import Path
 
-_library = ctypes.CDLL(str(Path(__file__).parent.parent / "binding" / "libhtml_to_docx.so"))
+_library = ctypes.CDLL(str(Path(__file__).parents[2] / "binding" / "libhtml_to_docx.so"))
 _library.html_to_docx_convert.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
 _library.html_to_docx_convert.restype = ctypes.c_uint64
 _library.html_to_docx_size.argtypes = [ctypes.c_uint64]

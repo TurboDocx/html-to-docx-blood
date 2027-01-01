@@ -1,0 +1,96 @@
+# Builds and tests the packages and the command line. A tag vX.Y.Z also makes the release that publish.yml takes them from.
+name: Packages
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  packages:
+    name: npm, Python and .NET
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 8.0.x }
+      - uses: ./.github/actions/blood
+      - run: node tools/pack.mjs
+      - uses: actions/upload-artifact@v4
+        with: { name: packages, path: dist/*, if-no-files-found: error }
+
+  cli:
+    name: Command line (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, runner: ubuntu-22.04 }
+          - { target: linux-arm64, runner: ubuntu-22.04-arm }
+          - { target: macos-arm64, runner: macos-latest }
+          - { target: windows-x86_64, runner: windows-latest, exe: .exe }
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: ./.github/actions/blood
+      - if: runner.os == 'Linux'
+        name: A newer Clang on an old Ubuntu, so that the program runs on old and new Linux
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo 'deb https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-18 lld-18
+          echo BLOOD_CC=clang-18 >> "$GITHUB_ENV"
+      - run: node tools/build.mjs cli "dist/html-to-docx${{ matrix.exe }}"
+        env: { BLOOD_CPU: generic } # the default needs AVX2
+      - name: Try it
+        run: |
+          echo '<h1>Hello</h1>' > page.html
+          "./dist/html-to-docx${{ matrix.exe }}" page.html -o page.docx
+          head -c 2 page.docx | grep -q PK
+          "./dist/html-to-docx${{ matrix.exe }}" --version
+      - if: runner.os == 'Linux'
+        name: It runs with glibc 2.35
+        run: "! objdump -T dist/html-to-docx | grep -E 'GLIBC_2\\.(3[6-9]|[4-9][0-9])'"
+      - name: Pack
+        run: |
+          cp LICENSE THIRD-PARTY-NOTICES.md dist/
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then 7z a "../html-to-docx-${{ matrix.target }}.zip" . ; else tar -czf "../html-to-docx-${{ matrix.target }}.tar.gz" * ; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: 'cli-${{ matrix.target }}', path: 'html-to-docx-*', if-no-files-found: error }
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [packages, cli]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum * | tee /tmp/SHA256SUMS.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "The documents of \`@turbodocx/html-to-docx\` ${TAG#v}, byte for byte." * /tmp/SHA256SUMS.txt

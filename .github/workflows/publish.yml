@@ -1,0 +1,46 @@
+# Publishes the files of a release, without stored tokens: each registry trusts this workflow ("trusted publishing").
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'The release, such as v1.25.0', required: true }
+      to: { description: 'The registry', required: true, type: choice, options: [npm, pypi, nuget] }
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: ${{ inputs.to }}
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions: { contents: read, id-token: write }
+    steps:
+      - name: Take the files of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir files
+          cd files && sha256sum -c SHA256SUMS.txt
+          mkdir ../pypi && cp *.whl turbodocx_html_to_docx-*.tar.gz ../pypi/
+
+      - if: inputs.to == 'npm'
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with: { node-version: 24, registry-url: 'https://registry.npmjs.org' }
+      - if: inputs.to == 'npm'
+        run: npm publish ./files/turbodocx-html-to-docx-blood-*.tgz --provenance --access public
+
+      - if: inputs.to == 'pypi'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with: { packages-dir: pypi }
+
+      - if: inputs.to == 'nuget'
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        id: nuget
+        with: { user: '${{ vars.NUGET_USER }}' }
+      - if: inputs.to == 'nuget'
+        env:
+          KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push files/*.nupkg --api-key "$KEY" --source https://api.nuget.org/v3/index.json
