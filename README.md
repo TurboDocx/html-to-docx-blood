@@ -1,3 +1,5 @@
+![html-to-docx for Blood, by TurboDocx](banner.png)
+
 # html-to-docx for Blood
 
 Turns HTML into Word documents, in [Blood](https://github.com/anomalyco/blood). A port of
