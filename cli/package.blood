@@ -1,8 +1,10 @@
 Package {
-    name: "html_to_docx_binding"
+    name: "html_to_docx_cli"
+    version: "1.25.0"
     toolchain: "0.0.30"
+    entry: "html_to_docx_cli.main"
+    caps: [.Fs, .Stdio, .Clock, .Env]
     deps: [
         Dep { name: "html_to_docx", source: .Git { url: "https://github.com/TurboDocx/html-to-docx-blood", tag: "v1.25.0" } }
     ]
-    ffi: Ffi { symbols: ["html_to_docx_*"] }
 }
