@@ -1,5 +1,6 @@
 /// The fidelity gate: the port must write every document v1.25.0 wrote, byte for byte, part by part, in
-/// the same order, and log and request the same things. Always runs the port, whatever `mode` says.
+/// the same order, log and request the same things, and answer every recorded call of an internal function
+/// the same. Always runs the port, whatever `mode` says.
 namespace html_to_docx.golden
 
 /// Where two parts first differ, with what surrounds it.
@@ -37,10 +38,30 @@ priv fn fault(g: html_to_docx.support.Golden, case: std.json.Value) -> str fails
     }
     if made.logs != html_to_docx.support.recorded_logs(case)? { return "logs differ" }
     if made.requests != html_to_docx.support.recorded_requests(case)? { return "image requests differ" }
+    if made.equations != html_to_docx.support.field(case, "math")?.len() { return "equations differ" }
     ""
 }
 
-/// Checks every case of a suite and prints the first few faults.
+/// One form for equal values, whatever the order of their keys.
+priv fn form(v: std.json.Value) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    html_to_docx.support.canonical(v, mut b)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// The same for one recorded call of an internal function.
+priv fn call_fault(g: html_to_docx.support.Golden, call: std.json.Value, name: str) -> str fails { html_to_docx.support.Problem } {
+    let got = html_to_docx.support.live_call(g, call, name, html_to_docx.support.field(call, "args")?) catch { html_to_docx.support.Problem { message } => return message }
+    let want = html_to_docx.support.recorded_call(call)?
+    if got.throws != want.throws { return "$name: throws ${got.throws ?? "nothing"} want ${want.throws ?? "nothing"}" }
+    if form(got.out) != form(want.out) { return "$name: got ${std.json.encode(got.out)} want ${std.json.encode(want.out)}" }
+    if form(got.after) != form(want.after) { return "$name: changes its arguments differently" }
+    if got.logs != want.logs { return "$name: logs differ" }
+    if got.requests != want.requests { return "$name: image requests differ" }
+    ""
+}
+
+/// Checks every case and call of a suite and prints the first few faults.
 priv fn same(suite: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
     let g = html_to_docx.support.golden(suite)?
     let bad: u64 = 0
@@ -51,7 +72,18 @@ priv fn same(suite: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { htm
         bad += 1
         if bad <= 3 { std.sys.Stdio.eprintln("${html_to_docx.support.str_field(case, "key")?}: $why") }
     }
-    std.sys.Stdio.eprintln("@@golden $suite ${g.cases() - bad} ${g.cases()}")
+    let calls = html_to_docx.support.field(g.index, "calls")?
+    for i in 0..calls.len() {
+        let call = calls.at(i) catch { _ => continue }
+        let name = html_to_docx.support.str_field(call, "fn")?
+        if html_to_docx.support.is_constant(call)? { continue }
+        let why = call_fault(g, call, name)?
+        if why.is_empty() { continue }
+        bad += 1
+        if bad <= 3 { std.sys.Stdio.eprintln(why) }
+    }
+    let all = g.cases() + calls.len()
+    std.sys.Stdio.eprintln("@@golden $suite ${all - bad} $all")
     bad == 0
 }
 
@@ -71,9 +103,13 @@ test "core-properties" { provide { std.sys.Host } { assert same("core-properties
 
 test "css-integration" { provide { std.sys.Host } { assert same("css-integration")? } }
 
+test "css-resolver" { provide { std.sys.Host } { assert same("css-resolver")? } }
+
 test "document-defaults-escaping" { provide { std.sys.Host } { assert same("document-defaults-escaping")? } }
 
 test "document-options" { provide { std.sys.Host } { assert same("document-options")? } }
+
+test "embedded-renderer" { provide { std.sys.Host } { assert same("embedded-renderer")? } }
 
 test "first-page" { provide { std.sys.Host } { assert same("first-page")? } }
 
@@ -85,11 +121,19 @@ test "header-footer-prefixes" { provide { std.sys.Host } { assert same("header-f
 
 test "heading-integration" { provide { std.sys.Host } { assert same("heading-integration")? } }
 
+test "heading-styles" { provide { std.sys.Host } { assert same("heading-styles")? } }
+
 test "horizontal-rule" { provide { std.sys.Host } { assert same("horizontal-rule")? } }
+
+test "html-parser" { provide { std.sys.Host } { assert same("html-parser")? } }
+
+test "htmlparser2-compatibility" { provide { std.sys.Host } { assert same("htmlparser2-compatibility")? } }
 
 test "image-container-width" { provide { std.sys.Host } { assert same("image-container-width")? } }
 
 test "image-crop-border" { provide { std.sys.Host } { assert same("image-crop-border")? } }
+
+test "image-measurement" { provide { std.sys.Host } { assert same("image-measurement")? } }
 
 test "image-processing" { provide { std.sys.Host } { assert same("image-processing")? } }
 
@@ -165,6 +209,8 @@ test "strikethrough" { provide { std.sys.Host } { assert same("strikethrough")? 
 
 test "svg-handling" { provide { std.sys.Host } { assert same("svg-handling")? } }
 
+test "svg-sanitization" { provide { std.sys.Host } { assert same("svg-sanitization")? } }
+
 test "tab-characters" { provide { std.sys.Host } { assert same("tab-characters")? } }
 
 test "table-border-matrix" { provide { std.sys.Host } { assert same("table-border-matrix")? } }
@@ -193,6 +239,12 @@ test "underline-color" { provide { std.sys.Host } { assert same("underline-color
 
 test "untrusted-input" { provide { std.sys.Host } { assert same("untrusted-input")? } }
 
+test "vdom" { provide { std.sys.Host } { assert same("vdom")? } }
+
+test "vdom-node" { provide { std.sys.Host } { assert same("vdom-node")? } }
+
 test "vtree-iteration" { provide { std.sys.Host } { assert same("vtree-iteration")? } }
+
+test "xml-escape" { provide { std.sys.Host } { assert same("xml-escape")? } }
 
 test "zero-regression" { provide { std.sys.Host } { assert same("zero-regression")? } }

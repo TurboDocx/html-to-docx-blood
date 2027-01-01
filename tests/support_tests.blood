@@ -270,17 +270,28 @@ pub fn call_value(suite: str, name: str, args: std.json.Value, variant: u64 = 0)
         if (field(c, "variant")?.as_u64() ?? 0) != variant { continue }
         std.sys.Stdio.eprintln("@@call $suite $key $variant")
         return match mode() {
-            .Oracle => Called {
-                out: match c.get_view("out") { .Some(o) => o.to_owned(), .None => .Null },
-                throws: match c.get_view("throws") { .Some(t) => t.as_str(), .None => .None },
-                requests: recorded_requests(c)?,
-                logs: recorded_logs(c)?,
-                after: match c.get_view("after") { .Some(a) => a.to_owned(), .None => .Null },
-            },
+            .Oracle => recorded_call(c)?,
             .Live => live_call(g, c, name, args)?,
         }
     }
     fail problem("suite $suite never calls $name with these arguments (key $key variant $variant). See: node tools/cases.mjs $suite")
+}
+
+/// What v1.25.0 answered.
+pub fn recorded_call(c: std.json.Value) -> Called fails { Problem } {
+    Called {
+        out: match c.get_view("out") { .Some(o) => o.to_owned(), .None => .Null },
+        throws: match c.get_view("throws") { .Some(t) => t.as_str(), .None => .None },
+        requests: recorded_requests(c)?,
+        logs: recorded_logs(c)?,
+        after: match c.get_view("after") { .Some(a) => a.to_owned(), .None => .Null },
+    }
+}
+
+/// A constant the JavaScript exports, recorded like a call without arguments.
+pub fn is_constant(c: std.json.Value) -> bool fails { Problem } {
+    let name = str_field(c, "fn")?
+    name.starts_with("constants.") || (field(c, "args")?.len() == 0 && (name.ends_with("Regex") || name.ends_with(".default")))
 }
 
 /// Runs the port's internal function with a recording's answers.
