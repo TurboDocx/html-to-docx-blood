@@ -120,10 +120,10 @@ test "vdom-node:35 counts every node under it" {
 
 test "vdom-node:40 collects the properties that can be unhooked" {
     provide { std.sys.Host } {
-        let properties = html_to_docx.support.json(r#"{"both":{},"only":{},"plain":{"hook":{"$function":true},"unhook":{"$function":true}},"text":"x","none":null}"#)?
+        let properties = html_to_docx.support.json(r#"{"both":{"$proto":{"hook":{"$function":true},"unhook":{"$function":true}}},"only":{"$proto":{"hook":{"$function":true}}},"plain":{"hook":{"$function":true},"unhook":{"$function":true}},"text":"x","none":null}"#)?
         let node = vnode_of(vnode_out([
             html_to_docx.support.text_value("div"),
-            properties,
+            properties.clone(),
             undefined_value(),
         ])?)?
         let hooks = html_to_docx.support.field(node, "hooks")?
@@ -131,13 +131,13 @@ test "vdom-node:40 collects the properties that can be unhooked" {
             .Object { keys, values } => {
                 assert keys.len() == 1
                 assert keys[0] == "both"
-                assert values[0] == html_to_docx.support.json("{}")?
+                assert values[0] == html_to_docx.support.field(properties, "both")?
             }
             _ => assert false,
         }
         let inherited = vnode_of(vnode_out([
             html_to_docx.support.text_value("div"),
-            html_to_docx.support.json("{}")?,
+            html_to_docx.support.json(r#"{"$proto":{"inherited":{"$proto":{"hook":{"$function":true},"unhook":{"$function":true}}}}}"#)?,
             undefined_value(),
         ])?)?
         assert is_undefined(html_to_docx.support.field(inherited, "hooks")?)
@@ -149,7 +149,7 @@ test "vdom-node:51 says whether anything under it has hooks" {
     provide { std.sys.Host } {
         let hooked = vnode_out([
             html_to_docx.support.text_value("div"),
-            html_to_docx.support.json(r#"{"on":{}}"#)?,
+            html_to_docx.support.json(r#"{"on":{"$proto":{"hook":{"$function":true},"unhook":{"$function":true}}}}"#)?,
             undefined_value(),
         ])?
         assert html_to_docx.support.field(vnode_of(hooked)?, "descendantHooks")?.as_bool() == .Some(false)

@@ -289,7 +289,7 @@
 +export { _resetSpanAllowance as resetSpanAllowance };
 --- a/src-rec/rec.js
 +++ b/src-rec/rec.js
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,46 @@
 +
 +const fs = require('fs'); const path = require('path'); const B = require('buffer').Buffer;
 +let seq = 0;
@@ -311,6 +311,8 @@
 +  const o = Object.fromEntries(Object.keys(v).filter((k) => k !== 'zip' && k !== 'parent' && k !== 'prev' && k !== 'next').map((k) => [k, enc(v[k], s)]));
 +  if (v.type === 'VirtualNode') return { $vnode: o };
 +  if (v.type === 'VirtualText') return { $vtext: enc(v.text) };
++  const proto = Object.getPrototypeOf(v); // a hook: Object.create({ hook, unhook })
++  if (proto && !Object.hasOwn(proto, 'constructor')) o.$proto = enc(proto, s);
 +  return o;
 +};
 +const write = (r) => { const st = expect.getState(); r.test = st.currentTestName || null; r.seq = seq++; fs.appendFileSync(path.join(process.env.REC_DIR, 'unit', path.basename(st.testPath) + '.jsonl'), JSON.stringify(r) + '\n'); };

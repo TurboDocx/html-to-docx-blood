@@ -323,5 +323,19 @@
    "only": "responseType, validateStatus, adapter, agents, lookup and beforeRedirect",
    "reason": "Settings of the JavaScript HTTP client. The host downloads; its limits are the ones in Request."
   }
+ ],
+ "untrusted-input": [
+  {
+   "line": 472,
+   "name": "untrusted HTML image addresses against a server a name that resolves to a private address is refused",
+   "only": "the count of DNS lookups",
+   "reason": "The host resolves names. What is ported: the request forbids private addresses."
+  },
+  {
+   "line": 517,
+   "name": "untrusted HTML image addresses against a server a redirect to a public address is followed, through the configured proxy",
+   "only": "the request for the redirect target",
+   "reason": "The host follows redirects, and the converter sees one request. What is ported: the picture at the end of the redirect is used."
+  }
  ]
 }

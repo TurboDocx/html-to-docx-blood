@@ -681,7 +681,8 @@ test "untrusted-input:508 a redirect to a private address is not followed" {
         let first = "http://redirect.example/a.png"
         let c = download(first)?
         throws_containing(c, "private network")?
-        assert request_urls(c.requests) == [first.clone()]
+        assert request_urls(c.requests.clone()) == [first.clone()]
+        assert all_private_blocked(c.requests) == true
         html_to_docx.support.ran(SUITE, 508)
     }
 }

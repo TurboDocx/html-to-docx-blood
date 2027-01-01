@@ -28,10 +28,11 @@ priv fn side_of(tc_mar: str, pattern: str) -> Option<Side> fails { html_to_docx.
     let all = html_to_docx.support.groups(tc_mar, pattern, 1)?
     if all.len() == 0 { return .None }
     let attrs = all[0].clone()
-    let width = html_to_docx.support.capture(attrs, r#"w:w="([^"]+)""#)? ?? "0"
-    let kind = html_to_docx.support.capture(attrs, r#"w:type="([^"]+)""#)? ?? ""
-    let w = std.num.parse_i64(width) catch { _ => 0 }
-    .Some(Side { width: w, kind })
+    let width = html_to_docx.support.capture(attrs, r#"w:w="([^"]+)""#)?
+    let kind = html_to_docx.support.capture(attrs, r#"w:type="([^"]+)""#)?
+    if width.is_none() || kind.is_none() { fail html_to_docx.support.Problem { message: "no w:w or w:type in $attrs" } }
+    let w = std.num.parse_i64(width ?? "") catch { _ => fail html_to_docx.support.Problem { message: "not a number in $attrs" } }
+    .Some(Side { width: w, kind: kind ?? "" })
 }
 
 /// `parseCellMargin(tcPr)`.

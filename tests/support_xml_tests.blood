@@ -237,15 +237,19 @@ pub fn Paragraph.text(p: Paragraph) -> str fails { Problem } {
 pub fn Paragraph.alignment(p: Paragraph) -> Option<str> fails { Problem } { capture(p.xml, "<w:jc w:val=\"([^\"]+)\"")? }
 
 pub fn Paragraph.spacing_before(p: Paragraph) -> Option<i64> fails { Problem } {
-    int_of(capture(p.xml, "<w:spacing[^>]*w:before=\"([^\"]+)\"")?)
+    int_of(capture(p.xml, "<w:spacing[^>]*w:before=\"([^\"]+)\"")?)?
 }
 
 pub fn Paragraph.spacing_after(p: Paragraph) -> Option<i64> fails { Problem } {
-    int_of(capture(p.xml, "<w:spacing[^>]*w:after=\"([^\"]+)\"")?)
+    int_of(capture(p.xml, "<w:spacing[^>]*w:after=\"([^\"]+)\"")?)?
 }
 
-priv fn int_of(s: Option<str>) -> Option<i64> {
-    match s { .Some(t) => try std.num.parse_i64(t), .None => .None }
+/// An attribute that is there must hold a number; only an absent one is `.None`.
+priv fn int_of(s: Option<str>) -> Option<i64> fails { Problem } {
+    match s {
+        .Some(t) => .Some(std.num.parse_i64(t) catch { _ => fail Problem { message: "not a number: $t" } }),
+        .None => .None,
+    }
 }
 
 pub fn Paragraph.runs(p: Paragraph) -> Vec<Run> fails { Problem } {
@@ -257,7 +261,7 @@ pub fn Paragraph.runs(p: Paragraph) -> Vec<Run> fails { Problem } {
             bold: x.contains("<w:b />") || x.contains("<w:b/>"),
             italic: x.contains("<w:i />") || x.contains("<w:i/>"),
             strike: x.contains("<w:strike ") || x.contains("<w:strike/>"),
-            font_size: int_of(capture(x, "<w:sz w:val=\"([^\"]+)\"")?),
+            font_size: int_of(capture(x, "<w:sz w:val=\"([^\"]+)\"")?)?,
             text: match capture(x, "<w:t[^>]*>(.*?)</w:t>")? { .Some(t) => .Some(decode_entities(t)), .None => .None },
         })
     }

@@ -1,0 +1,552 @@
+/// Ported from reference/tests/table-border-matrix.test.js.
+namespace html_to_docx.table_border_matrix
+
+priv const SUITE: str = "table-border-matrix"
+priv const SIDES: [str; 4] = ["top", "right", "bottom", "left"]
+
+priv struct Layout { layout: str, options: str, two_pixels: i64 }
+
+priv fn layouts() -> Vec<Layout> {
+    [
+        Layout { layout: "default layout", options: "{}", two_pixels: 16 },
+        Layout { layout: "browserLayout", options: r#"{"browserLayout": true}"#, two_pixels: 12 },
+    ]
+}
+
+priv struct Position { position: str, row: u64, column: u64, outer: Vec<str> }
+
+priv fn positions() -> Vec<Position> {
+    [
+        Position { position: "first", row: 0, column: 0, outer: ["top", "left"] },
+        Position { position: "middle", row: 1, column: 1, outer: [] },
+        Position { position: "last", row: 2, column: 2, outer: ["bottom", "right"] },
+    ]
+}
+
+// What `border: 2px solid blue; border-<side><suffix>: <value>` makes of that side.
+priv struct Side_override { suffix: str, value: str, fixed: str, sized_style: str, sized_color: str }
+
+priv fn side_overrides() -> Vec<Side_override> {
+    [
+        Side_override { suffix: "", value: "4px dashed red", fixed: "dashed 24 FF0000", sized_style: "", sized_color: "" },
+        Side_override { suffix: "", value: "3pt double #0a0", fixed: "double 24 00AA00", sized_style: "", sized_color: "" },
+        Side_override { suffix: "", value: "0", fixed: "", sized_style: "", sized_color: "" },
+        Side_override { suffix: "-width", value: "4px", fixed: "single 24 0000FF", sized_style: "", sized_color: "" },
+        Side_override { suffix: "-width", value: "1pt", fixed: "single 8 0000FF", sized_style: "", sized_color: "" },
+        Side_override { suffix: "-color", value: "red", fixed: "", sized_style: "single", sized_color: "ff0000" },
+        Side_override { suffix: "-style", value: "dotted", fixed: "", sized_style: "dotted", sized_color: "0000FF" },
+        Side_override { suffix: "-style", value: "groove", fixed: "", sized_style: "single", sized_color: "0000FF" },
+    ]
+}
+
+priv fn sized_or_fixed(fixed: str, style: str, color: str, size: i64) -> Option<str> {
+    if !style.is_empty() { return .Some("$style $size $color") }
+    if !fixed.is_empty() { return .Some(fixed.clone()) }
+    .None
+}
+
+priv fn expected_of(o: Side_override, size: i64) -> Option<str> {
+    sized_or_fixed(o.fixed, o.sized_style, o.sized_color, size)
+}
+
+priv fn sorted(items: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for item in items { out.push((item.0.clone(), item.1.clone())) }
+    out.sort_by { (a: (str, str), b: (str, str)) -> Ordering => a.0.cmp(b.0) }
+    out
+}
+
+priv fn contains_str(items: Vec<str>, needle: str) -> bool {
+    for item in items { if item == needle { return true } }
+    false
+}
+
+/// `withSide({ size, side, value })`.
+priv fn with_side(size: i64, side: str, value: Option<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in SIDES {
+        let line: Option<str> = if name == side { value.clone() } else { .Some("single $size 0000FF") }
+        match line {
+            .Some(v) => out.push((name.clone(), v.clone())),
+            .None => {}
+        }
+    }
+    sorted(out)
+}
+
+priv fn all_sides(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in SIDES { out.push((name.clone(), line.clone())) }
+    sorted(out)
+}
+
+priv fn all_sides_and_inside(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in SIDES { out.push((name.clone(), line.clone())) }
+    out.push(("insideV", line.clone()))
+    out.push(("insideH", line.clone()))
+    sorted(out)
+}
+
+/// `byEdge({ outer, atEdge, inside })`.
+priv fn by_edge(outer: Vec<str>, at_edge: str, inside: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in SIDES {
+        let line = if contains_str(outer, name) { at_edge.clone() } else { inside.clone() }
+        out.push((name.clone(), line))
+    }
+    sorted(out)
+}
+
+/// `sidesOf(node)`.
+priv fn borders_of(borders: html_to_docx.support.Node) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for child in borders.children {
+        let name = if child.name.starts_with("w:") { child.name[2..child.name.len()].clone() } else { child.name.clone() }
+        let val = child.attr("w:val") ?? "undefined"
+        let sz = child.attr("w:sz") ?? "undefined"
+        let color = child.attr("w:color") ?? "undefined"
+        out.push((name, "$val $sz $color"))
+    }
+    sorted(out)
+}
+
+/// `cellBorders(cell)`.
+priv fn cell_borders(cell: html_to_docx.support.Node) -> Vec<(str, str)> {
+    let found = cell.descendants("w:tcBorders")
+    if found.len() == 0 { return [] }
+    borders_of(found[0])
+}
+
+/// `sidesOf(descendants(node, 'w:tblBorders')[0])`.
+priv fn table_borders_of(node: html_to_docx.support.Node) -> Vec<(str, str)> {
+    let found = node.descendants("w:tblBorders")
+    if found.len() == 0 { return [] }
+    borders_of(found[0])
+}
+
+priv fn cell_side(cell: Vec<(str, str)>, name: str) -> Option<str> {
+    for pair in cell { if pair.0 == name { return .Some(pair.1.clone()) } }
+    .None
+}
+
+priv fn convert_html(html: str, options: str) -> html_to_docx.support.Docx needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    html_to_docx.support.convert(SUITE, html_to_docx.support.html_bands(html, .None, options, .None)?)?
+}
+
+/// `gridWith({ row, column, css })`.
+priv fn grid_with(row: u64, column: u64, css: str) -> str {
+    let parts: Vec<str> = ["<table>"]
+    for row_index in 0..3 {
+        parts.push("<tr>")
+        for column_index in 0..3 {
+            if row_index == row && column_index == column {
+                parts.push("<td style=\"$css\">x</td>")
+            } else {
+                parts.push("<td>x</td>")
+            }
+        }
+        parts.push("</tr>")
+    }
+    parts.push("</table>")
+    std.text.join(parts, "")
+}
+
+/// `styledCell({ row, column, css, options })`.
+priv fn styled_cell(row: u64, column: u64, css: str, options: str) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let d = convert_html(grid_with(row, column, css), options)?
+    let body = d.body()?
+    let rows = body.descendants("w:tr")
+    let cells = rows[row].descendants("w:tc")
+    cell_borders(cells[column])
+}
+
+priv struct Table_borders { table: Vec<(str, str)>, cells: Vec<Vec<(str, str)>> }
+
+/// `tableBorders({ css, attributes, options })`.
+priv fn table_borders(css: str, attributes: str, options: str) -> Table_borders needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let html = "<table $attributes style=\"$css\"><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+    let d = convert_html(html, options)?
+    let body = d.body()?
+    let cells: Vec<Vec<(str, str)>> = []
+    for cell in body.descendants("w:tc") { cells.push(cell_borders(cell)) }
+    Table_borders { table: table_borders_of(body), cells }
+}
+
+/// `cellsUnder({ css, options })`.
+priv fn cells_under(css: str, options: str) -> Vec<Vec<(str, str)>> needs { std.sys.Fs, std.sys.Stdio } fails { html_to_docx.support.Problem } {
+    let html = "<table><tr><td>a</td><td rowspan=\"3\" style=\"$css\">b</td><td>c</td></tr><tr><td>d</td><td>e</td></tr><tr><td>f</td><td>g</td></tr></table>"
+    let d = convert_html(html, options)?
+    let body = d.body()?
+    let rows = body.descendants("w:tr")
+    let out: Vec<Vec<(str, str)>> = []
+    for i in [1u64, 2u64] {
+        let cells = rows[i].descendants("w:tc")
+        out.push(cell_borders(cells[1]))
+    }
+    out
+}
+
+test "table-border-matrix:98 %layout: border-%side%suffix: %value" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for position in positions() {
+                for side in SIDES {
+                    for o in side_overrides() {
+                        let css = "border: 2px solid blue; border-${side}${o.suffix}: ${o.value}"
+                        let expected = with_side(layout.two_pixels, side, expected_of(o, layout.two_pixels))
+                        assert styled_cell(position.row, position.column, css, layout.options)? == expected
+                        rows += 1
+                    }
+                }
+            }
+        }
+        html_to_docx.support.ran(SUITE, 98, rows)
+    }
+}
+
+test "table-border-matrix:109 %layout, %position cell: border-%side-style: hidden drops an outer side and blanks an inner one" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for position in positions() {
+                for side in SIDES {
+                    let css = "border: 2px solid blue; border-${side}-style: hidden"
+                    let hidden: Option<str> = if contains_str(position.outer.clone(), side) { .None } else { .Some("nil ${layout.two_pixels} 0000FF") }
+                    let expected = with_side(layout.two_pixels, side, hidden)
+                    assert styled_cell(position.row, position.column, css, layout.options)? == expected
+                    rows += 1
+                }
+            }
+        }
+        html_to_docx.support.ran(SUITE, 109, rows)
+    }
+}
+
+test "table-border-matrix:124 %layout, %position cell: border-style reaches the sides inside the table only" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for position in positions() {
+                let css = "border: 2px solid blue; border-style: dashed"
+                let expected = by_edge(
+                    position.outer.clone(),
+                    "single ${layout.two_pixels} 0000FF",
+                    "dashed ${layout.two_pixels} 0000FF",
+                )
+                assert styled_cell(position.row, position.column, css, layout.options)? == expected
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 124, rows)
+    }
+}
+
+test "table-border-matrix:138 %layout, %position cell: border-color reaches the sides inside the table only" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for position in positions() {
+                let css = "border: 2px solid blue; border-color: FF0000"
+                let expected = by_edge(
+                    position.outer.clone(),
+                    "single ${layout.two_pixels} 0000FF",
+                    "single ${layout.two_pixels} FF0000",
+                )
+                assert styled_cell(position.row, position.column, css, layout.options)? == expected
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 138, rows)
+    }
+}
+
+test "table-border-matrix:152 browserLayout, %position cell: border-width reaches the sides inside the table only" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let options = r#"{"browserLayout": true}"#
+        for position in positions() {
+            let css = "border: 2px solid blue; border-width: 4px"
+            let expected = by_edge(position.outer.clone(), "single 12 0000FF", "single 24 0000FF")
+            assert styled_cell(position.row, position.column, css, options)? == expected
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 152, rows)
+    }
+}
+
+test "table-border-matrix:164 default layout, %position cell: border-width removes the sides inside the table, as 1.23.3 did" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for position in positions() {
+            let css = "border: 2px solid blue; border-width: 4px"
+            let expected: Vec<(str, str)> = []
+            for side in position.outer.clone() { expected.push((side.clone(), "single 16 0000FF")) }
+            assert styled_cell(position.row, position.column, css, "{}")? == sorted(expected)
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 164, rows)
+    }
+}
+
+test "table-border-matrix:174 %layout, %position cell: a later border replaces the sides set before it" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for position in positions() {
+                let css = "border-top: 4px dashed red; border-left-color: red; border: 2px solid blue"
+                let expected = all_sides("single ${layout.two_pixels} 0000FF")
+                assert styled_cell(position.row, position.column, css, layout.options)? == expected
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 174, rows)
+    }
+}
+
+test "table-border-matrix:184 %layout, %position cell: border: none draws nothing" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for position in positions() {
+                let expected: Vec<(str, str)> = []
+                assert styled_cell(position.row, position.column, "border: none", layout.options)? == expected
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 184, rows)
+    }
+}
+
+test "table-border-matrix:198 reads %css" {
+    provide { std.sys.Host } {
+        let rows: Vec<(str, str)> = [
+            ("border: 2pt solid rgb(1, 2, 3)", "single 16 010203"),
+            ("border: 2pt solid hsl(120, 100%, 25%)", "single 16 008000"),
+            ("border: 2pt inset #abc", "inset 16 AABBCC"),
+            ("border: 2pt outset notacolor", "outset 16 000000"),
+        ]
+        for row in rows {
+            assert styled_cell(1, 1, row.0, "{}")? == all_sides(row.1)
+        }
+        html_to_docx.support.ran(SUITE, 198, rows.len())
+    }
+}
+
+test "table-border-matrix:216 %layout: border" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            let borders = all_sides("single ${layout.two_pixels} 0000FF")
+            let want: Vec<Vec<(str, str)>> = [borders.clone(), borders.clone()]
+            assert cells_under("border: 2px solid blue", layout.options)? == want
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 216, rows)
+    }
+}
+
+test "table-border-matrix:224 %layout: border-%side%suffix: %value" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for side in SIDES {
+                for o in side_overrides() {
+                    if side == "bottom" && o.suffix == "-color" { continue }
+                    let css = "border: 2px solid blue; border-${side}${o.suffix}: ${o.value}"
+                    let line = expected_of(o, layout.two_pixels)
+                    let borders = with_side(layout.two_pixels, side, line)
+                    let want: Vec<Vec<(str, str)>> = [borders.clone(), borders.clone()]
+                    assert cells_under(css, layout.options)? == want
+                    rows += 1
+                }
+            }
+        }
+        html_to_docx.support.ran(SUITE, 224, rows)
+    }
+}
+
+test "table-border-matrix:235 %layout: %declaration does not reach them" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let declarations = ["border-bottom-color: red", "border-color: red", "border-style: dashed", "border-width: 4px"]
+        for layout in layouts() {
+            for declaration in declarations {
+                let css = "border: 2px solid blue; $declaration"
+                let borders = all_sides("single ${layout.two_pixels} 0000FF")
+                let want: Vec<Vec<(str, str)>> = [borders.clone(), borders.clone()]
+                assert cells_under(css, layout.options)? == want
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 235, rows)
+    }
+}
+
+test "table-border-matrix:257 %layout: border-%side%suffix: %value" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            for side in SIDES {
+                for o in side_overrides() {
+                    let css = "border: 2px solid blue; border-${side}${o.suffix}: ${o.value}"
+                    let expected = with_side(layout.two_pixels, side, expected_of(o, layout.two_pixels))
+                    let result = table_borders(css, "", layout.options)?
+                    assert result.table == expected
+                    rows += 1
+                }
+            }
+        }
+        html_to_docx.support.ran(SUITE, 257, rows)
+    }
+}
+
+test "table-border-matrix:277 %layout: %declaration sets all four sides" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let cases: Vec<(str, str, str, str)> = [
+            ("border-color: red", "", "single", "ff0000"),
+            ("border-style: dashed", "", "dashed", "0000FF"),
+            ("border-width: 4px", "single 24 0000FF", "", ""),
+            ("border-width: 1pt", "single 8 0000FF", "", ""),
+        ]
+        for layout in layouts() {
+            for row in cases {
+                let css = "border: 2px solid blue; ${row.0}"
+                let line = match sized_or_fixed(row.1, row.2, row.3, layout.two_pixels) {
+                    .Some(l) => l,
+                    .None => fail html_to_docx.support.Problem { message: "no expected line" },
+                }
+                let result = table_borders(css, "", layout.options)?
+                assert result.table == all_sides(line)
+                rows += 1
+            }
+        }
+        html_to_docx.support.ran(SUITE, 277, rows)
+    }
+}
+
+test "table-border-matrix:288 %layout: the cells at its edge draw its sides" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            let css = "border: 2px solid blue; border-top-color: red; border-right-style: dotted"
+            let result = table_borders(css, "", layout.options)?
+            let line = "single ${layout.two_pixels} 0000FF"
+            let top_bottom: Vec<(Option<str>, Option<str>)> = []
+            let rights: Vec<Option<str>> = []
+            for cell in result.cells {
+                top_bottom.push((cell_side(cell.clone(), "top"), cell_side(cell.clone(), "bottom")))
+                rights.push(cell_side(cell, "right"))
+            }
+            let want_tb: Vec<(Option<str>, Option<str>)> = [
+                (.Some("single ${layout.two_pixels} ff0000"), .None),
+                (.Some("single ${layout.two_pixels} ff0000"), .None),
+                (.None, .Some(line.clone())),
+                (.None, .Some(line.clone())),
+            ]
+            assert top_bottom == want_tb
+            let want_right: Vec<Option<str>> = [
+                .None,
+                .Some("dotted ${layout.two_pixels} 0000FF"),
+                .None,
+                .Some("dotted ${layout.two_pixels} 0000FF"),
+            ]
+            assert rights == want_right
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 288, rows)
+    }
+}
+
+test "table-border-matrix:311 %layout: border-collapse: collapse rules the inside too" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for layout in layouts() {
+            let line = "single ${layout.two_pixels} 0000FF"
+            let result = table_borders("border: 2px solid blue; border-collapse: collapse", "", layout.options)?
+            assert result.table == all_sides_and_inside(line)
+            rows += 1
+        }
+        html_to_docx.support.ran(SUITE, 311, rows)
+    }
+}
+
+test "table-border-matrix:320 leaves the inside alone with border-collapse: separate" {
+    provide { std.sys.Host } {
+        let result = table_borders("border: 2px solid blue; border-collapse: separate", "", "{}")?
+        assert result.table == all_sides("single 16 0000FF")
+        html_to_docx.support.ran(SUITE, 320)
+    }
+}
+
+test "table-border-matrix:327 draws nothing with %s" {
+    provide { std.sys.Host } {
+        let rows: Vec<str> = ["border: none", "border: 0", "border-collapse: separate", "color: red"]
+        for css in rows {
+            let result = table_borders(css, "", "{}")?
+            let no_table: Vec<(str, str)> = []
+            assert result.table == no_table
+            let no_cell: Vec<(str, str)> = []
+            let cells: Vec<Vec<(str, str)>> = [no_cell.clone(), no_cell.clone(), no_cell.clone(), no_cell]
+            assert result.cells == cells
+        }
+        html_to_docx.support.ran(SUITE, 327, rows.len())
+    }
+}
+
+test "table-border-matrix:337 takes the size of a numeric border attribute, with 1 inside" {
+    provide { std.sys.Host } {
+        let result = table_borders("", "border=\"3\"", "{}")?
+        assert result.table == all_sides("single 3 000000")
+        let outer = "single 3 000000"
+        let inner = "single 1 000000"
+        let first = sorted([
+            ("top", outer.clone()),
+            ("left", outer.clone()),
+            ("bottom", inner.clone()),
+            ("right", inner.clone()),
+        ])
+        let last = sorted([
+            ("top", inner.clone()),
+            ("left", inner.clone()),
+            ("bottom", outer.clone()),
+            ("right", outer.clone()),
+        ])
+        assert result.cells[0] == first
+        assert result.cells[3] == last
+        html_to_docx.support.ran(SUITE, 337)
+    }
+}
+
+test "table-border-matrix:346 takes any other border attribute as 1" {
+    provide { std.sys.Host } {
+        let result = table_borders("", "border=\"yes\"", "{}")?
+        let line = all_sides("single 1 000000")
+        assert result.table == line
+        let cells: Vec<Vec<(str, str)>> = [line.clone(), line.clone(), line.clone(), line]
+        assert result.cells == cells
+        html_to_docx.support.ran(SUITE, 346)
+    }
+}
+
+test "table-border-matrix:354 keeps the lines of the border attribute on the cells when the table says border-style: none" {
+    provide { std.sys.Host } {
+        let result = table_borders("border-style: none", "border=\"1\"", "{}")?
+        assert result.table == all_sides("none 1 000000")
+        let line = all_sides("single 1 000000")
+        let cells: Vec<Vec<(str, str)>> = [line.clone(), line.clone(), line.clone(), line]
+        assert result.cells == cells
+        html_to_docx.support.ran(SUITE, 354)
+    }
+}
+
+test "table-border-matrix:363 takes the table.borderOptions of the document as the default" {
+    provide { std.sys.Host } {
+        let options = r#"{"table":{"borderOptions":{"size":4,"stroke":"double","color":"336699"}}}"#
+        let result = table_borders("", "", options)?
+        assert result.table == all_sides("double 4 336699")
+        html_to_docx.support.ran(SUITE, 363)
+    }
+}

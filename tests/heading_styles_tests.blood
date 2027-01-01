@@ -9,10 +9,18 @@ priv fn styles(args: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { htm
     html_to_docx.support.text_of(called.out)?
 }
 
+/// `text.match(pattern)[0]`, which throws without a match.
+priv fn first_match(text: str, pattern: str) -> str fails { html_to_docx.support.Problem } {
+    match html_to_docx.support.capture(text, pattern, 0)? {
+        .Some(s) => s,
+        .None => fail html_to_docx.support.Problem { message: "no match for $pattern" },
+    }
+}
+
 /// The first `<w:style ... w:styleId="$id">...</w:style>` section, as the tests match it.
 priv fn section(styles_xml: str, id: str) -> str fails { html_to_docx.support.Problem } {
     let pattern = "<w:style w:type=\"paragraph\" w:styleId=\"$id\">[\\s\\S]*?</w:style>"
-    html_to_docx.support.capture(styles_xml, pattern, 0)? ?? ""
+    first_match(styles_xml, pattern)?
 }
 
 test "heading-styles:7 Heading Styles Generation Default heading styles should generate styles XML with default heading options" {
@@ -157,7 +165,7 @@ test "heading-styles:228 Heading Styles Generation Spacing configuration edge ca
         let styles_xml = styles(r#"["Calibri",22,22,"en-US",{"heading1":{"font":"Times New Roman","fontSize":48,"bold":true,"spacing":{"before":300},"keepLines":true,"keepNext":true,"outlineLevel":0}}]"#)?
         assert styles_xml.contains("w:before=\"300\"")
         let heading1_section = section(styles_xml, "Heading1")?
-        let spacing_match = html_to_docx.support.capture(heading1_section, r"<w:spacing[^>]*>", 0)? ?? ""
+        let spacing_match = first_match(heading1_section, r"<w:spacing[^>]*>")?
         assert !spacing_match.contains("w:after=")
         html_to_docx.support.ran(SUITE, 228)
     }
