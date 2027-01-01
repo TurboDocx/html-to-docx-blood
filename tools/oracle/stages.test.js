@@ -44,6 +44,8 @@ const broken = (text) => {
   return out.toWellFormed();
 };
 
+// Blood's JSON reader stops at 256 levels; deeper HTML is covered by the whole documents.
+const depth = (v) => (v && typeof v === 'object' ? 1 + Math.max(0, ...Object.values(v).map(depth)) : 0);
 const write = async (suite, fn, args, call) => {
   const row = { fn, args: enc(args), fetches: [] };
   const logs = [];
@@ -55,6 +57,7 @@ const write = async (suite, fn, args, call) => {
   try { row.out = enc(await call()); } catch (error) { row.throws = String(error.message); }
   Object.assign(console, saved);
   if (logs.length > 0) row.logs = logs;
+  if (depth(row) > 250) return row.out;
   fs.appendFileSync(path.join(process.env.REC_DIR, 'unit', `stage-${suite}.test.js.jsonl`), `${JSON.stringify(row)}\n`);
   return row.out;
 };
