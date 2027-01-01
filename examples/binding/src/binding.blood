@@ -1,0 +1,69 @@
+/// The port for programs that are not written in Blood: as WebAssembly for Node.js and browsers, and as a shared
+/// library for Python and others. `html_to_docx_convert` takes `{html, header, footer, options, now}` as JSON and returns
+/// a handle. Then ask for the size, make room for that many bytes, and take them: 0 and the document, or 1 and
+/// what went wrong.
+namespace html_to_docx_binding
+
+/// Nothing outside: linked pictures are left out. Put pictures in the HTML as `data:` addresses.
+layer Inside(now: i64): html_to_docx.Host {
+    fn now_ms() -> i64 { now }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        fail .Failed { message: "linked pictures are not downloaded" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "Sharp is not installed" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        fail .Failed { message: "no equations" }
+    }
+}
+
+priv fn part(given: std.json.Value, key: str) -> std.json.Value {
+    if given.get_view(key) is .Some(v) { v.to_owned() } else { .Null }
+}
+
+priv fn refused(why: str) -> Vec<u8> {
+    let bytes: Vec<u8> = [1]
+    bytes.append_move(std.bytes.of_str(why))
+    bytes
+}
+
+priv fn answer(input: [u8]) -> Vec<u8> {
+    let text = std.text.from_utf8_slice(input) catch { _ => return refused("the input is not UTF-8") }
+    let given = std.json.decode<std.json.Value>(text) catch { _ => return refused("the input is not JSON") }
+    let now = part(given, "now").as_i64() ?? 0
+    provide { Inside(now) } {
+        let made = html_to_docx.convert(html_to_docx.Input {
+            html: part(given, "html"), header: part(given, "header"), options: part(given, "options"), footer: part(given, "footer"),
+        }) catch {
+            html_to_docx.Error.Failed { message } => return refused(message),
+            _ => return refused("not implemented"),
+        }
+        let whole: Vec<u8> = [0]
+        whole.append_move(made.docx)
+        whole
+    }
+}
+
+@export("html_to_docx_convert")
+pub fn convert(input: [u8]) -> u64 {
+    match std.hot.try_box_new_shared(answer(input)) { .Ok(handle) => handle, .Err(_) => 0 }
+}
+
+@export("html_to_docx_size")
+pub fn size(handle: u64) -> u64 {
+    std.hot.try_with_box<Vec<u8>, u64>(handle, |bytes| bytes.len()) ?? 0
+}
+
+/// Copies the answer into `out`, which has room for all of it, and lets go of it.
+@export("html_to_docx_take")
+pub fn take(handle: u64, mut out: [u8]) -> u64 {
+    match std.hot.try_box_into_inner<Vec<u8>>(handle) {
+        .Some(bytes) => {
+            if out.len() < bytes.len() { return 0 }
+            std.slice.copy_from(mut out, bytes.view_of())
+        },
+        .None => 0,
+    }
+}

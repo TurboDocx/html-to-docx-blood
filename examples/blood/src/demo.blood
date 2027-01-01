@@ -1,0 +1,22 @@
+namespace demo
+
+layer Offline(): html_to_docx.Host {
+    fn now_ms() -> i64 { 1798761600000 }
+    fn media_id(n: u64) -> str { "$n" }
+    fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
+        fail .Failed { message: "Network error: offline" }
+    }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        fail .Failed { message: "Sharp is not installed" }
+    }
+    fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
+        fail .Failed { message: "no equations" }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, html_to_docx.Error } {
+    provide { std.sys.Host, Offline() } {
+        let made = html_to_docx.convert(html_to_docx.Input { html: .Str { value: "<h1>Hello</h1><p>From <b>Blood</b>.</p>" } })?
+        std.sys.Fs.write("hello.docx", made.docx)?
+    }
+}

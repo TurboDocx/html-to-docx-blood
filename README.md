@@ -11,7 +11,7 @@ Every part of every document is the same, byte for byte, as what version 1.25.0 
 
 With Blood 0.0.30:
 
-    blood pkg add https://github.com/TurboDocx/html-to-docx-blood --name html_to_docx --rev=<commit>
+    blood pkg add github:TurboDocx/html-to-docx-blood@v1.25.0 --name html_to_docx
 
 The package does no I/O. Your program passes it a `Host`, which downloads pictures, draws SVGs and
 translates equations, or says that it cannot:
@@ -49,6 +49,8 @@ Give `package.blood` the capabilities `caps: [.Fs, .Stdio, .Clock]`, and run it 
 **If your HTML comes from others**, your `download` must refuse private addresses: check the address it
 connects to, on every redirect too. `Host` and `Request` in
 [`src/html_to_docx.blood`](src/html_to_docx.blood) say what else is expected.
+
+From Node.js, React, Python and others: see [`examples/`](examples).
 
 ## Speed
 
@@ -117,6 +119,7 @@ You need Blood 0.0.30, Clang 16 or newer, and Node 24 for the tools.
     node tools/verify.mjs --green underline-color   # run it on the port
     node tools/mirror/run.mjs                       # the original's own tests, on the port
     node tools/mirror/lockstep.mjs                  # is a test of the original missing here?
+    node examples/check.mjs                         # build and run the examples
 
 [AGENTS.md](AGENTS.md) has the rules. `reference/` holds the original source, for comparison.
 

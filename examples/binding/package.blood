@@ -1,0 +1,8 @@
+Package {
+    name: "html_to_docx_binding"
+    toolchain: "0.0.30"
+    deps: [
+        Dep { name: "html_to_docx", source: .Git { url: "https://github.com/TurboDocx/html-to-docx-blood", tag: "v1.25.0" } }
+    ]
+    ffi: Ffi { symbols: ["html_to_docx_*"] }
+}
