@@ -16,3 +16,4 @@ folder inside, then:
 
 `tests/manifest.json` lists every test of v1.25.0: its line, its name, and how many rows it runs.
 `tests/not-ported.json` lists the ones that are not ported, each with the reason.
+With `only`, just that assertion is left out.

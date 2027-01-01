@@ -7,7 +7,8 @@ import { inflateRawSync } from 'node:zlib';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const json = (file) => JSON.parse(readFileSync(path.join(ROOT, file), 'utf8'));
 export const manifest = json('tests/manifest.json');
-export const notPorted = json('tests/not-ported.json');
+/** Tests that are not ported at all; an entry with `only` leaves out just that part of its test. */
+export const notPorted = Object.fromEntries(Object.entries(json('tests/not-ported.json')).map(([suite, all]) => [suite, all.filter((e) => !e.only)]));
 export const moduleOf = (suite) => suite.replaceAll('-', '_');
 export const linesToPort = (suite) => {
   const skip = new Set((notPorted[suite] ?? []).map((e) => e.line));

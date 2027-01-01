@@ -48,8 +48,8 @@ pub service Host {
     fn media_id(n: u64) -> str
     /// Downloads an image, within the request's limits; `attempt` counts from 1.
     fn download(request: Request, attempt: u64) -> Download fails { Error }
-    /// Draws an SVG as a PNG. A missing side keeps the picture's proportions.
-    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>) -> Vec<u8> fails { Error }
+    /// Draws an SVG as a PNG at `density` dots per inch. A missing side keeps the picture's proportions.
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Error }
     /// Turns one MathML equation into OMML (the `math.converter` option).
     fn math(mathml: str, display: bool) -> std.json.Value fails { Error }
 }

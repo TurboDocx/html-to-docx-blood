@@ -314,8 +314,6 @@ test "vdom:238 should match virtual-dom VNode structure" {
         for name in ["tagName", "properties", "children", "key", "namespace", "count", "hasWidgets", "hasThunks", "descendantHooks"] {
             assert has_property(v, name)
         }
-        // The "$vnode" encoding carries the prototype type and version.
-        assert has_property(v, "tagName")
         html_to_docx.support.ran(SUITE, 238)
     }
 }

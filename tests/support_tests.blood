@@ -146,8 +146,8 @@ pub layer html_to_docx.Host.Replay(g: Golden, case: std.json.Value): html_to_doc
     fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
         replay_download(g, case, request.url, attempt) catch { Problem { message } => fail .Failed { message } }
     }
-    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>) -> Vec<u8> fails { html_to_docx.Error } {
-        replay_raster(g, case, svg) catch { Problem { message } => fail .Failed { message } }
+    fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
+        replay_raster(g, case, svg, width, height, density) catch { Problem { message } => fail .Failed { message } }
     }
     fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
         replay_math(case, mathml, display) catch { Problem { message } => fail .Failed { message } }
@@ -172,14 +172,15 @@ priv fn replay_download(g: Golden, case: std.json.Value, url: str, attempt: u64)
     fail problem("v1.25.0 never requested $url (attempt $attempt)")
 }
 
-priv fn replay_raster(g: Golden, case: std.json.Value, svg: [u8]) -> Vec<u8> fails { Problem } {
+priv fn replay_raster(g: Golden, case: std.json.Value, svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { Problem } {
     let fetches = field(case, "fetches")?
     for i in 0..fetches.len() {
         let f = fetches.at(i) catch { _ => fail problem("bad raster") }
         if f.get_view("raster") is .None { continue }
+        if field(f, "width")?.as_u64() != width || field(f, "height")?.as_u64() != height || field(f, "density")?.as_u64() != .Some(density) { continue }
         if g.blob(str_field(f, "raster")?)?.view_of() == svg { return g.blob(str_field(f, "png")?)? }
     }
-    fail problem("v1.25.0 never rasterized this SVG")
+    fail problem("v1.25.0 never rasterized this SVG at this size")
 }
 
 priv fn replay_math(case: std.json.Value, mathml: str, display: bool) -> std.json.Value fails { Problem } {

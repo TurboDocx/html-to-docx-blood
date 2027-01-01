@@ -222,6 +222,12 @@
    "line": 195,
    "name": "Regression tests for CVE-2025-57352 fix should use our custom VNode implementation",
    "reason": "Reads the JavaScript source for npm package names."
+  },
+  {
+   "line": 204,
+   "name": "Regression tests for CVE-2025-57352 fix should create VNode instances from our implementation",
+   "only": "constructor.name and version",
+   "reason": "The name and version of a JavaScript class, which Blood does not have."
   }
  ],
  "embedded-renderer": [
@@ -258,6 +264,18 @@
    "line": 169,
    "name": "VText class Prototype properties should have version on prototype",
    "reason": "Checks a constant on a JavaScript prototype, which Blood does not have."
+  },
+  {
+   "line": 238,
+   "name": "VNode compatibility with virtual-dom should match virtual-dom VNode structure",
+   "only": "toHaveProperty('version')",
+   "reason": "A constant on a JavaScript prototype, which Blood does not have."
+  },
+  {
+   "line": 255,
+   "name": "VNode compatibility with virtual-dom should match virtual-dom VText structure",
+   "only": "toHaveProperty('version')",
+   "reason": "A constant on a JavaScript prototype, which Blood does not have."
   }
  ]
 }
