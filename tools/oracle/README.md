@@ -22,3 +22,9 @@ With `only`, just that assertion is left out.
 pictures and equations, over every HTML of the recordings and broken variants of it. To record them again, copy
 `stages.test.js` into the patched checkout's `tests/`, and run it with `REC_DIR` as above and
 `STAGE_CORPUS` set to the output of `node tools/oracle/stage-corpus.mjs`. Then build the fixtures as above.
+
+`tests/golden/fn-*.zip` hold what the functions of the renderer answered while v1.25.0 converted the
+recorded documents: up to 250 different calls of each, the document's state included. To record them
+again, run `node tools/oracle/instrument.mjs <checkout>` on the patched checkout, copy `functions.test.js`
+into its `tests/`, and run it with `REC_DIR` as above and `FN_INPUTS` set to a JSON list of
+`{html, header, options, footer}`. Then build the fixtures as above.

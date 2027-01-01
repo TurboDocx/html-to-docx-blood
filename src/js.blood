@@ -8,9 +8,10 @@ namespace html_to_docx.js
 @derive(Eq)
 pub enum Val { Undefined, Null, Bool { value: bool }, Num { value: f64 }, Str { value: str }, Object { id: u64 }, List { id: u64 }, Date { iso: str }, Function }
 
-/// What made an object: `{}`, or one of the two classes of `vdom.blood`.
+/// What made an object: `{}`, one of the two classes of `vdom.blood`, the document of `docx_document.blood`,
+/// or `new Map()` with numbers as keys (`map.get(3)` is `heap.get(map, "3")`, its size is `heap.keys(map).len()`).
 @derive(Eq)
-pub enum Class { Plain, VNode, VText }
+pub enum Class { Plain, VNode, VText, Document, Map }
 
 pub struct Heap { priv objects: Vec<std.OrderedMap<str, Val>>, priv classes: Vec<Class>, priv lists: Vec<Vec<Val>> }
 
@@ -23,7 +24,7 @@ pub fn str_val(s: str) -> Val { .Str(s.clone()) }
 /// `{}`
 pub fn Heap.object(mut h: Heap) -> Val { h.instance(.Plain) }
 
-/// An object made by `new`. Only `vdom.blood` calls this.
+/// An object made by `new`.
 pub fn Heap.instance(mut h: Heap, class: Class) -> Val {
     h.objects.push(std.OrderedMap.new<str, Val>())
     h.classes.push(class.clone())

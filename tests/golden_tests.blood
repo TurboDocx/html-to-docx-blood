@@ -119,6 +119,24 @@ test "embedded-renderer" { provide { std.sys.Host } { assert same("embedded-rend
 
 test "first-page" { provide { std.sys.Host } { assert same("first-page")? } }
 
+test "fn-cell" { provide { std.sys.Host } { assert same("fn-cell")? } }
+
+test "fn-image" { provide { std.sys.Host } { assert same("fn-image")? } }
+
+test "fn-math" { provide { std.sys.Host } { assert same("fn-math")? } }
+
+test "fn-paragraph" { provide { std.sys.Host } { assert same("fn-paragraph")? } }
+
+test "fn-render" { provide { std.sys.Host } { assert same("fn-render")? } }
+
+test "fn-run" { provide { std.sys.Host } { assert same("fn-run")? } }
+
+test "fn-svg" { provide { std.sys.Host } { assert same("fn-svg")? } }
+
+test "fn-table" { provide { std.sys.Host } { assert same("fn-table")? } }
+
+test "fn-text" { provide { std.sys.Host } { assert same("fn-text")? } }
+
 test "font-size-units" { provide { std.sys.Host } { assert same("font-size-units")? } }
 
 test "font-style" { provide { std.sys.Host } { assert same("font-style")? } }
