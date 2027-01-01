@@ -1,1 +1,8 @@
 /.deps/
+/examples/**/*.wasm
+/examples/**/*.so
+/examples/**/*.dylib
+/examples/**/*.docx
+/examples/**/package.lock
+/examples/**/node_modules/
+/examples/**/dist/

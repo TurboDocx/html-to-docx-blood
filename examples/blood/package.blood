@@ -1,0 +1,9 @@
+Package {
+    name: "demo"
+    toolchain: "0.0.30"
+    entry: "demo.main"
+    caps: [.Fs, .Stdio, .Clock]
+    deps: [
+        Dep { name: "html_to_docx", source: .Git { url: "https://github.com/TurboDocx/html-to-docx-blood", tag: "v1.25.0" } }
+    ]
+}
