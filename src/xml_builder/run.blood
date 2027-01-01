@@ -78,6 +78,15 @@ priv fn build_field_run(
     f
 }
 
+/// What `{}[key]` gives as text, for a key in lower case: the original looks names up in plain objects.
+priv fn inherited_text(key: str) -> Option<str> {
+    match key {
+        "constructor" => .Some("function Object() { [native code] }"),
+        "__proto__" => .Some("[object Object]"),
+        _ => .None,
+    }
+}
+
 pub fn build_page_field_runs(
     mut d: html_to_docx.docx_document.Docx,
     v_node: html_to_docx.js.Val,
@@ -85,11 +94,11 @@ pub fn build_page_field_runs(
     docx_document_instance: html_to_docx.js.Val,
 ) -> Option<Vec<html_to_docx.xml.Node>> fails { html_to_docx.Error } {
     let marker_attributes = d.heap.get(d.heap.get(v_node, "properties"), "attributes")
-    let field_name = std.text.lower(html_to_docx.js.trim(d.heap.text(d.heap.get(marker_attributes, "data-field"))))
+    let field_name = html_to_docx.js.lower(html_to_docx.js.trim(d.heap.text(d.heap.get(marker_attributes, "data-field"))))
     let instruction = match field_name {
         "page" => " PAGE ",
         "numpages" => " NUMPAGES ",
-        _ => return .None,
+        _ => inherited_text(field_name) ?? return .None,
     }
     let field_attributes = modified_style_attributes_builder(mut d.heap, docx_document_instance.clone(), v_node, attributes, .Undefined)
     // The element's own text is the cached result; "1" is the only honest guess when it is empty.
@@ -136,7 +145,7 @@ pub fn parse_shape_number(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -
 
 pub fn parse_shape_marker(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> html_to_docx.js.Val {
     let marker_attributes = h.get(h.get(v_node, "properties"), "attributes")
-    let shape = std.text.lower(html_to_docx.js.trim(h.text(h.get(marker_attributes.clone(), "data-shape"))))
+    let shape = html_to_docx.js.lower(html_to_docx.js.trim(h.text(h.get(marker_attributes.clone(), "data-shape"))))
     if shape != "rect" && shape != "line" { return .Null }
 
     let left = match parse_shape_number(h, h.get(marker_attributes.clone(), "data-left")) { .Some(n) => n, .None => return .Null }
@@ -166,10 +175,10 @@ pub fn parse_shape_marker(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.V
     }
     let raw_style = h.get(marker_attributes, "data-stroke-style")
     let style = if raw_style.truthy() { h.text(raw_style) } else { "solid".clone() }
-    let dash = match std.text.lower(html_to_docx.js.trim(style)) {
+    let dash = match html_to_docx.js.lower(html_to_docx.js.trim(style)) {
         "dashed" => "dash",
         "dotted" => "sysDot",
-        _ => "solid",
+        key => inherited_text(key) ?? "solid",
     }
     let marker = h.object()
     h.set(marker, "shape", .Str { value: shape })
@@ -716,11 +725,11 @@ priv fn sr_link_style_accepts(key: str, value: html_to_docx.js.Val) -> bool {
         "color" | "background" | "background-color" => is_link_color(text.clone()),
         "font-size" => sr_link_font_size(text.clone()),
         "font-style" => {
-            let lower = std.text.lower(text.clone())
+            let lower = html_to_docx.js.lower(text.clone())
             lower == "italic" || lower == "oblique" || lower == "normal"
         },
         "font-weight" => {
-            let lower = std.text.lower(text.clone())
+            let lower = html_to_docx.js.lower(text.clone())
             if lower == "bold" || lower == "bolder" || lower == "normal" || lower == "lighter" { return true }
             if text.len() == 3 && text.byte(0) >= 49u8 && text.byte(0) <= 57u8 && sr_is_digit(text.byte(1)) && sr_is_digit(text.byte(2)) { return true }
             false
@@ -770,7 +779,7 @@ pub fn link_attributes(mut h: html_to_docx.js.Heap, docx_document_instance: html
         h.set(linked.clone(), "color", .Str { value: "ffffff".clone() })
     }
     let out = h.spread(linked)
-    if std.text.lower(h.text(decoration)) == "none" {
+    if html_to_docx.js.lower(h.text(decoration)) == "none" {
         h.set(out.clone(), "noUnderline", .Bool { value: true })
     }
     out

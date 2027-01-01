@@ -15,7 +15,6 @@ priv fn tbl_js_min(a: f64, b: f64) -> f64 {
 
 priv fn tbl_abs(n: f64) -> f64 { if n < 0.0 { -n } else { n } }
 
-/// `Math.floor(depth / 5)`, and zero for what is not a number.
 priv fn tbl_number_truthy(n: f64) -> bool { n == n && n != 0.0 }
 
 priv fn tbl_some_truthy(v: Option<f64>) -> bool {
@@ -81,30 +80,10 @@ priv fn tbl_spread_set(mut h: html_to_docx.js.Heap, base: html_to_docx.js.Val, k
     out
 }
 
-/// `parseInt(text)`, with JavaScript's radix when it is written: base 16 for `0x`.
+/// `parseInt(text)` for a text that is a number: a hexadecimal one is read whole, others up to the first non-digit.
 priv fn tbl_parse_int_auto(s: str) -> f64 {
-    let t = html_to_docx.js.trim_start(s)
-    let sign: f64 = 1.0
-    let at: u64 = 0
-    if at < t.len() && (t.byte(at) == 45u8 || t.byte(at) == 43u8) {
-        if t.byte(at) == 45u8 { sign = -1.0 }
-        at += 1
-    }
-    let base: u64 = 10
-    if at + 1 < t.len() && t.byte(at) == 48u8 && (t.byte(at + 1) == 120u8 || t.byte(at + 1) == 88u8) {
-        base = 16
-        at += 2
-    }
-    let start = at
-    let out = 0.0
-    while at < t.len() {
-        let c = t.byte(at).to_u64()
-        let d: u64 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 99 }
-        if d >= base { break }
-        out = out * base.to_f64() + d.to_f64()
-        at += 1
-    }
-    if at == start { std.f64.NAN } else { sign * out }
+    let t = html_to_docx.js.trim(s)
+    if html_to_docx.js.word_at(t, 0, "0x") { html_to_docx.js.text_number(t) } else { html_to_docx.js.parse_int(t) }
 }
 
 /// `/^\d+(\.\d+)?$/` on its text.
@@ -704,7 +683,7 @@ pub fn build_table(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.
         // Handle HTML align attribute for table position (e.g., <table align="center">).
         let align = d.heap.get(table_attrs.clone(), "align")
         if align.truthy() {
-            let align_value = std.text.lower(d.heap.text(align))
+            let align_value = html_to_docx.js.lower(d.heap.text(align))
             if tbl_is_listed(align_value.clone(), ["left", "right", "center", "justify"]) {
                 d.heap.set(modified.clone(), "tableAlign", .Str { value: align_value })
             }

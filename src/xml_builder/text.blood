@@ -32,18 +32,11 @@ priv fn tb_is_line_terminator(c: u32) -> bool {
     c == 10u32 || c == 13u32 || c == 0x2028u32 || c == 0x2029u32
 }
 
-priv fn tb_is_number_letter(c: u32) -> bool {
-    (c >= 0x16ee && c <= 0x16f0) || (c >= 0x2160 && c <= 0x2182) || (c >= 0x2185 && c <= 0x2188) ||
-    c == 0x3007 || (c >= 0x3021 && c <= 0x3029) || (c >= 0x3038 && c <= 0x303a) ||
-    (c >= 0xa6e6 && c <= 0xa6ef) || (c >= 0x10140 && c <= 0x10174) || c == 0x10341 || c == 0x1034a ||
-    (c >= 0x103d1 && c <= 0x103d5) || (c >= 0x12400 && c <= 0x1246e)
-}
-
+/// `\p{L}`, for what follows: a character whose upper case differs. Those that are no letters are one mark,
+/// the Roman numerals and the circled letters.
 priv fn tb_is_letter(c: std.text.Char) -> bool {
-    if !std.text.is_alphabetic(c) { return false }
-    if std.text.mark_kind(c) is .Some(_) { return false }
     let cp: u32 = c
-    !tb_is_number_letter(cp)
+    std.text.is_alphabetic(c) && cp != 0x345 && !(cp >= 0x2170 && cp <= 0x217f) && !(cp >= 0x24d0 && cp <= 0x24e9)
 }
 
 priv fn tb_is_capitalize_before(c: u32) -> bool {
@@ -142,7 +135,7 @@ priv fn tb_match_ci(s: str, at: u64, word: str) -> bool {
 
 /// `String(value).trim().toLowerCase()` (JS \s, Unicode lower).
 priv fn tb_lower_trim(h: html_to_docx.js.Heap, v: html_to_docx.js.Val) -> str {
-    std.text.lower(html_to_docx.js.trim(h.text(v)))
+    html_to_docx.js.lower(html_to_docx.js.trim(h.text(v)))
 }
 
 // ---------------------------------------------------------------- borders and small values
@@ -316,7 +309,7 @@ pub fn build_table_row_height(mut d: html_to_docx.docx_document.Docx, table_row_
 
 pub fn build_vertical_alignment(mut d: html_to_docx.docx_document.Docx, vertical_alignment: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
     let alignment = vertical_alignment.clone()
-    if std.text.lower(d.heap.text(alignment)).clone() == "middle" { alignment = .Str { value: "center".clone() } }
+    if html_to_docx.js.lower(d.heap.text(alignment)).clone() == "middle" { alignment = .Str { value: "center".clone() } }
     let f = d.w_fragment()?
     let e = d.w_ele(f, "vAlign")?
     d.w_att(e, "val", alignment)?
@@ -1040,8 +1033,9 @@ pub fn border_width_to_eighth_points(h: html_to_docx.js.Heap, token: html_to_doc
     let unit = ""
     if at == text.len() {
         unit = ""
-    } else if at + 2 == text.len() && (tb_match_ci(text, at, "px") || tb_match_ci(text, at, "pt") || tb_match_ci(text, at, "cm") || tb_match_ci(text, at, "in")) {
-        unit = std.text.ascii_lower_str(text[at..at + 2].clone())
+    } else if tb_is_listed(text[at..text.len()].clone(), ["px", "pt", "cm", "in"]) {
+        // Only in lower case: a rule's height comes as it was written.
+        unit = text[at..text.len()].clone()
     } else {
         return .Undefined
     }
@@ -1099,7 +1093,7 @@ pub fn parse_paragraph_border(mut h: html_to_docx.js.Heap, border_string: html_t
     let size = 18.0
     let color = "auto".clone()
     for token in tokens {
-        let lower = std.text.lower(token.clone())
+        let lower = html_to_docx.js.lower(token.clone())
         let width = border_width_to_eighth_points(h, .Str { value: lower.clone() })
         if lower == "none" || lower == "hidden" {
             has_stroke = false
@@ -1667,7 +1661,7 @@ pub fn modified_style_attributes_builder(mut h: html_to_docx.js.Heap, docx_docum
                 let existing_td = h.get(modified, "textDecoration")
                 let value = if existing_td.truthy() { existing_td } else { h.object() }
                 for raw_part in value_parts {
-                    let value_part = std.text.lower(raw_part.clone())
+                    let value_part = html_to_docx.js.lower(raw_part.clone())
                     if html_to_docx.color_conversion.is_color_code(value_part.clone()) {
                         h.set(value, "color", .Str { value: html_to_docx.color_conversion.fixup_color_code(value_part) })
                     } else if is_text_decoration_style(value_part.clone()) {
@@ -1738,7 +1732,7 @@ pub fn modified_style_attributes_builder(mut h: html_to_docx.js.Heap, docx_docum
             if node_attrs.truthy() {
                 let html_align = h.get(node_attrs, "align")
                 if html_align.truthy() {
-                    let lower = std.text.lower(h.text(html_align))
+                    let lower = html_to_docx.js.lower(h.text(html_align))
                     if tb_is_listed(lower.clone(), ["left", "right", "center", "justify"]) {
                         h.set(modified, "textAlign", .Str { value: lower })
                     }

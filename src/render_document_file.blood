@@ -97,7 +97,7 @@ pub fn list_attribute(h: html_to_docx.js.Heap, list_node: html_to_docx.js.Val, n
 }
 
 pub fn is_true_attribute(value: html_to_docx.js.Val) -> bool {
-    match value { .Str(text) => html_to_docx.js.trim(text).lower() == "true", _ => false }
+    match value { .Str(text) => html_to_docx.js.lower(html_to_docx.js.trim(text)) == "true", _ => false }
 }
 
 /// `<ul data-checklist="true">`: its items get a checkbox.
@@ -126,7 +126,7 @@ pub fn joins_outline_list(h: html_to_docx.js.Heap, list_node: html_to_docx.js.Va
     let numbering = list_attribute(h, list_node, "data-numbering")
     if !(numbering is .Undefined) { return numbering == html_to_docx.js.str_val("outline") }
     let kind = h.get(style_of(h, list_node), "list-style-type")
-    !kind.truthy() || html_to_docx.js.trim(h.text(kind)).lower() == "decimal"
+    !kind.truthy() || html_to_docx.js.lower(html_to_docx.js.trim(h.text(kind))) == "decimal"
 }
 
 /// The numbering of a list at `level`, set on `to`: `numberingId`, `outline` and `checklist`. The lists of one outline share a
@@ -178,7 +178,7 @@ priv fn classify(h: html_to_docx.js.Heap, children: html_to_docx.js.Val, mut ord
             if h.get(node, "text").truthy() { ordered.push(ItemPart { role: .Inline, node: node.clone() }) }
             continue
         }
-        let tag = tag_of(h, node).lower()
+        let tag = html_to_docx.js.lower(tag_of(h, node))
         if is_block(tag) { ordered.push(ItemPart { role: .Block, node: node.clone() }) }
         else if tag == "ul" || tag == "ol" { ordered.push(ItemPart { role: .Sublist, node: node.clone() }) }
         else if tag == "div" { classify(h, h.get(node, "children"), mut ordered) }
@@ -291,7 +291,7 @@ pub fn build_list(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.j
         if parent_is_list { inherited_style = without_list_container_styles(mut d.heap, inherited_style) }
 
         // No table carries a marker in Word: it goes between the item's paragraphs.
-        if is_vnode && tag.lower() == "table" {
+        if is_vnode && html_to_docx.js.lower(tag) == "table" {
             let attributes = table_attributes(mut d, .Some(table_depth))
             let table = html_to_docx.xml_builder.build_table(mut d, node, attributes)?
             d.import(xml_fragment, table)?
@@ -344,10 +344,10 @@ priv fn queue_children(mut d: html_to_docx.docx_document.Docx, entry: html_to_do
             continue
         }
         let is_vnode = html_to_docx.vdom.is_vnode(d.heap, child)
-        let tag = if is_vnode { tag_of(d.heap, child).lower() } else { "" }
+        let tag = if is_vnode { html_to_docx.js.lower(tag_of(d.heap, child)) } else { "" }
         if !out.is_empty() && tag != "li" {
             let last = d.heap.get(out[out.len() - 1], "node")
-            if html_to_docx.vdom.is_vnode(d.heap, last) && tag_of(d.heap, last).lower() == "p" {
+            if html_to_docx.vdom.is_vnode(d.heap, last) && html_to_docx.js.lower(tag_of(d.heap, last)) == "p" {
                 d.heap.push(d.heap.get(last, "children"), child.clone())
                 continue
             }
@@ -439,7 +439,7 @@ pub fn inherit_container_styles(mut h: html_to_docx.js.Heap, v_node: html_to_doc
 pub fn table_suppresses_spacing_after(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, document: html_to_docx.js.Val) -> bool {
     if !h.get(document, "browserLayout").truthy() { return false }
     let suppress = list_attribute(h, v_node, "data-no-spacing-after")
-    !(suppress is .Undefined) && html_to_docx.js.trim(h.text(suppress)).lower() != "false"
+    !(suppress is .Undefined) && html_to_docx.js.lower(html_to_docx.js.trim(h.text(suppress))) != "false"
 }
 
 /// The paragraph that ends a section: its page, and marks where `generate_document_xml` writes its header and footer.
