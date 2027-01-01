@@ -189,7 +189,9 @@ priv fn replay_download(g: Golden, case: std.json.Value, url: str, attempt: u64)
 /// The recording has the error axios threw; a Host gives what `downloadImageToBase64` made of it, which the
 /// recorded call threw or logged.
 priv fn download_failure(case: std.json.Value, url: str, error: str) -> str {
-    if case.get_view("throws") is .Some(t) { return t.as_str() ?? "" }
+    if (case.get_view("fn") ?? .Null).as_str() == .Some("utils/image.downloadImageToBase64") {
+        return (case.get_view("throws") ?? .Null).as_str() ?? ""
+    }
     let logs = recorded_logs(case) catch { _ => return error.clone() }
     for log in logs {
         for start in [" failed for $url: ", "[ERROR] downloadAndCacheImage: Failed to convert URL to base64 after "] {

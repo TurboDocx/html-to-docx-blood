@@ -356,11 +356,13 @@ priv fn rasterize(h: html_to_docx.js.Heap, input: SvgInput, options: html_to_doc
         .Bytes { value } => value.clone(),
         .Invalid => fail .Failed { message: "Invalid SVG input type" },
     }
+    if svg_buffer.is_empty() { fail failed("Input Buffer is empty") }
     let density: u64 = match h.get(options, "density") {
+        .Undefined | .Null => 72,
         .Num(n) => if n >= 1.0 && n <= 100000.0 { n.to_u64() } else {
             fail .Failed { message: "Expected number between 1 and 100000 for density but received ${html_to_docx.js.number_text(n)} of type number" }
         },
-        _ => 72,
+        _ => fail failed("A number was expected"),
     }
     let width: Option<u64> = .None
     let height: Option<u64> = .None

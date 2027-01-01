@@ -24,7 +24,8 @@ pub struct Input {
 }
 
 /// An image to download. Unless `allow_private_network`, a host must refuse addresses on this
-/// machine and its private network, on every redirect too.
+/// machine and its private network, on every redirect too: the address it connects to, not only the name.
+/// A redirect may only lead to http or https, and reading stops at `max_bytes`.
 @derive(Eq, Show)
 pub struct Request {
     pub url: str

@@ -233,6 +233,18 @@ test "sizes no picture can have are refused, and do not trap" {
     assert drawn(20.0, 1e300) == "Failed to convert SVG to PNG: Expected number between 1 and 100000 for density but received 1e+300 of type number"
 }
 
+test "an empty svg is an error" {
+    provide { html_to_docx.Host.Echo() } {
+        let h = html_to_docx.js.Heap.new()
+        let message = ""
+        let _png = html_to_docx.image.convert_svg_to_png(h, .Text { value: "" }, .Undefined) catch {
+            html_to_docx.Error.Failed { message: m } => { message = m.clone(); [] },
+            _ => [],
+        }
+        assert message == "Failed to convert SVG to PNG: Input Buffer is empty"
+    }
+}
+
 test "sizes of an odd svg" {
     let first = html_to_docx.image.parse_svg_dimensions("viewBox= x viewBox=\"0 0 10 20\"")
     assert first.width == 300.0 && first.height == 150.0
