@@ -5,7 +5,7 @@ Turns HTML into Word documents, in Node.js and in the browser. It is
 [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly: the same documents, no dependencies.
 
 ```bash
-npm install @turbodocx/html-to-docx-blood
+npm install https://github.com/TurboDocx/html-to-docx-blood/releases/download/v1.25.0/turbodocx-html-to-docx-blood-1.25.0.tgz
 ```
 
 ```js

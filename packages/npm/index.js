@@ -1,20 +1,13 @@
+import load from '#load';
+
+const KEEP = 128 * 1024 * 1024; // WebAssembly memory never shrinks: above this, start a new instance
 let compiling;
 let exports_;
-
-const compile = async () => {
-  const file = new URL('./html-to-docx.wasm', import.meta.url);
-  if (file.protocol === 'file:') {
-    const { readFile } = await import('node:fs/promises');
-    return WebAssembly.compile(await readFile(file));
-  }
-  const response = await fetch(file);
-  if (!response.ok) throw new Error(`Cannot load ${file}: ${response.status}`);
-  return WebAssembly.compile(await response.arrayBuffer());
-};
 
 /** For where files cannot be loaded, such as Cloudflare Workers: give it the module, or its bytes. */
 export const useWasm = (wasm) => {
   compiling = wasm instanceof WebAssembly.Module ? Promise.resolve(wasm) : WebAssembly.compile(wasm);
+  compiling.catch(() => {}); // the next conversion reports it
   exports_ = undefined;
 };
 
@@ -31,7 +24,7 @@ const plain = (value) => {
 
 export default async function HTMLtoDOCX(html, header, options, footer) {
   if (typeof options?.math?.converter === 'function') throw new Error('math.converter is not supported here: use @turbodocx/html-to-docx');
-  compiling ??= compile();
+  compiling ??= load().then((bytes) => WebAssembly.compile(bytes));
   let module;
   try { module = await compiling; } catch (error) { compiling = undefined; throw error; }
   exports_ ??= new WebAssembly.Instance(module).exports;
@@ -54,6 +47,7 @@ export default async function HTMLtoDOCX(html, header, options, footer) {
     take(handle, made, size);
     const answer = new Uint8Array(memory.buffer, made, size).slice();
     free(made, size);
+    if (memory.buffer.byteLength > KEEP) exports_ = undefined;
     if (answer[0] !== 0) throw new Error(new TextDecoder().decode(answer.subarray(1)));
     return answer.slice(1);
   } catch (error) {

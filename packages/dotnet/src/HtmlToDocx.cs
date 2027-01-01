@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Wasmtime;
 
 namespace TurboDocx;
@@ -8,7 +9,9 @@ namespace TurboDocx;
 public static class HtmlToDocx
 {
     private static readonly object Gate = new();
+    private const long Keep = 128 * 1024 * 1024; // WebAssembly memory never shrinks: above this, start a new instance
     private static readonly Engine Engine = new();
+    private static readonly JsonSerializerOptions Json = new() { Converters = { new Date(), new DateOffset() } };
     private static readonly Lazy<Module> Module = new(Load);
     private static (Store Store, Instance Instance)? running;
 
@@ -28,23 +31,48 @@ public static class HtmlToDocx
             ["footer"] = footer,
             ["options"] = options ?? new { },
             ["now"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-        });
+        }, Json);
         byte[] answer;
         lock (Gate)
         {
             try
             {
                 answer = Ask(given);
+                if (running?.Instance.GetMemory("memory")!.GetLength() > Keep) Stop();
             }
             catch
             {
                 // It stopped for good: start a new one next time.
-                running?.Store.Dispose();
-                running = null;
+                Stop();
                 throw;
             }
         }
         return answer[0] == 0 ? answer[1..] : throw new ArgumentException(Encoding.UTF8.GetString(answer, 1, answer.Length - 1));
+    }
+
+    private static void Stop()
+    {
+        running?.Store.Dispose();
+        running = null;
+    }
+
+    private static void WriteDate(Utf8JsonWriter writer, DateTime utc)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("$date", utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture));
+        writer.WriteEndObject();
+    }
+
+    private sealed class Date : JsonConverter<DateTime>
+    {
+        public override DateTime Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => throw new NotSupportedException();
+        public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) => WriteDate(writer, value.ToUniversalTime());
+    }
+
+    private sealed class DateOffset : JsonConverter<DateTimeOffset>
+    {
+        public override DateTimeOffset Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => throw new NotSupportedException();
+        public override void Write(Utf8JsonWriter writer, DateTimeOffset value, JsonSerializerOptions options) => WriteDate(writer, value.UtcDateTime);
     }
 
     private static byte[] Ask(byte[] given)

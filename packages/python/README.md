@@ -4,7 +4,7 @@ Turns HTML into Word documents. It is [`@turbodocx/html-to-docx`](https://github
 written in [Blood](https://github.com/anomalyco/blood) and run as WebAssembly: the same documents, no Node.js.
 
 ```bash
-pip install turbodocx-html-to-docx
+pip install https://github.com/TurboDocx/html-to-docx-blood/releases/download/v1.25.0/turbodocx_html_to_docx-1.25.0-py3-none-any.whl
 ```
 
 ```python

@@ -1,6 +1,11 @@
+import io
 import unittest
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from unittest import mock
 
+import turbodocx_html_to_docx as package
 from turbodocx_html_to_docx import html_to_docx
 
 
@@ -13,6 +18,23 @@ class Convert(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nested more than 256"):
             html_to_docx("<div>" * 5000)
         self.assertEqual(html_to_docx("<p>again</p>")[:2], b"PK")
+
+    def test_nesting_up_to_the_limit(self):
+        self.assertEqual(html_to_docx("<table><tr><td>" * 84 + "x" + "</td></tr></table>" * 84)[:2], b"PK")
+
+    def test_goes_on_after_a_crash(self):
+        with mock.patch.object(package, "_ask", side_effect=RuntimeError("trap")), self.assertRaises(RuntimeError):
+            html_to_docx("<p>x</p>")
+        self.assertEqual(html_to_docx("<p>again</p>")[:2], b"PK")
+
+    def test_lets_go_of_much_memory(self):
+        html_to_docx("<p>hello world</p>" * 20000)
+        self.assertIsNone(package._running)
+        self.assertEqual(html_to_docx("<p>again</p>")[:2], b"PK")
+
+    def test_dates(self):
+        made = html_to_docx("<p>x</p>", options={"createdAt": datetime(2020, 1, 2, tzinfo=timezone.utc)})
+        self.assertIn(b"2020-01-02T00:00:00", zipfile.ZipFile(io.BytesIO(made)).read("docProps/core.xml"))
 
     def test_threads(self):
         with ThreadPoolExecutor(8) as pool:

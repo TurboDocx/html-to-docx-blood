@@ -3,9 +3,8 @@
 Turns HTML into Word documents. It is [`@turbodocx/html-to-docx`](https://github.com/TurboDocx/html-to-docx) 1.25.0,
 written in [Blood](https://github.com/anomalyco/blood) and run as WebAssembly: the same documents, no Node.js.
 
-```bash
-dotnet add package TurboDocx.HtmlToDocx
-```
+Download [`TurboDocx.HtmlToDocx.1.25.0.nupkg`](https://github.com/TurboDocx/html-to-docx-blood/releases/download/v1.25.0/TurboDocx.HtmlToDocx.1.25.0.nupkg) into a folder that is a
+[local NuGet source](https://learn.microsoft.com/nuget/hosting-packages/local-feeds), and add it from there.
 
 ```csharp
 using TurboDocx;

@@ -12,7 +12,8 @@
     ".": { "types": "./index.d.ts", "default": "./index.js" },
     "./html-to-docx.wasm": "./html-to-docx.wasm"
   },
-  "files": ["index.js", "index.d.ts", "html-to-docx.wasm", "LICENSE", "THIRD-PARTY-NOTICES.md"],
+  "imports": { "#load": { "node": "./load.node.js", "default": "./load.js" } },
+  "files": ["index.js", "load.js", "load.node.js", "index.d.ts", "html-to-docx.wasm", "LICENSE", "THIRD-PARTY-NOTICES.md"],
   "scripts": { "test": "node --test" },
   "engines": { "node": ">=20" },
   "publishConfig": { "access": "public" },
