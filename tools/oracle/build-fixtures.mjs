@@ -77,7 +77,8 @@ for (const file of [...new Set([recDir, path.join(recDir, 'unit')].flatMap((d) =
     calls.push(call);
   }
   const out = new JSZip();
-  out.file('index.json', JSON.stringify({ suite, source: 'v1.25.0', cases, calls }), EPOCH);
+  // As bytes: JSZip breaks an emoji on the edge of a block when it is given a string.
+  out.file('index.json', Buffer.from(JSON.stringify({ suite, source: 'v1.25.0', cases, calls })), EPOCH);
   for (const [id, b] of [...blobs].sort(([a], [b]) => (a < b ? -1 : 1))) out.file(`blobs/${id}`, b, EPOCH);
   writeFileSync(path.join(outDir, `${suite}.zip`), await out.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 9 } }));
   total += cases.length; totalCalls += calls.length;

@@ -117,6 +117,15 @@ const changed = (inputs) => {
 };
 
 jest.setTimeout(3600000);
+// JSZip breaks an emoji on the edge of a block when it is given a string, and v1.25.0 gives it strings. The port
+// does not copy that. Remove this once html-to-docx `main` gives JSZip bytes.
+const zip = require('jszip').prototype;
+const { file } = zip;
+zip.file = function bytes(name, data, ...rest) {
+  if (arguments.length === 1) return file.call(this, name);
+  return file.call(this, name, typeof data === 'string' && !rest[0]?.base64 && !rest[0]?.binary ? Buffer.from(data) : data, ...rest);
+};
+
 test('fuzz', async () => {
   const RealDate = Date;
   global.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : ['2027-01-01T00:00:00.000Z'])); } static now() { return 1798761600000; } };
