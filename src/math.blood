@@ -1,0 +1,8 @@
+/// A port of src/utils/math.js.
+namespace html_to_docx.math
+
+/// `isEquation(vNode, docxDocumentInstance)`
+pub fn is_equation(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> bool { false }
+
+/// `buildMath(vNode, docxDocumentInstance, runPropertiesFragment)`
+pub fn build_math(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, run_properties: Option<html_to_docx.xml.Node>) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }

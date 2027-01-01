@@ -68,6 +68,7 @@ pub fn Heap.keys(h: Heap, o: Val) -> Vec<str> {
         if array_index(key) is .Some(n) { indexes.push(n) } else { names.push(key.clone()) }
     }
     if indexes.is_empty() { return names }
+    if h.classes[id] == .Map { return h.objects[id].keys() }
     indexes.sort()
     let out: Vec<str> = []
     for n in indexes { out.push("$n") }

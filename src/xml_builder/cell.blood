@@ -1,0 +1,15 @@
+/// Lines 4290 to 5152 of src/helpers/xml-builder.js, ported. Table cells and rows.
+namespace html_to_docx.xml_builder
+
+/// The left and right margin every table gives its cells, in TWIPs; top and bottom get half.
+pub const DEFAULT_TABLE_CELL_MARGIN: f64 = 160.0
+
+pub fn declared_column_span_of(h: html_to_docx.js.Heap, cell_vnode: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn column_span_of(h: html_to_docx.js.Heap, cell_vnode: html_to_docx.js.Val) -> f64 { 0.0 }
+
+pub fn grid_column_count_of_row(h: html_to_docx.js.Heap, row_vnode: html_to_docx.js.Val) -> f64 { 0.0 }
+
+pub fn is_empty_table_row(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> bool { false }
+
+pub fn build_table_row(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, row_span_map: html_to_docx.js.Val, row_index_equivalent: str) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }

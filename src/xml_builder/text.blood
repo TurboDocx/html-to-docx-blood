@@ -1,0 +1,76 @@
+/// Lines 65 to 1600 of src/helpers/xml-builder.js, ported. Text, lengths, colors, borders and the properties of runs.
+namespace html_to_docx.xml_builder
+
+/// `paragraphBorderSides`
+pub const PARAGRAPH_BORDER_SIDES: [str; 4] = ["top", "left", "bottom", "right"]
+
+/// `{ name, fragment }`: one child of an element whose children have a fixed order.
+pub struct Child { pub name: str, pub fragment: html_to_docx.xml.Node }
+
+pub fn set_up_directional_border_stroke(mut h: html_to_docx.js.Heap, border_strike: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn set_up_directional_border_color(mut h: html_to_docx.js.Heap, border_color: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn set_up_directional_border_size(mut h: html_to_docx.js.Heap, border_object: html_to_docx.js.Val, border_size: html_to_docx.js.Val) {  }
+
+pub fn set_border_index_equivalent(index: u64, length: u64) -> str { "" }
+
+pub fn has_dimension_units(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> bool { false }
+
+pub fn layout_of(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn transform_text(h: html_to_docx.js.Heap, text: str, transformation: html_to_docx.js.Val, options: html_to_docx.js.Val) -> str { "" }
+
+pub fn build_table_row_height(mut d: html_to_docx.docx_document.Docx, table_row_height: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_vertical_alignment(mut d: html_to_docx.docx_document.Docx, vertical_alignment: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_vertical_merge(mut d: html_to_docx.docx_document.Docx, vertical_merge: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_shading(mut d: html_to_docx.docx_document.Docx, color_code: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_line_break(mut d: html_to_docx.docx_document.Docx, kind: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_border(mut d: html_to_docx.docx_document.Docx, border_side: html_to_docx.js.Val, border_size: html_to_docx.js.Val, border_spacing: html_to_docx.js.Val, border_color: html_to_docx.js.Val, border_stroke: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_text_element(mut d: html_to_docx.docx_document.Docx, text: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_text_elements(mut d: html_to_docx.docx_document.Docx, text: html_to_docx.js.Val, preformatted: html_to_docx.js.Val, options: html_to_docx.js.Val) -> Vec<html_to_docx.xml.Node> fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn import_fragments(mut d: html_to_docx.docx_document.Docx, parent: html_to_docx.xml.Node, fragments: Vec<html_to_docx.xml.Node>) fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_text_decoration(mut d: html_to_docx.docx_document.Docx, value: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn fixup_font_size(h: html_to_docx.js.Heap, font_size_string: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn resolve_font_size(h: html_to_docx.js.Heap, font_size_string: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val, inherited_font_size: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn fixup_line_height(h: html_to_docx.js.Heap, line_height: html_to_docx.js.Val, font_size: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn fixup_row_height(h: html_to_docx.js.Heap, row_height_string: html_to_docx.js.Val, parent_height: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn fixup_column_width(h: html_to_docx.js.Heap, column_width_string: html_to_docx.js.Val, parent_width: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn absolute_length_to_twip(h: html_to_docx.js.Heap, length_string: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn is_dark_on_dark(h: html_to_docx.js.Heap, color: html_to_docx.js.Val, background: html_to_docx.js.Val) -> bool { false }
+
+pub fn cascade_styles(mut h: html_to_docx.js.Heap, parent_vnode: html_to_docx.js.Val, child_vnodes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) {  }
+
+pub fn horizontal_rule_paragraph(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn border_style_parser(h: html_to_docx.js.Heap, style: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn border_size_parser(h: html_to_docx.js.Heap, border_size: html_to_docx.js.Val, exact_pixel_borders: bool) -> html_to_docx.js.Val { .Undefined }
+
+pub fn css_border_parser(mut h: html_to_docx.js.Heap, border_string: html_to_docx.js.Val, default_border_options: html_to_docx.js.Val, exact_pixel_borders: bool) -> html_to_docx.js.Val { .Undefined }
+
+pub fn modified_style_attributes_builder(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, options: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+
+pub fn build_formatting(mut d: html_to_docx.docx_document.Docx, html_tag: str, options: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn sort_rpr_children(mut d: html_to_docx.docx_document.Docx, fragment: html_to_docx.xml.Node) fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_ordered_properties(mut d: html_to_docx.docx_document.Docx, properties_fragment: html_to_docx.xml.Node, child_fragments: Vec<Child>, element_order: [str], sorted: bool) fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_run_properties(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }

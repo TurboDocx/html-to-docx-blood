@@ -1,0 +1,47 @@
+/// Calls of the functions that build XML: a document made of a recorded call's arguments.
+namespace html_to_docx.support
+
+/// The document (`d.this` is the recorded `$$doc`, or `undefined`), and the call's arguments on its heap.
+pub struct Bench { pub d: html_to_docx.docx_document.Docx, pub args: Vec<html_to_docx.js.Val> }
+
+pub fn bench(args: std.json.Value) -> Bench {
+    let h = html_to_docx.js.Heap.new()
+    let values: Vec<html_to_docx.js.Val> = []
+    for i in 0..args.len() { values.push(arg(mut h, args, i)) }
+    let this: html_to_docx.js.Val = .Undefined
+    for v in values {
+        if h.class_of(v) == .Document { this = v.clone(); break }
+        let inner = h.get(v, "docxDocumentInstance")
+        if h.class_of(inner) == .Document { this = inner; break }
+    }
+    Bench { d: html_to_docx.docx_document.Docx { heap: move h, xml: html_to_docx.xml.Xml.new(), this, now: "2027-01-01T00:00:00.000Z" }, args: move values }
+}
+
+/// The `i`th argument, or `undefined`.
+pub fn Bench.arg(b: Bench, i: u64) -> html_to_docx.js.Val { if i < b.args.len() { b.args[i].clone() } else { .Undefined } }
+
+/// A field of the first argument, for functions that take one object.
+pub fn Bench.field(b: Bench, key: str) -> html_to_docx.js.Val { b.d.heap.get(b.arg(0), key) }
+
+priv fn Bench.called(b: Bench, move out: std.json.Value, args: std.json.Value) -> Called {
+    Called { out, after: after(b.d.heap, b.args.clone(), args), logs: b.d.logs.clone(), requests: b.d.requests.clone() }
+}
+
+/// The answer of a function that gives a value (`.Undefined` for none).
+pub fn Bench.value(b: Bench, v: html_to_docx.js.Val, args: std.json.Value) -> Called { b.called(val_out(b.d.heap, v), args) }
+
+/// The answer of a function that gives a fragment.
+pub fn Bench.xml(b: Bench, at: html_to_docx.xml.Node, args: std.json.Value) -> Called fails { html_to_docx.Error } {
+    b.called(b.fragment(at)?, args)
+}
+
+/// The answer of a function that gives an array of fragments.
+pub fn Bench.xml_list(b: Bench, nodes: Vec<html_to_docx.xml.Node>, args: std.json.Value) -> Called fails { html_to_docx.Error } {
+    let out: buf<std.json.Value> = std.buf.new()
+    for at in nodes { out.push(b.fragment(at)?) }
+    b.called(.List { items: out }, args)
+}
+
+priv fn Bench.fragment(b: Bench, at: html_to_docx.xml.Node) -> std.json.Value fails { html_to_docx.Error } {
+    marked("$$xml", .Str { value: b.d.xml.to_string(at)? })
+}

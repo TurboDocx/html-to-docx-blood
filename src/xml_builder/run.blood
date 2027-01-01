@@ -1,0 +1,11 @@
+/// Lines 1601 to 2401 of src/helpers/xml-builder.js, ported. Runs, marker elements and links.
+namespace html_to_docx.xml_builder
+
+/// What the run builders give: a fragment, or an array of them (`is_list`).
+pub struct Runs { pub is_list: bool, pub nodes: Vec<html_to_docx.xml.Node> }
+
+pub fn build_run(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+
+pub fn build_run_or_runs(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+
+pub fn build_run_or_hyper_link(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }

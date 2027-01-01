@@ -1,0 +1,8 @@
+/// Lines 2402 to 2797 and 3169 to 3402 of src/helpers/xml-builder.js, ported. Paragraphs and their properties.
+namespace html_to_docx.xml_builder
+
+pub fn build_horizontal_alignment(mut d: html_to_docx.docx_document.Docx, horizontal_alignment: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_numbering_instances(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_paragraph(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }

@@ -1,0 +1,11 @@
+/// A port of src/helpers/render-document-file.js.
+namespace html_to_docx.render_document_file
+
+/// `buildList({ vNode, docxDocumentInstance, xmlFragment, tableDepth })`
+pub fn build_list(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node, table_depth: f64 = 0.0) needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+
+/// `convertVTreeToXML(docxDocumentInstance, vTree, xmlFragment)`
+pub fn convert_vtree_to_xml(mut d: html_to_docx.docx_document.Docx, v_tree: html_to_docx.js.Val, xml_fragment: html_to_docx.xml.Node) needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+
+/// `renderDocumentFile(docxDocumentInstance, properties)`
+pub fn render_document_file(mut d: html_to_docx.docx_document.Docx) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }

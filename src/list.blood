@@ -1,0 +1,83 @@
+/// A port of src/utils/list.js: the numbers and bullets of lists. `builder` is the document's `ListStyleBuilder`
+/// object: `{ defaults, browserLayout, symbolBulletFont }`.
+namespace html_to_docx.list
+
+pub const UNORDERED_LIST_BULLET_FONT: str = "Arial"
+
+priv struct Bullet { glyph: str, font: str }
+
+/// `new ListStyleBuilder(defaults, { browserLayout, symbolBulletFont })`
+pub fn list_style_builder(mut h: html_to_docx.js.Heap, defaults: html_to_docx.js.Val, browser_layout: html_to_docx.js.Val, symbol_bullet_font: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let out = h.object()
+    h.set(out, "defaults", defaults.clone())
+    h.set(out, "browserLayout", browser_layout.clone())
+    h.set(out, "symbolBulletFont", symbol_bullet_font.clone())
+    out
+}
+
+/// The glyphs Arial carries. Any other is drawn in the document's symbol font.
+priv fn is_arial_glyph(c: str) -> bool {
+    for g in ["\u{2022}", "\u{25e6}", "\u{25aa}", "\u{25cf}", "\u{25cb}", "\u{25a0}"] { if g == c { return true } }
+    false
+}
+
+/// `<ul data-bullet="❖">` (one character), or an explicit disc, circle or square.
+priv fn unordered_list_bullet(h: html_to_docx.js.Heap, builder: html_to_docx.js.Val, style: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Option<Bullet> {
+    if h.get(attributes, "data-bullet") is .Str(value) {
+        if !value.is_empty() && std.text.decode_char(value, 0).len == value.len() {
+            let font = if is_arial_glyph(value) { UNORDERED_LIST_BULLET_FONT.clone() } else { h.text(h.get(builder, "symbolBulletFont")) }
+            return .Some(Bullet { glyph: value.clone(), font })
+        }
+    }
+    let list_type = match h.get(style, "list-style-type") { .Str(s) => html_to_docx.js.trim(s).lower(), _ => "" }
+    let glyph = match list_type { "disc" => "\u{2022}", "circle" => "\u{25e6}", "square" => "\u{25aa}", _ => return .None }
+    .Some(Bullet { glyph, font: UNORDERED_LIST_BULLET_FONT.clone() })
+}
+
+pub fn get_list_style_type(h: html_to_docx.js.Heap, builder: html_to_docx.js.Val, list_type: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let standard = h.get(h.get(builder, "defaults"), "defaultOrderedListStyleType")
+    let .Str(name) = list_type else { return standard }
+    match name {
+        "upper-roman" => html_to_docx.js.str_val("upperRoman"),
+        "lower-roman" => html_to_docx.js.str_val("lowerRoman"),
+        "upper-alpha" | "upper-alpha-bracket-end" => html_to_docx.js.str_val("upperLetter"),
+        "lower-alpha" | "lower-alpha-bracket-end" => html_to_docx.js.str_val("lowerLetter"),
+        "decimal-leading-zero" => if h.get(builder, "browserLayout").truthy() { html_to_docx.js.str_val("decimalZero") } else { standard },
+        "decimal" | "decimal-bracket" => html_to_docx.js.str_val("decimal"),
+        _ => standard,
+    }
+}
+
+pub fn get_list_prefix_suffix(h: html_to_docx.js.Heap, builder: html_to_docx.js.Val, style: html_to_docx.js.Val, level: u64, attributes: html_to_docx.js.Val) -> str {
+    let own = h.get(style, "list-style-type")
+    let list_type = if own.truthy() { own } else { h.get(h.get(builder, "defaults"), "defaultOrderedListStyleType") }
+    let closes = h.get(builder, "browserLayout").truthy() && h.get(attributes, "data-suffix") == html_to_docx.js.str_val(")")
+    let suffix = if closes { ")" } else { "." }
+    let n = level + 1
+    match list_type.as_str() ?? "" {
+        "upper-alpha-bracket-end" | "lower-alpha-bracket-end" | "decimal-bracket-end" => "%$n)",
+        "decimal-bracket" => "(%$n)",
+        _ => "%$n$suffix",
+    }
+}
+
+/// "%1.", then "%1.%2.", ... for a list whose first level is `base_level`.
+pub fn get_outline_list_level_text(level: u64, base_level: u64) -> str {
+    let out = ""
+    let first = if level < base_level { level } else { base_level }
+    for n in first..level + 1 { out.push("%${n + 1}.") }
+    out
+}
+
+pub fn get_unordered_list_prefix_suffix(h: html_to_docx.js.Heap, builder: html_to_docx.js.Val, style: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> str {
+    if !h.get(builder, "browserLayout").truthy() {
+        return match h.get(style, "list-style-type").as_str() ?? "" { "square" => "\u{f0a7}", "circle" => "o", _ => "\u{f0b7}" }
+    }
+    match unordered_list_bullet(h, builder, style, attributes) { .Some(b) => b.glyph.clone(), .None => "\u{f0b7}" }
+}
+
+/// The font for that glyph.
+pub fn get_unordered_list_font(h: html_to_docx.js.Heap, builder: html_to_docx.js.Val, style: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> str {
+    if !h.get(builder, "browserLayout").truthy() { return "Symbol" }
+    match unordered_list_bullet(h, builder, style, attributes) { .Some(b) => b.font.clone(), .None => "Symbol" }
+}

@@ -1,0 +1,10 @@
+/// Lines 3403 to 4289 of src/helpers/xml-builder.js, ported. The properties and borders of table cells.
+namespace html_to_docx.xml_builder
+
+pub fn build_table_cell_spacing(mut d: html_to_docx.docx_document.Docx, cell_spacing: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_cell_margin(mut d: html_to_docx.docx_document.Docx, side: str, margin: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn build_table_cell_properties(mut d: html_to_docx.docx_document.Docx, attributes: html_to_docx.js.Val, parent_width: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
+
+pub fn fixup_table_cell_border(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, table_border_options: html_to_docx.js.Val, row_index_equivalent: str, column_index_equivalent: str, exact_pixel_borders: bool) fails { html_to_docx.Error } { fail .NotImplemented }

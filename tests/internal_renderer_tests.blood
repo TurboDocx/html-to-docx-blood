@@ -1,0 +1,10 @@
+/// The recorded calls of src/helpers/render-document-file.js. See internal_tests.blood and internal_bench_tests.blood.
+namespace html_to_docx.support
+
+pub fn call_renderer(name: str, args: std.json.Value) -> Called needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    let _ = html_to_docx.Host.now_ms()
+    let b = bench(args)
+    match name {
+        _ => fail .NotImplemented
+    }
+}

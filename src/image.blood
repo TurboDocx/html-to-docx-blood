@@ -437,7 +437,7 @@ priv fn is_base64_text(s: str) -> bool {
 }
 
 /// `Buffer.from(text, 'base64')`: stops at the first `=`, ignores a lone last character.
-priv fn buffer_from_base64(text: str) -> Vec<u8> {
+pub fn buffer_from_base64(text: str) -> Vec<u8> {
     let vals: Vec<u64> = []
     let i: u64 = 0
     while i < text.len() {

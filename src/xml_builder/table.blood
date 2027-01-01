@@ -1,0 +1,6 @@
+/// Lines 5153 to 5988 of src/helpers/xml-builder.js, ported. Tables: their grid, spans and properties.
+namespace html_to_docx.xml_builder
+
+pub fn reset_span_allowance(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val) {  }
+
+pub fn build_table(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }

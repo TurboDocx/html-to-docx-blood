@@ -1,0 +1,8 @@
+/// Lines 2798 to 3168 and 5989 to 6460 of src/helpers/xml-builder.js, ported. The size of a picture, and its drawing.
+namespace html_to_docx.xml_builder
+
+pub fn compute_image_dimensions(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, browser_layout: bool) {  }
+
+pub fn process_image_source(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, image_source: html_to_docx.js.Val, log_context: str) -> html_to_docx.js.Val needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+
+pub fn build_drawing(mut d: html_to_docx.docx_document.Docx, inline_or_anchored: bool, graphic_type: str, attributes: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } { fail .NotImplemented }
