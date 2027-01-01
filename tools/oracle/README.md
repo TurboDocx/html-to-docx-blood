@@ -28,3 +28,7 @@ recorded documents: up to 250 different calls of each, the document's state incl
 again, run `node tools/oracle/instrument.mjs <checkout>` on the patched checkout, copy `functions.test.js`
 into its `tests/`, and run it with `REC_DIR` as above and `FN_INPUTS` set to a JSON list of
 `{html, header, options, footer}`. Then build the fixtures as above.
+
+`tests/golden/fuzz.zip` holds what v1.25.0 made of 793 random documents: written from a grammar of elements, styles and
+options, or recorded ones with pieces cut, repeated and swapped. To record others, copy `fuzz.test.js` into the patched
+checkout's `tests/` and run it with `REC_DIR`, `FN_INPUTS` (as for the functions), `FUZZ_COUNT` and `FUZZ_SEED`.

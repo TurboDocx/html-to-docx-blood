@@ -137,6 +137,8 @@ test "fn-table" { provide { std.sys.Host } { assert same("fn-table")? } }
 
 test "fn-text" { provide { std.sys.Host } { assert same("fn-text")? } }
 
+test "fuzz" { provide { std.sys.Host } { assert same("fuzz")? } }
+
 test "font-size-units" { provide { std.sys.Host } { assert same("font-size-units")? } }
 
 test "font-style" { provide { std.sys.Host } { assert same("font-style")? } }
