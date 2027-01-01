@@ -4,8 +4,814 @@ namespace html_to_docx.xml_builder
 /// What the run builders give: a fragment, or an array of them (`is_list`).
 pub struct Runs { pub is_list: bool, pub nodes: Vec<html_to_docx.xml.Node> }
 
-pub fn build_run(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+pub fn collect_vnode_text(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> str {
+    let out = ""
+    let stack: Vec<html_to_docx.js.Val> = [v_node.clone()]
+    while stack.len() > 0 {
+        let node = stack.pop() catch { _ => break }
+        if html_to_docx.vdom.is_vtext(h, node) {
+            let text = h.get(node, "text")
+            match text {
+                .Undefined | .Null => {},
+                .Str(value) => out.push(value),
+                _ => out.push(h.text(text)),
+            }
+            continue
+        }
+        let children = h.get(node, "children")
+        if node.truthy() && children is .List(_) {
+            let items = h.items(children)
+            let i = items.len()
+            while i > 0 {
+                i -= 1
+                stack.push(items[i].clone())
+            }
+        }
+    }
+    out
+}
 
-pub fn build_run_or_runs(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+priv enum FieldRunContent {
+    Begin,
+    Instruction { text: str },
+    Separate,
+    Cached { text: str },
+    End,
+}
 
-pub fn build_run_or_hyper_link(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
+priv fn build_field_run(
+    mut d: html_to_docx.docx_document.Docx,
+    run_properties_attributes: html_to_docx.js.Val,
+    docx_document_instance: html_to_docx.js.Val,
+    content: FieldRunContent,
+) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.w_fragment()?
+    let run_ele = d.w_ele(f, "r")?
+    let cloned = d.heap.clone_deep(run_properties_attributes)
+    let rpr = build_run_properties(mut d, cloned)?
+    sort_rpr_children(mut d, rpr)?
+    d.import(run_ele, rpr)?
+    match content {
+        .Begin => {
+            let element = d.w_ele(run_ele, "fldChar")?
+            d.w_att_str(element, "fldCharType", "begin")?
+        },
+        .Instruction { text } => {
+            let element = d.w_ele(run_ele, "instrText")?
+            let _ = d.xml.att_ns(element, "@xml", "space", .Str { value: "preserve".clone() })?
+            let _ = d.xml.txt(element, .Str { value: text.clone() })?
+        },
+        .Separate => {
+            let element = d.w_ele(run_ele, "fldChar")?
+            d.w_att_str(element, "fldCharType", "separate")?
+        },
+        .Cached { text } => {
+            let layout = layout_of(mut d.heap, docx_document_instance)
+            let text_fragment = build_text_element(mut d, .Str { value: text.clone() }, layout)?
+            d.import(run_ele, text_fragment)?
+        },
+        .End => {
+            let element = d.w_ele(run_ele, "fldChar")?
+            d.w_att_str(element, "fldCharType", "end")?
+        },
+    }
+    f
+}
+
+pub fn build_page_field_runs(
+    mut d: html_to_docx.docx_document.Docx,
+    v_node: html_to_docx.js.Val,
+    attributes: html_to_docx.js.Val,
+    docx_document_instance: html_to_docx.js.Val,
+) -> Option<Vec<html_to_docx.xml.Node>> fails { html_to_docx.Error } {
+    let marker_attributes = d.heap.get(d.heap.get(v_node, "properties"), "attributes")
+    let field_name = std.text.lower(html_to_docx.js.trim(d.heap.text(d.heap.get(marker_attributes, "data-field"))))
+    let instruction = match field_name {
+        "page" => " PAGE ",
+        "numpages" => " NUMPAGES ",
+        _ => return .None,
+    }
+    let field_attributes = modified_style_attributes_builder(mut d.heap, docx_document_instance.clone(), v_node, attributes, .Undefined)
+    // The element's own text is the cached result; "1" is the only honest guess when it is empty.
+    let cached_result = html_to_docx.js.trim(collect_vnode_text(d.heap, v_node))
+    if cached_result.is_empty() { cached_result = "1".clone() }
+    let runs: Vec<html_to_docx.xml.Node> = [
+        build_field_run(mut d, field_attributes.clone(), docx_document_instance.clone(), .Begin)?,
+        build_field_run(mut d, field_attributes.clone(), docx_document_instance.clone(), .Instruction { text: instruction.clone() })?,
+        build_field_run(mut d, field_attributes.clone(), docx_document_instance.clone(), .Separate)?,
+        build_field_run(mut d, field_attributes.clone(), docx_document_instance.clone(), .Cached { text: cached_result.clone() })?,
+        build_field_run(mut d, field_attributes, docx_document_instance, .End)?,
+    ]
+    .Some(runs)
+}
+
+priv fn sr_is_hex(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
+}
+
+pub fn parse_shape_color(value: html_to_docx.js.Val) -> Option<str> {
+    let raw = match value { .Str(text) => text, _ => return .None }
+    let trimmed = html_to_docx.js.trim(raw)
+    if !trimmed.starts_with("#") { return .None }
+    let body = trimmed[1..trimmed.len()].clone()
+    if body.len() == 6 {
+        for i in 0..6u64 { if !sr_is_hex(body.byte(i)) { return .None } }
+        return .Some(std.text.upper(body))
+    }
+    if body.len() == 3 {
+        for i in 0..3u64 { if !sr_is_hex(body.byte(i)) { return .None } }
+        let expanded = html_to_docx.color_conversion.hex3_to_hex(body[0..1].clone(), body[1..2].clone(), body[2..3].clone())
+        return .Some(std.text.upper(expanded))
+    }
+    .None
+}
+
+pub fn parse_shape_number(h: html_to_docx.js.Heap, value: html_to_docx.js.Val) -> Option<f64> {
+    if value.nullish() { return .None }
+    let text = html_to_docx.js.trim(h.text(value))
+    if text.is_empty() { return .None }
+    let parsed = h.number(.Str { value: text })
+    if std.f64.is_finite(parsed) { .Some(parsed) } else { .None }
+}
+
+pub fn parse_shape_marker(mut h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let marker_attributes = h.get(h.get(v_node, "properties"), "attributes")
+    let shape = std.text.lower(html_to_docx.js.trim(h.text(h.get(marker_attributes.clone(), "data-shape"))))
+    if shape != "rect" && shape != "line" { return .Null }
+
+    let left = match parse_shape_number(h, h.get(marker_attributes.clone(), "data-left")) { .Some(n) => n, .None => return .Null }
+    let top = match parse_shape_number(h, h.get(marker_attributes.clone(), "data-top")) { .Some(n) => n, .None => return .Null }
+    let width = match parse_shape_number(h, h.get(marker_attributes.clone(), "data-width")) { .Some(n) => n, .None => return .Null }
+    if width <= 0.0 { return .Null }
+
+    if shape == "rect" {
+        let height = match parse_shape_number(h, h.get(marker_attributes.clone(), "data-height")) { .Some(n) => n, .None => return .Null }
+        let fill = match parse_shape_color(h.get(marker_attributes, "data-fill")) { .Some(text) => text, .None => return .Null }
+        if height <= 0.0 { return .Null }
+        let marker = h.object()
+        h.set(marker, "shape", .Str { value: shape })
+        h.set(marker, "left", .Num { value: left })
+        h.set(marker, "top", .Num { value: top })
+        h.set(marker, "width", .Num { value: width })
+        h.set(marker, "height", .Num { value: height })
+        h.set(marker, "fill", .Str { value: fill })
+        return marker
+    }
+
+    let stroke = match parse_shape_color(h.get(marker_attributes.clone(), "data-stroke")) { .Some(text) => text, .None => return .Null }
+    let declared_stroke_width = parse_shape_number(h, h.get(marker_attributes.clone(), "data-stroke-width"))
+    let stroke_width = match declared_stroke_width {
+        .Some(n) => if n > 0.0 { n } else { 1.0 },
+        .None => 1.0,
+    }
+    let raw_style = h.get(marker_attributes, "data-stroke-style")
+    let style = if raw_style.truthy() { h.text(raw_style) } else { "solid".clone() }
+    let dash = match std.text.lower(html_to_docx.js.trim(style)) {
+        "dashed" => "dash",
+        "dotted" => "sysDot",
+        _ => "solid",
+    }
+    let marker = h.object()
+    h.set(marker, "shape", .Str { value: shape })
+    h.set(marker, "left", .Num { value: left })
+    h.set(marker, "top", .Num { value: top })
+    h.set(marker, "width", .Num { value: width })
+    h.set(marker, "height", .Num { value: 0.0 })
+    h.set(marker, "stroke", .Str { value: stroke })
+    h.set(marker, "strokeWidth", .Num { value: stroke_width })
+    h.set(marker, "dash", .Str { value: dash.clone() })
+    marker
+}
+
+pub fn build_shape_geometry(mut d: html_to_docx.docx_document.Docx, marker: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("wps", html_to_docx.namespaces.WPS), ("a", html_to_docx.namespaces.A)])?
+    let shape_properties = d.xml.ele_ns(f, "@wps", "spPr")?
+    let transform = d.xml.ele_ns(shape_properties, "@a", "xfrm")?
+    let offset = d.xml.ele_ns(transform, "@a", "off")?
+    let _ = d.xml.att(offset, "x", .Str { value: "0".clone() })?
+    let _ = d.xml.att(offset, "y", .Str { value: "0".clone() })?
+    let width = d.heap.number(d.heap.get(marker.clone(), "width"))
+    let height = d.heap.number(d.heap.get(marker.clone(), "height"))
+    let extent = d.xml.ele_ns(transform, "@a", "ext")?
+    let _ = d.xml.att(extent, "cx", .Str { value: html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(width)) })?
+    let _ = d.xml.att(extent, "cy", .Str { value: html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(height)) })?
+    let geometry = d.xml.ele_ns(shape_properties, "@a", "prstGeom")?
+    let is_line = d.heap.get(marker.clone(), "shape") == html_to_docx.js.str_val("line")
+    let _ = d.xml.att(geometry, "prst", .Str { value: if is_line { "line".clone() } else { "rect".clone() } })?
+    let _ = d.xml.ele_ns(geometry, "@a", "avLst")?
+
+    if !is_line {
+        let solid_fill = d.xml.ele_ns(shape_properties, "@a", "solidFill")?
+        let srgb = d.xml.ele_ns(solid_fill, "@a", "srgbClr")?
+        let _ = d.xml.att(srgb, "val", d.heap.get(marker, "fill"))?
+        let line = d.xml.ele_ns(shape_properties, "@a", "ln")?
+        let _ = d.xml.ele_ns(line, "@a", "noFill")?
+    } else {
+        let stroke_width = d.heap.number(d.heap.get(marker.clone(), "strokeWidth"))
+        let line = d.xml.ele_ns(shape_properties, "@a", "ln")?
+        let _ = d.xml.att(line, "w", .Str { value: html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(stroke_width)) })?
+        let solid_fill = d.xml.ele_ns(line, "@a", "solidFill")?
+        let srgb = d.xml.ele_ns(solid_fill, "@a", "srgbClr")?
+        let _ = d.xml.att(srgb, "val", d.heap.get(marker.clone(), "stroke"))?
+        let dash = d.xml.ele_ns(line, "@a", "prstDash")?
+        let _ = d.xml.att(dash, "val", d.heap.get(marker, "dash"))?
+    }
+    f
+}
+
+pub fn build_shape_graphic(mut d: html_to_docx.docx_document.Docx, marker: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let f = d.xml.fragment([("a", html_to_docx.namespaces.A)])?
+    let graphic = d.xml.ele_ns(f, "@a", "graphic")?
+    let graphic_data = d.xml.ele_ns(graphic, "@a", "graphicData")?
+    let _ = d.xml.att(graphic_data, "uri", .Str { value: html_to_docx.namespaces.WPS.clone() })?
+    let shape_fragment = d.xml.fragment([("wps", html_to_docx.namespaces.WPS)])?
+    let shape = d.xml.ele_ns(shape_fragment, "@wps", "wsp")?
+    let _ = d.xml.ele_ns(shape, "@wps", "cNvSpPr")?
+    let geometry = build_shape_geometry(mut d, marker)?
+    d.import(shape, geometry)?
+    let _ = d.xml.ele_ns(shape, "@wps", "bodyPr")?
+    d.import(graphic_data, shape_fragment)?
+    f
+}
+
+pub fn build_shape_anchor(mut d: html_to_docx.docx_document.Docx, marker: html_to_docx.js.Val, drawing_id: html_to_docx.js.Val) -> html_to_docx.xml.Node fails { html_to_docx.Error } {
+    let drawing_text = d.heap.text(drawing_id)
+    let f = d.xml.fragment([("wp", html_to_docx.namespaces.WP)])?
+    let anchor = d.xml.ele_ns(f, "@wp", "anchor")?
+    let _ = d.xml.att(anchor, "distT", .Str { value: "0".clone() })?
+    let _ = d.xml.att(anchor, "distB", .Str { value: "0".clone() })?
+    let _ = d.xml.att(anchor, "distL", .Str { value: "0".clone() })?
+    let _ = d.xml.att(anchor, "distR", .Str { value: "0".clone() })?
+    let _ = d.xml.att(anchor, "simplePos", .Str { value: "0".clone() })?
+    let _ = d.xml.att(anchor, "relativeHeight", .Str { value: drawing_text.clone() })?
+    let _ = d.xml.att(anchor, "behindDoc", .Str { value: "1".clone() })?
+    let _ = d.xml.att(anchor, "locked", .Str { value: "0".clone() })?
+    let _ = d.xml.att(anchor, "layoutInCell", .Str { value: "1".clone() })?
+    let _ = d.xml.att(anchor, "allowOverlap", .Str { value: "1".clone() })?
+
+    let simple_position = d.xml.ele_ns(anchor, "@wp", "simplePos")?
+    let _ = d.xml.att(simple_position, "x", .Str { value: "0".clone() })?
+    let _ = d.xml.att(simple_position, "y", .Str { value: "0".clone() })?
+
+    let left = d.heap.number(d.heap.get(marker.clone(), "left"))
+    let top = d.heap.number(d.heap.get(marker.clone(), "top"))
+    let width = d.heap.number(d.heap.get(marker.clone(), "width"))
+    let height = d.heap.number(d.heap.get(marker.clone(), "height"))
+
+    let position_h = d.xml.ele_ns(anchor, "@wp", "positionH")?
+    let _ = d.xml.att(position_h, "relativeFrom", .Str { value: "page".clone() })?
+    let offset_h = d.xml.ele_ns(position_h, "@wp", "posOffset")?
+    let _ = d.xml.txt(offset_h, .Str { value: html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(left)) })?
+
+    let position_v = d.xml.ele_ns(anchor, "@wp", "positionV")?
+    let _ = d.xml.att(position_v, "relativeFrom", .Str { value: "page".clone() })?
+    let offset_v = d.xml.ele_ns(position_v, "@wp", "posOffset")?
+    let _ = d.xml.txt(offset_v, .Str { value: html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(top)) })?
+
+    let extent = d.xml.ele_ns(anchor, "@wp", "extent")?
+    let _ = d.xml.att(extent, "cx", .Str { value: html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(width)) })?
+    let _ = d.xml.att(extent, "cy", .Str { value: html_to_docx.js.number_text(html_to_docx.unit_conversion.pixel_to_emu(height)) })?
+
+    let effect = d.xml.ele_ns(anchor, "@wp", "effectExtent")?
+    let _ = d.xml.att(effect, "l", .Str { value: "0".clone() })?
+    let _ = d.xml.att(effect, "t", .Str { value: "0".clone() })?
+    let _ = d.xml.att(effect, "r", .Str { value: "0".clone() })?
+    let _ = d.xml.att(effect, "b", .Str { value: "0".clone() })?
+
+    let _ = d.xml.ele_ns(anchor, "@wp", "wrapNone")?
+    let doc_pr = d.xml.ele_ns(anchor, "@wp", "docPr")?
+    let _ = d.xml.att(doc_pr, "id", .Str { value: drawing_text.clone() })?
+    let _ = d.xml.att(doc_pr, "name", .Str { value: "Shape $drawing_text" })?
+    let _ = d.xml.ele_ns(anchor, "@wp", "cNvGraphicFramePr")?
+    let graphic = build_shape_graphic(mut d, marker)?
+    d.import(anchor, graphic)?
+    f
+}
+
+pub fn build_shape_marker_run(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> Option<html_to_docx.xml.Node> fails { html_to_docx.Error } {
+    if !docx_document_instance.truthy() { return .None }
+    let marker = parse_shape_marker(mut d.heap, v_node)
+    if marker is .Null { return .None }
+    let drawing_id = d.create_drawing_id()
+    let f = d.w_fragment()?
+    let run_ele = d.w_ele(f, "r")?
+    let drawing_fragment = d.w_fragment()?
+    let drawing = d.w_ele(drawing_fragment, "drawing")?
+    let anchor = build_shape_anchor(mut d, marker, drawing_id)?
+    d.import(drawing, anchor)?
+    d.import(run_ele, drawing_fragment)?
+    .Some(f)
+}
+
+pub fn build_marker_runs(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, docx_document_instance: html_to_docx.js.Val) -> Option<Vec<html_to_docx.xml.Node>> fails { html_to_docx.Error } {
+    let layout = layout_of(mut d.heap, docx_document_instance.clone())
+    if !d.heap.get(layout, "browserLayout").truthy() { return .None }
+    if !html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) { return .None }
+    let properties = d.heap.get(v_node.clone(), "properties")
+    if !properties.truthy() { return .None }
+    let marker_attributes = d.heap.get(properties, "attributes")
+    if !marker_attributes.truthy() { return .None }
+    let shape_attribute = d.heap.get(marker_attributes.clone(), "data-shape")
+    if !(shape_attribute is .Undefined) {
+        let shape_run = build_shape_marker_run(mut d, v_node, docx_document_instance)?
+        return match shape_run {
+            .Some(node) => .Some([node]),
+            .None => .Some([]),
+        }
+    }
+    let field_attribute = d.heap.get(marker_attributes, "data-field")
+    if !(field_attribute is .Undefined) {
+        return build_page_field_runs(mut d, v_node, attributes, docx_document_instance)?
+    }
+    .None
+}
+
+priv const RUN_FORMATTING_TAGS: [str; 15] = [
+    "strong", "b", "em", "i", "u", "ins", "strike", "del", "s", "sub", "sup", "mark", "blockquote", "code", "pre",
+]
+
+priv const RUN_INLINE_FORMATTING_TAGS: [str; 14] = [
+    "strong", "b", "em", "i", "u", "ins", "strike", "del", "s", "sub", "sup", "mark", "code", "pre",
+]
+
+priv fn sr_is_listed(tag: str, names: [str]) -> bool {
+    for name in names { if name == tag { return true } }
+    false
+}
+
+priv fn sr_single(node: html_to_docx.xml.Node) -> Runs {
+    Runs { is_list: false, nodes: [node] }
+}
+
+priv fn sr_appended(mut out: Vec<html_to_docx.xml.Node>, runs: Runs) {
+    if runs.is_list {
+        for node in runs.nodes { out.push(node) }
+    } else if runs.nodes.len() > 0 {
+        out.push(runs.nodes[0])
+    }
+}
+
+pub fn build_run(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    // A span is split by buildRunOrRuns into one run per child.
+    if html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) && d.heap.get(v_node.clone(), "tagName") == html_to_docx.js.str_val("span") {
+        return build_run_or_runs(mut d, v_node, attributes)?
+    }
+
+    let run_fragment = d.w_fragment()?
+    let run_element = d.w_ele(run_fragment, "r")?
+    let run_properties = build_run_properties(mut d, d.heap.clone_deep(attributes.clone()))?
+    let current_attributes = attributes.clone()
+
+    let is_vnode = html_to_docx.vdom.is_vnode(d.heap, v_node.clone())
+    let tag_name = if is_vnode { d.heap.text(d.heap.get(v_node.clone(), "tagName")) } else { "".clone() }
+
+    // case where we have recursive spans representing font changes
+    if is_vnode && sr_is_listed(tag_name.clone(), RUN_FORMATTING_TAGS) {
+        let run_fragments: Vec<html_to_docx.xml.Node> = []
+        let v_nodes: Vec<html_to_docx.js.Val> = [v_node.clone()]
+        // create temp run fragments to split the paragraph into different runs
+        let temp_attributes = d.heap.clone_deep(attributes.clone())
+        let temp_fragment = d.w_fragment()?
+        let temp_run = d.w_ele(temp_fragment, "r")?
+        let formatting_attributes = d.heap.object()
+        while v_nodes.len() > 0 {
+            let temp_vnode = v_nodes.pop() catch { _ => break }
+            if html_to_docx.vdom.is_vtext(d.heap, temp_vnode.clone()) {
+                let layout = layout_of(mut d.heap, d.this.clone())
+                let formatting_transform = d.heap.get(formatting_attributes.clone(), "textTransform")
+                let transform = if formatting_transform.truthy() { formatting_transform } else { d.heap.get(temp_attributes.clone(), "textTransform") }
+                let raw_text = d.heap.text(d.heap.get(temp_vnode.clone(), "text"))
+                let text = transform_text(d.heap, raw_text, transform, layout.clone())
+                let preformatted = d.heap.get(temp_attributes.clone(), "preformatted")
+                let text_fragments = build_text_elements(mut d, .Str { value: text }, preformatted, layout.clone())?
+                // formattingFragmentAttributes carries inline overrides parsed from style; spreading it
+                // LAST lets the inline element beat the ancestor paragraph's color.
+                let run_attributes = d.heap.spread(current_attributes.clone())
+                d.heap.assign(run_attributes.clone(), temp_attributes.clone())
+                d.heap.assign(run_attributes.clone(), formatting_attributes.clone())
+                if d.heap.get(layout.clone(), "browserLayout").truthy() && !d.heap.get(formatting_attributes.clone(), "color").truthy() &&
+                    is_dark_on_dark(d.heap, d.heap.get(run_attributes.clone(), "color"), d.heap.get(formatting_attributes.clone(), "backgroundColor")) {
+                    d.heap.delete(run_attributes.clone(), "color")
+                }
+                let temp_run_properties = build_run_properties(mut d, run_attributes)?
+                d.import(temp_run, temp_run_properties)?
+                import_fragments(mut d, temp_run, text_fragments)?
+                run_fragments.push(temp_fragment)
+
+                // Sibling runs after </strong> do not inherit the previous inline element's color.
+                temp_attributes = d.heap.clone_deep(current_attributes.clone())
+                formatting_attributes = d.heap.object()
+                temp_fragment = d.w_fragment()?
+                temp_run = d.w_ele(temp_fragment, "r")?
+            } else if html_to_docx.vdom.is_vnode(d.heap, temp_vnode.clone()) {
+                let inner_tag = d.heap.text(d.heap.get(temp_vnode.clone(), "tagName"))
+                if sr_is_listed(inner_tag.clone(), RUN_INLINE_FORMATTING_TAGS) {
+                    match inner_tag {
+                        "strong" | "b" => d.heap.set(temp_attributes.clone(), "strong", .Bool { value: true }),
+                        "em" | "i" => d.heap.set(temp_attributes.clone(), "i", .Bool { value: true }),
+                        "u" => d.heap.set(temp_attributes.clone(), "u", .Bool { value: true }),
+                        // An <ins> is not underlined here, so in a link it keeps the link's underline.
+                        "ins" => d.heap.set(temp_attributes.clone(), "noUnderline", .Bool { value: false }),
+                        "sub" => d.heap.set(temp_attributes.clone(), "sub", .Bool { value: true }),
+                        "sup" => d.heap.set(temp_attributes.clone(), "sup", .Bool { value: true }),
+                        "del" | "s" | "strike" => d.heap.set(temp_attributes.clone(), "strike", .Bool { value: true }),
+                        "pre" => d.heap.set(temp_attributes.clone(), "preformatted", .Bool { value: true }),
+                        _ => {},
+                    }
+                    // buildFormatting(tempVNode): a VNode matches no tag name, so it adds nothing.
+                    let spread_formatting = d.heap.spread(formatting_attributes.clone())
+                    formatting_attributes = modified_style_attributes_builder(mut d.heap, d.this.clone(), temp_vnode.clone(), spread_formatting, .Undefined)
+                } else if inner_tag == "span" {
+                    let spread_attributes = d.heap.spread(current_attributes.clone())
+                    d.heap.assign(spread_attributes.clone(), temp_attributes.clone())
+                    let modified_attributes = modified_style_attributes_builder(mut d.heap, d.this.clone(), temp_vnode.clone(), spread_attributes, .Undefined)
+                    let span_runs = build_run_or_runs(mut d, temp_vnode.clone(), modified_attributes)?
+                    sr_appended(mut run_fragments, span_runs)
+                    // do not slice and concat children: buildRunOrRuns already did
+                    continue
+                } else if inner_tag == "img" || html_to_docx.math.is_equation(d.heap, temp_vnode.clone(), d.this.clone()) {
+                    // Wrap the image node in a lookalike span node to render the image.
+                    let covering = d.heap.object()
+                    d.heap.set(covering.clone(), "tagName", .Str { value: "span".clone() })
+                    let children: Vec<html_to_docx.js.Val> = [temp_vnode.clone()]
+                    let child_list = d.heap.list(children)
+                    d.heap.set(covering.clone(), "children", child_list)
+                    d.heap.set(covering.clone(), "isCoveringNode", .Bool { value: true })
+                    let properties = d.heap.object()
+                    d.heap.set(properties.clone(), "style", d.heap.object())
+                    d.heap.set(properties.clone(), "attributes", d.heap.object())
+                    d.heap.set(covering.clone(), "properties", properties)
+                    let spread_attributes = d.heap.spread(current_attributes.clone())
+                    d.heap.assign(spread_attributes.clone(), temp_attributes.clone())
+                    let span_runs = build_run_or_runs(mut d, covering, spread_attributes)?
+                    sr_appended(mut run_fragments, span_runs)
+                    continue
+                } else if inner_tag == "br" {
+                    // <w:br> is only valid inside a run.
+                    let line_break_fragment = d.w_fragment()?
+                    let line_break_run = d.w_ele(line_break_fragment, "r")?
+                    let line_break = build_line_break(mut d, .Undefined)?
+                    d.import(line_break_run, line_break)?
+                    run_fragments.push(line_break_fragment)
+                }
+            }
+            let children = d.heap.get(temp_vnode.clone(), "children")
+            if children is .List(_) && d.heap.len(children.clone()) > 0 {
+                let child_items = d.heap.items(children)
+                if child_items.len() > 1 {
+                    let spread_attributes = d.heap.spread(current_attributes.clone())
+                    d.heap.assign(spread_attributes.clone(), temp_attributes.clone())
+                    current_attributes = modified_style_attributes_builder(mut d.heap, d.this.clone(), temp_vnode.clone(), spread_attributes, .Undefined)
+                }
+                let i = child_items.len()
+                while i > 0 {
+                    i -= 1
+                    v_nodes.push(child_items[i].clone())
+                }
+            }
+        }
+        if run_fragments.len() > 0 {
+            return Runs { is_list: true, nodes: run_fragments }
+        }
+    }
+
+    // Sort <w:rPr> children to spec order before emission.
+    sort_rpr_children(mut d, run_properties)?
+    d.import(run_element, run_properties)?
+    if html_to_docx.vdom.is_vtext(d.heap, v_node.clone()) {
+        let layout = layout_of(mut d.heap, d.this.clone())
+        let raw_text = d.heap.text(d.heap.get(v_node.clone(), "text"))
+        let transformation = d.heap.get(current_attributes.clone(), "textTransform")
+        let text = transform_text(d.heap, raw_text, transformation, layout.clone())
+        let preformatted = d.heap.get(current_attributes.clone(), "preformatted")
+        let text_fragments = build_text_elements(mut d, .Str { value: text }, preformatted, layout)?
+        import_fragments(mut d, run_element, text_fragments)?
+    } else if current_attributes.truthy() && d.heap.get(current_attributes.clone(), "type") == html_to_docx.js.str_val("picture") {
+        let image_source = d.heap.get(d.heap.get(v_node.clone(), "properties"), "src")
+        // Handle external URLs with caching and retry (same as buildImage).
+        if html_to_docx.url.is_valid_url(image_source.clone()) {
+            let own_options = d.get("imageProcessing")
+            let image_options = if own_options.truthy() { own_options } else {
+                let defaults = html_to_docx.constants.default_document_options(mut d.heap, d.now.clone())
+                d.heap.get(defaults, "imageProcessing")
+            }
+            let source_text = d.heap.text(image_source.clone())
+            match html_to_docx.image.download_and_cache_image(mut d, source_text, image_options)? {
+                .Some(base64_uri) => {
+                    d.heap.set(d.heap.get(v_node.clone(), "properties"), "src", .Str { value: base64_uri.clone() })
+                },
+                .None => return sr_single(run_fragment),
+            }
+        }
+        let raw_source = d.heap.get(d.heap.get(v_node.clone(), "properties"), "src")
+        let source_text = d.heap.text(raw_source.clone())
+        let decoded_source = match html_to_docx.image.decode_uri_component_result(source_text) {
+            .Ok(value) => value,
+            .Err(message) => {
+                d.log("warn", "[BUILDRUN] Skipping an image that cannot be read: $message")
+                return sr_single(run_fragment)
+            },
+        }
+        let media = d.create_media_file(decoded_source.clone()) catch {
+            e => {
+                let message = match e {
+                    .Failed { message } => message,
+                    .NotImplemented => "Not implemented".clone(),
+                }
+                d.log("warn", "[BUILDRUN] Skipping an image that cannot be read: $message")
+                return sr_single(run_fragment)
+            },
+        }
+        d.add_file("word/media/", media.file_name.clone(), media.content.clone())
+        let relationship_id = d.create_document_relationships("image", .Str { value: "media/${media.file_name}" }, html_to_docx.constants.INTERNAL_RELATIONSHIP)
+        let image_buffer = media.content.clone()
+        if image_buffer.len() == 0 {
+            d.log("warn", "[BUILDRUN] Empty image buffer for: ${d.heap.text(image_source.clone())}")
+            return sr_single(run_fragment)
+        }
+        let end = if image_buffer.len() > 20 { 20 } else { image_buffer.len() }
+        let first_bytes = std.text.from_utf8_lossy(image_buffer[0..end])
+        if first_bytes.starts_with("<!DOCTYPE") || first_bytes.starts_with("<html") {
+            d.log("warn", "[BUILDRUN] Received HTML instead of image data for: ${d.heap.text(image_source.clone())}")
+            return sr_single(run_fragment)
+        }
+        let image_properties = match html_to_docx.image.measure_image(image_buffer.view_of()) {
+            .Some(measured) => measured,
+            .None => {
+                d.log("warn", "[BUILDRUN] Invalid image properties for: ${d.heap.text(image_source.clone())}")
+                return sr_single(run_fragment)
+            },
+        }
+        if image_properties.width == 0.0 || image_properties.height == 0.0 || std.f64.is_nan(image_properties.width) || std.f64.is_nan(image_properties.height) {
+            d.log("warn", "[BUILDRUN] Invalid image properties for: ${d.heap.text(image_source.clone())}")
+            return sr_single(run_fragment)
+        }
+
+        d.heap.set(current_attributes.clone(), "inlineOrAnchored", .Bool { value: true })
+        d.heap.set(current_attributes.clone(), "relationshipId", relationship_id)
+        d.heap.set(current_attributes.clone(), "id", .Num { value: media.id })
+        let file_content = match html_to_docx.image.parse_data_url(decoded_source) {
+            .Some(parsed) => {
+                let source_is_svg = html_to_docx.image.is_svg(.Str { value: parsed.mime_type.clone() })
+                let converted = source_is_svg && media.file_name.ends_with(".png")
+                if converted { std.enc.base64_str(image_buffer.view_of(), .Standard) } else { parsed.base64.clone() }
+            },
+            .None => std.enc.base64_str(image_buffer.view_of(), .Standard),
+        }
+        d.heap.set(current_attributes.clone(), "fileContent", .Str { value: file_content })
+        d.heap.set(current_attributes.clone(), "fileNameWithExtension", .Str { value: media.file_name.clone() })
+        if !d.heap.get(current_attributes.clone(), "maximumWidth").truthy() {
+            d.heap.set(current_attributes.clone(), "maximumWidth", d.get("availableDocumentSpace"))
+        }
+        if !d.heap.get(current_attributes.clone(), "maximumHeight").truthy() {
+            d.heap.set(current_attributes.clone(), "maximumHeight", d.get("availableDocumentHeight"))
+        }
+        d.heap.set(current_attributes.clone(), "originalWidth", .Num { value: image_properties.width })
+        d.heap.set(current_attributes.clone(), "originalHeight", .Num { value: image_properties.height })
+
+        let browser_layout = d.is("browserLayout")
+        compute_image_dimensions(mut d.heap, v_node.clone(), current_attributes.clone(), browser_layout)
+        // Placed against its text: an anchored picture, each its own place in the stack.
+        if d.heap.get(current_attributes.clone(), "placement").truthy() {
+            d.heap.set(current_attributes.clone(), "inlineOrAnchored", .Bool { value: false })
+            let count = if d.get("anchoredPictureCount").truthy() { d.num("anchoredPictureCount") } else { 0.0 }
+            let next = count + 1.0
+            d.set("anchoredPictureCount", .Num { value: next })
+            d.heap.set(current_attributes.clone(), "relativeHeight", .Num { value: 251658240.0 + next })
+        }
+        let other_attributes = d.heap.spread(current_attributes.clone())
+        d.heap.delete(other_attributes.clone(), "type")
+        d.heap.delete(other_attributes.clone(), "inlineOrAnchored")
+        d.heap.set(other_attributes.clone(), "descriptionOnDrawing", .Bool { value: browser_layout })
+        let inline_or_anchored = d.heap.get(current_attributes.clone(), "inlineOrAnchored").truthy()
+        let type_value = d.heap.get(current_attributes.clone(), "type")
+        let graphic_type = match type_value { .Str(value) => value, _ => d.heap.text(type_value) }
+        let image_fragment = build_drawing(mut d, inline_or_anchored, graphic_type, other_attributes)?
+        d.import(run_element, image_fragment)?
+    } else if is_vnode && tag_name == "br" {
+        let line_break = build_line_break(mut d, .Undefined)?
+        d.import(run_element, line_break)?
+    }
+    sr_single(run_fragment)
+}
+
+pub fn build_run_or_runs(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    // MathML equation: emitted as <m:oMath> / <m:oMathPara> next to the surrounding runs.
+    if html_to_docx.math.is_equation(d.heap, v_node.clone(), d.this.clone()) {
+        let spread_attributes = d.heap.spread(attributes.clone())
+        let run_properties = build_run_properties(mut d, spread_attributes)?
+        let node = html_to_docx.math.build_math(mut d, v_node, .Some(run_properties))?
+        return sr_single(node)
+    }
+
+    // Every inline element passes through here, so markers are caught before they become text.
+    let marker_runs = build_marker_runs(mut d, v_node.clone(), attributes.clone(), d.this.clone())?
+    match marker_runs {
+        .Some(nodes) => return Runs { is_list: true, nodes },
+        .None => {},
+    }
+
+    let is_span = (html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) || d.heap.get(v_node.clone(), "isCoveringNode").truthy()) &&
+        d.heap.get(v_node.clone(), "tagName") == html_to_docx.js.str_val("span")
+    let children = d.heap.get(v_node.clone(), "children")
+    if is_span && children.truthy() {
+        let run_fragments: Vec<html_to_docx.xml.Node> = []
+        for child in d.heap.items(children) {
+            let modified_attributes = modified_style_attributes_builder(mut d.heap, d.this.clone(), v_node.clone(), attributes.clone(), .Undefined)
+            let child_attributes = if html_to_docx.vdom.is_vnode(d.heap, child.clone()) && d.heap.get(child.clone(), "tagName") == html_to_docx.js.str_val("img") {
+                let out = d.heap.spread(modified_attributes.clone())
+                d.heap.set(out.clone(), "type", .Str { value: "picture".clone() })
+                d.heap.set(out.clone(), "description", d.heap.get(d.heap.get(child.clone(), "properties"), "alt"))
+                out
+            } else {
+                modified_attributes
+            }
+            let child_runs = build_run_or_hyper_link(mut d, child, child_attributes)?
+            sr_appended(mut run_fragments, child_runs)
+        }
+        Runs { is_list: true, nodes: run_fragments }
+    } else {
+        build_run(mut d, v_node, attributes)?
+    }
+}
+
+priv fn sr_all_ascii_letters(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)) { return false }
+    }
+    true
+}
+
+priv fn sr_ascii_ci_at(s: str, at: u64, word: str) -> bool {
+    if at > s.len() || s.len() - at < word.len() { return false }
+    for i in 0..word.len() {
+        let b = s.byte(at + i)
+        let lower = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if lower != word.byte(i) { return false }
+    }
+    true
+}
+
+priv fn sr_link_color_shape(s: str) -> bool {
+    if s.starts_with("#") {
+        let n = s.len() - 1
+        if n != 3 && n != 6 { return false }
+        for i in 1..s.len() { if !sr_is_hex(s.byte(i)) { return false } }
+        return true
+    }
+    if sr_all_ascii_letters(s) { return true }
+    if sr_ascii_ci_at(s, 0, "rgb") || sr_ascii_ci_at(s, 0, "hsl") {
+        if s.len() < 4 || s.byte(3) != 40u8 { return false }
+        let mut_at = 4
+        while mut_at < s.len() && s.byte(mut_at) != 41u8 {
+            let d = std.text.decode_char(s, mut_at)
+            let c: u32 = d.c
+            let b = s.byte(mut_at)
+            if !(html_to_docx.js.is_space(c) || (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 44u8 || b == 37u8) {
+                return false
+            }
+            mut_at += d.len
+        }
+        return mut_at < s.len() && s.byte(mut_at) == 41u8 && mut_at + 1 == s.len()
+    }
+    false
+}
+
+pub fn is_link_color(value: str) -> bool {
+    if !sr_link_color_shape(value.clone()) { return false }
+    if !html_to_docx.color_conversion.is_color_code(value.clone()) { return false }
+    let fixed = html_to_docx.color_conversion.fixup_color_code(value)
+    if fixed.len() != 6 { return false }
+    for i in 0..6u64 { if !sr_is_hex(fixed.byte(i)) { return false } }
+    true
+}
+
+priv fn sr_is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+priv fn sr_lower_byte(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+priv fn sr_link_font_size(s: str) -> bool {
+    if s.len() < 3 { return false }
+    let first = s.byte(0)
+    if first < 49u8 || first > 57u8 { return false }
+    let at = 1
+    while at < s.len() && at < 3 && sr_is_digit(s.byte(at)) { at += 1 }
+    if at < s.len() && s.byte(at) == 46u8 {
+        at += 1
+        let start = at
+        while at < s.len() && at - start < 4 && sr_is_digit(s.byte(at)) { at += 1 }
+        if at == start { return false }
+    }
+    if s.len() != at + 2 { return false }
+    let u0 = sr_lower_byte(s.byte(at))
+    let u1 = sr_lower_byte(s.byte(at + 1))
+    (u0 == 112u8 && u1 == 116u8) || (u0 == 112u8 && u1 == 120u8)
+}
+
+priv fn sr_link_style_accepts(key: str, value: html_to_docx.js.Val) -> bool {
+    let .Str(text) = value else { return false }
+    match key {
+        "color" | "background" | "background-color" => is_link_color(text.clone()),
+        "font-size" => sr_link_font_size(text.clone()),
+        "font-style" => {
+            let lower = std.text.lower(text.clone())
+            lower == "italic" || lower == "oblique" || lower == "normal"
+        },
+        "font-weight" => {
+            let lower = std.text.lower(text.clone())
+            if lower == "bold" || lower == "bolder" || lower == "normal" || lower == "lighter" { return true }
+            if text.len() == 3 && text.byte(0) >= 49u8 && text.byte(0) <= 57u8 && sr_is_digit(text.byte(1)) && sr_is_digit(text.byte(2)) { return true }
+            false
+        },
+        _ => false,
+    }
+}
+
+pub fn link_attributes(mut h: html_to_docx.js.Heap, docx_document_instance: html_to_docx.js.Val, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let style = h.get(h.get(v_node, "properties"), "style")
+    let browser_layout = docx_document_instance.truthy() && h.get(docx_document_instance.clone(), "browserLayout").truthy()
+    if !browser_layout || !style.truthy() { return attributes.clone() }
+
+    let understood = h.object()
+    for key in h.keys(style) {
+        let value = h.get(style.clone(), key.clone())
+        if key == "color" || key == "background" || key == "background-color" || key == "font-size" || key == "font-style" || key == "font-weight" {
+            if sr_link_style_accepts(key.clone(), value.clone()) { h.set(understood.clone(), key, value) }
+        }
+    }
+    // A link's colour and background are chosen for each other: one without the other can hide the text.
+    if h.get(style.clone(), "color").truthy() && !h.get(understood.clone(), "color").truthy() {
+        h.delete(understood.clone(), "background")
+        h.delete(understood.clone(), "background-color")
+    }
+    let understood_color = h.get(understood.clone(), "color")
+    if understood_color.truthy() && !h.get(understood.clone(), "background").truthy() && !h.get(understood.clone(), "background-color").truthy() {
+        let fixed = html_to_docx.color_conversion.fixup_color_code(h.text(understood_color.clone()))
+        let own_background = h.get(attributes.clone(), "backgroundColor")
+        let background_text = if own_background.truthy() { h.text(own_background) } else { "ffffff".clone() }
+        if html_to_docx.color_conversion.is_light_color(fixed) && html_to_docx.color_conversion.is_light_color(background_text) {
+            return attributes.clone()
+        }
+    }
+    // The Hyperlink style underlines, so `none` has to be said on the run. The later declaration wins.
+    let decoration: html_to_docx.js.Val = .Undefined
+    for key in h.keys(style) {
+        if key == "text-decoration" || key == "text-decoration-line" { decoration = h.get(style.clone(), key.clone()) }
+    }
+
+    let properties = h.object()
+    h.set(properties, "style", understood)
+    let fake_link = html_to_docx.vdom.vnode(mut h, .Str { value: "a".clone() }, properties, .Undefined, .Undefined, .Undefined)
+    let linked = modified_style_attributes_builder(mut h, docx_document_instance, fake_link, attributes, .Undefined)
+    // Without a color the text has the blue of the Hyperlink style.
+    if !h.get(linked.clone(), "color").truthy() && is_dark_on_dark(h, .Str { value: "0000ff".clone() }, h.get(linked.clone(), "backgroundColor")) {
+        h.set(linked.clone(), "color", .Str { value: "ffffff".clone() })
+    }
+    let out = h.spread(linked)
+    if std.text.lower(h.text(decoration)) == "none" {
+        h.set(out.clone(), "noUnderline", .Bool { value: true })
+    }
+    out
+}
+
+pub fn build_run_or_hyper_link(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val) -> Runs needs { html_to_docx.Host } fails { html_to_docx.Error } {
+    if html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) && d.heap.get(v_node.clone(), "tagName") == html_to_docx.js.str_val("a") {
+        let href = d.heap.get(d.heap.get(v_node.clone(), "properties"), "href")
+        let target: html_to_docx.js.Val = if href.truthy() { href } else { .Str { value: "".clone() } }
+        let relationship_id = d.create_document_relationships("hyperlink", target)
+        let fragment = d.xml.fragment([("w", html_to_docx.namespaces.W), ("r", html_to_docx.namespaces.R)])?
+        let hyperlink = d.xml.ele_ns(fragment, "@w", "hyperlink")?
+        let _ = d.xml.att_ns(hyperlink, "@r", "id", .Str { value: "rId${d.heap.text(relationship_id)}" })?
+        let text_attributes = link_attributes(mut d.heap, d.this.clone(), v_node.clone(), attributes.clone())
+
+        let children = d.heap.get(v_node.clone(), "children")
+        if children.truthy() {
+            for child in d.heap.items(children) {
+                let modified_attributes = d.heap.spread(text_attributes.clone())
+                if html_to_docx.vdom.is_vnode(d.heap, child.clone()) && d.heap.get(child.clone(), "tagName") == html_to_docx.js.str_val("img") {
+                    d.heap.set(modified_attributes.clone(), "type", .Str { value: "picture".clone() })
+                    d.heap.set(modified_attributes.clone(), "description", d.heap.get(d.heap.get(child.clone(), "properties"), "alt"))
+                }
+                d.heap.set(modified_attributes.clone(), "hyperlink", .Bool { value: true })
+                let run_fragments = build_run_or_runs(mut d, child, modified_attributes)?
+                if run_fragments.is_list {
+                    for node in run_fragments.nodes { d.import(hyperlink, node)? }
+                } else if run_fragments.nodes.len() > 0 {
+                    d.import(hyperlink, run_fragments.nodes[0])?
+                }
+            }
+        }
+        return sr_single(fragment)
+    }
+    let modified_attributes = if html_to_docx.vdom.is_vnode(d.heap, v_node.clone()) && d.heap.get(v_node.clone(), "tagName") == html_to_docx.js.str_val("img") {
+        let out = d.heap.spread(attributes.clone())
+        d.heap.set(out.clone(), "type", .Str { value: "picture".clone() })
+        d.heap.set(out.clone(), "description", d.heap.get(d.heap.get(v_node.clone(), "properties"), "alt"))
+        out
+    } else {
+        attributes.clone()
+    }
+    build_run_or_runs(mut d, v_node, modified_attributes)?
+}

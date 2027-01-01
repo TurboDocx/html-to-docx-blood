@@ -1,0 +1,174 @@
+/// Direct checks of src/xml_builder/cell_properties.blood: branches and helpers no recording calls.
+namespace html_to_docx.builder_cell_properties_checks
+
+priv fn new_doc() -> html_to_docx.docx_document.Docx {
+    html_to_docx.docx_document.Docx {
+        heap: html_to_docx.js.Heap.new(),
+        xml: html_to_docx.xml.Xml.new(),
+        this: html_to_docx.js.Val.Undefined,
+    }
+}
+
+test "builder cell properties: buildTableCellSpacing defaults to zero and writes an explicit value" {
+    let d = new_doc()
+    let default_node = html_to_docx.xml_builder.build_table_cell_spacing(mut d, .Undefined)?
+    let out = d.xml.to_string(default_node)?
+    assert out.starts_with("<tblCellSpacing ")
+    assert out.contains("w=\"0\"")
+    assert out.contains("type=\"dxa\"")
+
+    let explicit = html_to_docx.xml_builder.build_table_cell_spacing(mut d, .Num { value: 120.0 })?
+    let out2 = d.xml.to_string(explicit)?
+    assert out2.contains("w=\"120\"")
+    assert out2.contains("type=\"dxa\"")
+}
+
+test "builder cell properties: buildTableCellWidth resolves percentages against the parent and rejects non-lengths" {
+    let d = new_doc()
+    let percent = html_to_docx.xml_builder.build_table_cell_width(mut d, .Str { value: "50%".clone() }, .Num { value: 6000.0 })?
+    match percent {
+        .Some(node) => {
+            let out = d.xml.to_string(node)?
+            assert out.contains("w=\"3000\"")
+            assert out.contains("type=\"dxa\"")
+        },
+        .None => assert false,
+    }
+    let rounded = html_to_docx.xml_builder.build_table_cell_width(mut d, .Num { value: 1500.6 }, .Undefined)?
+    match rounded {
+        .Some(node) => assert d.xml.to_string(node)?.contains("w=\"1501\""),
+        .None => assert false,
+    }
+    assert html_to_docx.xml_builder.build_table_cell_width(mut d, .Str { value: "2em".clone() }, .Undefined)? is .None
+    assert html_to_docx.xml_builder.build_table_cell_width(mut d, .Str { value: "auto".clone() }, .Undefined)? is .None
+}
+
+test "builder cell properties: buildTableCellMarginFragment skips sides that are not numbers" {
+    let d = new_doc()
+    let margin = d.heap.object()
+    d.heap.set(margin, "top", .Num { value: 10.0 })
+    d.heap.set(margin, "left", .Str { value: "20".clone() })
+    d.heap.set(margin, "bottom", .Num { value: 0.0 })
+    d.heap.set(margin, "right", .Num { value: 30.0 })
+    let f = html_to_docx.xml_builder.build_table_cell_margin_fragment(mut d, margin)?
+    let tc_mar = d.xml.children(f)[0]
+    assert d.xml.local_name(tc_mar) == "tcMar"
+    let children = d.xml.children(tc_mar)
+    assert children.len() == 3
+    assert d.xml.local_name(children[0]) == "top"
+    assert d.xml.local_name(children[1]) == "bottom"
+    assert d.xml.local_name(children[2]) == "right"
+    let out = d.xml.to_string(f)?
+    assert out.contains("w=\"10\"")
+    assert out.contains("w=\"0\"")
+    assert out.contains("w=\"30\"")
+    assert !out.contains("<left")
+}
+
+test "builder cell properties: buildTableCellProperties handles non-objects and deletes consumed keys" {
+    let d = new_doc()
+    let empty = html_to_docx.xml_builder.build_table_cell_properties(mut d, .Undefined, .Undefined)?
+    let empty_tc_pr = d.xml.children(empty)[0]
+    assert d.xml.local_name(empty_tc_pr) == "tcPr"
+    assert d.xml.children(empty_tc_pr).len() == 0
+
+    let attributes = d.heap.object()
+    d.heap.set(attributes, "width", .Str { value: "50%".clone() })
+    let cell_margin = d.heap.object()
+    d.heap.set(cell_margin, "top", .Num { value: 120.0 })
+    d.heap.set(attributes, "cellMargin", cell_margin)
+    d.heap.set(attributes, "rowSpan", .Str { value: "restart".clone() })
+    let zero_border = d.heap.object()
+    d.heap.set(zero_border, "top", .Num { value: 0.0 })
+    d.heap.set(attributes, "tableCellBorder", zero_border)
+    d.heap.set(attributes, "keep", .Bool { value: true })
+    let f = html_to_docx.xml_builder.build_table_cell_properties(mut d, attributes, .Num { value: 6000.0 })?
+    let tc_pr = d.xml.children(f)[0]
+    let children = d.xml.children(tc_pr)
+    assert children.len() == 3
+    assert d.xml.local_name(children[0]) == "tcW"
+    assert d.xml.local_name(children[1]) == "vMerge"
+    assert d.xml.local_name(children[2]) == "tcMar"
+    let out = d.xml.to_string(f)?
+    assert out.contains("w=\"3000\"")
+    assert !out.contains("tcBorders")
+    assert !d.heap.has(attributes, "width")
+    assert !d.heap.has(attributes, "cellMargin")
+    assert !d.heap.has(attributes, "rowSpan")
+    assert !d.heap.has(attributes, "tableCellBorder")
+    assert d.heap.has(attributes, "keep")
+}
+
+priv fn empty_options(mut h: html_to_docx.js.Heap) -> html_to_docx.js.Val {
+    let options = h.object()
+    h.set(options, "size", .Num { value: 0.0 })
+    h.set(options, "stroke", .Str { value: "nil".clone() })
+    h.set(options, "color", .Str { value: "000000".clone() })
+    options
+}
+
+test "builder cell properties: fixupTableCellBorder creates tableCellBorder and processes a top style" {
+    let h = html_to_docx.js.Heap.new()
+    let v_node = h.object()
+    let properties = h.object()
+    let style = h.object()
+    h.set(style, "border-top", .Str { value: "2px solid red".clone() })
+    h.set(properties, "style", style)
+    h.set(v_node, "properties", properties)
+    let attributes = h.object()
+    let table_border = h.object()
+    h.set(table_border, "top", .Num { value: 0.0 })
+    h.set(attributes, "tableBorder", table_border)
+    let options = empty_options(mut h)
+    let _ = html_to_docx.xml_builder.fixup_table_cell_border(mut h, v_node, attributes, options, "first", "middle", false)?
+    assert h.has(attributes, "tableCellBorder")
+    let tcb = h.get(attributes, "tableCellBorder")
+    match h.get(tcb, "top") { .Num { value } => assert value == 16.0, _ => assert false }
+    match h.get(h.get(tcb, "strokes"), "top") { .Str { value } => assert value == "single", _ => assert false }
+    match h.get(h.get(tcb, "colors"), "top") { .Str { value } => assert value == "FF0000", _ => assert false }
+}
+
+test "builder cell properties: fixupTableCellBorder creates an empty tableCellBorder when there is no style" {
+    let h = html_to_docx.js.Heap.new()
+    let v_node = h.object()
+    let properties = h.object()
+    h.set(v_node, "properties", properties)
+    let attributes = h.object()
+    let table_border = h.object()
+    for side in ["top", "bottom", "left", "right"] { h.set(table_border, side, .Num { value: 1.0 }) }
+    h.set(attributes, "tableBorder", table_border)
+    let options = empty_options(mut h)
+    let _ = html_to_docx.xml_builder.fixup_table_cell_border(mut h, v_node, attributes, options, "middle", "middle", false)?
+    assert h.has(attributes, "tableCellBorder")
+    let tcb = h.get(attributes, "tableCellBorder")
+    assert h.keys(tcb).len() == 2
+    assert h.keys(h.get(tcb, "strokes")).len() == 0
+    assert h.keys(h.get(tcb, "colors")).len() == 0
+}
+
+test "builder cell properties: fixupTableCellBorder border-width reads the style only with exact pixels" {
+    let h = html_to_docx.js.Heap.new()
+    let v_node = h.object()
+    let properties = h.object()
+    let style = h.object()
+    h.set(style, "border-width", .Str { value: "2px".clone() })
+    h.set(properties, "style", style)
+    h.set(v_node, "properties", properties)
+    let options = empty_options(mut h)
+
+    let exact_attributes = h.object()
+    let exact_options = options.clone()
+    let _ = html_to_docx.xml_builder.fixup_table_cell_border(mut h, v_node, exact_attributes, exact_options, "middle", "middle", true)?
+    let exact_tcb = h.get(exact_attributes, "tableCellBorder")
+    for side in ["top", "bottom", "left", "right"] {
+        match h.get(exact_tcb, side) { .Num { value } => assert value == 12.0, _ => assert false }
+    }
+
+    let loose_attributes = h.object()
+    let _ = html_to_docx.xml_builder.fixup_table_cell_border(mut h, v_node, loose_attributes, options, "middle", "middle", false)?
+    let loose_tcb = h.get(loose_attributes, "tableCellBorder")
+    for side in ["top", "bottom", "left", "right"] {
+        assert h.has(loose_tcb, side)
+        assert h.get(loose_tcb, side) is .Undefined
+    }
+}

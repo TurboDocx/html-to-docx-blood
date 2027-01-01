@@ -5,6 +5,121 @@ pub fn call_builder_run(name: str, args: std.json.Value) -> Called needs { html_
     let _ = html_to_docx.Host.now_ms()
     let b = bench(args)
     match name {
-        _ => fail .NotImplemented
+        "helpers/xml-builder.collectVNodeText" => {
+            let v_node = b.arg(0)
+            let text = html_to_docx.xml_builder.collect_vnode_text(b.d.heap, v_node)
+            b.value(.Str { value: text }, args)
+        },
+        "helpers/xml-builder.buildPageFieldRuns" => {
+            let v_node = b.field("vNode")
+            let attributes = b.field("attributes")
+            let doc = b.field("docxDocumentInstance")
+            let runs = html_to_docx.xml_builder.build_page_field_runs(mut b.d, v_node, attributes, doc)?
+            match runs {
+                .Some(nodes) => b.xml_list(nodes, args)?,
+                .None => b.value(.Null, args),
+            }
+        },
+        "helpers/xml-builder.parseShapeColor" => {
+            let value = b.arg(0)
+            let out: html_to_docx.js.Val = match html_to_docx.xml_builder.parse_shape_color(value) {
+                .Some(text) => .Str { value: text },
+                .None => .Undefined,
+            }
+            b.value(out, args)
+        },
+        "helpers/xml-builder.parseShapeNumber" => {
+            let value = b.arg(0)
+            let out: html_to_docx.js.Val = match html_to_docx.xml_builder.parse_shape_number(b.d.heap, value) {
+                .Some(number) => .Num { value: number },
+                .None => .Undefined,
+            }
+            b.value(out, args)
+        },
+        "helpers/xml-builder.parseShapeMarker" => {
+            let v_node = b.arg(0)
+            let out = html_to_docx.xml_builder.parse_shape_marker(mut b.d.heap, v_node)
+            b.value(out, args)
+        },
+        "helpers/xml-builder.buildShapeGeometry" => {
+            let marker = b.arg(0)
+            let node = html_to_docx.xml_builder.build_shape_geometry(mut b.d, marker)?
+            b.xml(node, args)?
+        },
+        "helpers/xml-builder.buildShapeGraphic" => {
+            let marker = b.arg(0)
+            let node = html_to_docx.xml_builder.build_shape_graphic(mut b.d, marker)?
+            b.xml(node, args)?
+        },
+        "helpers/xml-builder.buildShapeAnchor" => {
+            let marker = b.field("marker")
+            let drawing_id = b.field("drawingId")
+            let node = html_to_docx.xml_builder.build_shape_anchor(mut b.d, marker, drawing_id)?
+            b.xml(node, args)?
+        },
+        "helpers/xml-builder.buildShapeMarkerRun" => {
+            let v_node = b.field("vNode")
+            let doc = b.field("docxDocumentInstance")
+            let run = html_to_docx.xml_builder.build_shape_marker_run(mut b.d, v_node, doc)?
+            match run {
+                .Some(node) => b.xml(node, args)?,
+                .None => b.value(.Null, args),
+            }
+        },
+        "helpers/xml-builder.buildMarkerRuns" => {
+            let v_node = b.field("vNode")
+            let attributes = b.field("attributes")
+            let doc = b.field("docxDocumentInstance")
+            let runs = html_to_docx.xml_builder.build_marker_runs(mut b.d, v_node, attributes, doc)?
+            match runs {
+                .Some(nodes) => b.xml_list(nodes, args)?,
+                .None => b.value(.Null, args),
+            }
+        },
+        "helpers/xml-builder.buildRun" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            // The process that made these recordings had no Sharp, so an SVG that asks to be
+            // converted stayed an SVG.
+            let processing = b.d.get("imageProcessing")
+            let handling = b.d.heap.get(processing.clone(), "svgHandling")
+            if processing.truthy() { b.d.heap.set(processing.clone(), "svgHandling", .Str { value: "native".clone() }) }
+            let runs = html_to_docx.xml_builder.build_run(mut b.d, v_node, attributes)?
+            if processing.truthy() { b.d.heap.set(processing, "svgHandling", handling) }
+            if runs.is_list { b.xml_list(runs.nodes, args)? } else { b.xml(runs.nodes[0], args)? }
+        },
+        "helpers/xml-builder.buildRunOrRuns" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let processing = b.d.get("imageProcessing")
+            let handling = b.d.heap.get(processing.clone(), "svgHandling")
+            if processing.truthy() { b.d.heap.set(processing.clone(), "svgHandling", .Str { value: "native".clone() }) }
+            let runs = html_to_docx.xml_builder.build_run_or_runs(mut b.d, v_node, attributes)?
+            if processing.truthy() { b.d.heap.set(processing, "svgHandling", handling) }
+            if runs.is_list { b.xml_list(runs.nodes, args)? } else { b.xml(runs.nodes[0], args)? }
+        },
+        "helpers/xml-builder.isLinkColor" => {
+            let value = match b.arg(0) { .Str(text) => text, other => b.d.heap.text(other) }
+            let out = html_to_docx.xml_builder.is_link_color(value)
+            b.value(.Bool { value: out }, args)
+        },
+        "helpers/xml-builder.linkAttributes" => {
+            let v_node = b.field("vNode")
+            let attributes = b.field("attributes")
+            let doc = b.field("docxDocumentInstance")
+            let out = html_to_docx.xml_builder.link_attributes(mut b.d.heap, doc, v_node, attributes)
+            b.value(out, args)
+        },
+        "helpers/xml-builder.buildRunOrHyperLink" => {
+            let v_node = b.arg(0)
+            let attributes = b.arg(1)
+            let processing = b.d.get("imageProcessing")
+            let handling = b.d.heap.get(processing.clone(), "svgHandling")
+            if processing.truthy() { b.d.heap.set(processing.clone(), "svgHandling", .Str { value: "native".clone() }) }
+            let runs = html_to_docx.xml_builder.build_run_or_hyper_link(mut b.d, v_node, attributes)?
+            if processing.truthy() { b.d.heap.set(processing, "svgHandling", handling) }
+            if runs.is_list { b.xml_list(runs.nodes, args)? } else { b.xml(runs.nodes[0], args)? }
+        },
+        _ => fail .NotImplemented,
     }
 }
