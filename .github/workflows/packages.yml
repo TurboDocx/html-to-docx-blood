@@ -53,6 +53,7 @@ jobs:
         with: { node-version: 24 }
       - uses: ./.github/actions/blood
       - run: node tools/build.mjs cli "dist/html-to-docx${{ matrix.exe }}"
+        env: { BLOOD_CPU: generic } # the default needs AVX2
       - name: Try it
         run: |
           echo '<h1>Hello</h1>' > page.html
