@@ -652,7 +652,7 @@ priv fn lex_next(mut l: Lexer) -> Token fails { html_to_docx.Error } {
 // ---------------------------------------------------------------- the XML parser
 
 /// Parses a document; gives its index and its document node.
-priv fn parse_document(mut x: Xml, source: str, deepest: u64 = std.u64.MAX) -> (u64, u64) fails { html_to_docx.Error } {
+priv fn parse_document(mut x: Xml, source: str, limited: bool = false) -> (u64, u64) fails { html_to_docx.Error } {
     let (doc, doc_node) = new_document(mut x, DocOptions {})
     let lexer = Lexer { text: source.clone(), pos: 0 }
     let context = doc_node
@@ -703,7 +703,8 @@ priv fn parse_document(mut x: Xml, source: str, deepest: u64 = std.u64.MAX) -> (
                 let node = parse_element(mut x, doc, context, token)?
                 if !token.self_closing {
                     depth += 1
-                    if depth > deepest { fail xml_failed("Maximum call stack size exceeded") }
+                    // Each namespace is looked up through all the levels above.
+                    if depth > DEEPEST && (limited || x.has_namespaces) { fail xml_failed("Maximum call stack size exceeded") }
                     context = node
                 }
             },
@@ -766,7 +767,7 @@ priv fn parse_element(mut x: Xml, doc: u64, context: u64, token: Token) -> u64 f
 
 /// Parses markup inside a root of its own; gives the document's index and that root.
 priv fn parse_markup(mut x: Xml, markup: str) -> (u64, u64) fails { html_to_docx.Error } {
-    let (doc, doc_node) = parse_document(mut x, "<TEMP_ROOT>${markup}</TEMP_ROOT>", DEEPEST)?
+    let (doc, doc_node) = parse_document(mut x, "<TEMP_ROOT>${markup}</TEMP_ROOT>", true)?
     let root = find_document_element(x, doc_node) ?? fail xml_failed("Document element is null.")
     (doc, root)
 }

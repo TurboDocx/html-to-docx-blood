@@ -76,3 +76,13 @@ test "xml-review: a list given as an attribute's value is its items" {
     let w = html_to_docx.namespaces.W
     assert d.xml.to_string(at)? == "<a xmlns=\"$w\" xmlns:ns1=\"$w\" ns1:v=\"1,2\"/>"
 }
+
+test "xml-review: a document with namespaces nested too deep fails as the original does" {
+    let x = html_to_docx.xml.Xml.new()
+    let deep = "<z xmlns:k=\"u\">${std.text.repeat("<a>", 20000)}${std.text.repeat("</a>", 20000)}</z>"
+    let message = try { let _ = html_to_docx.xml.Xml.create(mut x, deep)?; "" } catch {
+        html_to_docx.Error.Failed { message } => message.clone(),
+        _ => "other error",
+    }
+    assert message == "Maximum call stack size exceeded"
+}
