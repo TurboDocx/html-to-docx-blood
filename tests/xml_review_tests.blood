@@ -33,3 +33,46 @@ test "xml-review: markup put in a document without namespaces loses its prefixes
     let _ = html_to_docx.xml.Xml.ele(mut x, r, "<a xmlns:p=\"u\" p:b=\"1\"><p:c/></a>")?
     assert html_to_docx.xml.Xml.to_string(x, at)? == "<r><a p=\"u\" b=\"1\"><c/></a></r>"
 }
+
+test "xml-review: declaring a namespace on an element without a parent names the element" {
+    let x = html_to_docx.xml.Xml.new()
+    let document = html_to_docx.xml.Xml.create(mut x)?
+    let a = html_to_docx.xml.Xml.ele(mut x, document, "a")?
+    let _ = html_to_docx.xml.Xml.remove(mut x, a)?
+    let message = try { let _ = html_to_docx.xml.Xml.att(mut x, a, "xmlns", .Str("u".clone()))?; "" } catch {
+        html_to_docx.Error.Failed { message } => message.clone(),
+        _ => "other error",
+    }
+    assert message == "Parent node is null.node: <a>"
+}
+
+test "xml-review: changing an imported copy leaves the other copies as they are" {
+    let x = html_to_docx.xml.Xml.new()
+    let part = html_to_docx.xml.Xml.fragment(mut x, [], "", "<a k=\"1\"/>")?
+    let at = html_to_docx.xml.Xml.fragment(mut x)?
+    let _ = html_to_docx.xml.Xml.import(mut x, at, part)?
+    let _ = html_to_docx.xml.Xml.import(mut x, at, part)?
+    let first = html_to_docx.xml.Xml.first(x, at)?
+    let _ = html_to_docx.xml.Xml.att(mut x, first, "k", .Str("2".clone()))?
+    let original = html_to_docx.xml.Xml.first(x, part)?
+    let _ = html_to_docx.xml.Xml.att(mut x, original, "m", .Str("3".clone()))?
+    assert html_to_docx.xml.Xml.to_string(x, at)? == "<a k=\"2\"/><a k=\"1\"/>"
+    assert html_to_docx.xml.Xml.to_string(x, part)? == "<a k=\"1\" m=\"3\"/>"
+}
+
+test "xml-review: markup nested too deep fails as the original does" {
+    let deep = "${std.text.repeat("<a>", 20000)}${std.text.repeat("</a>", 20000)}"
+    assert printed(deep) == "THROWS Maximum call stack size exceeded"
+    let allowed = "${std.text.repeat("<a>", 1800)}${std.text.repeat("</a>", 1800)}"
+    assert printed(allowed).len() == 1799 * 7 + 4
+}
+
+test "xml-review: a list given as an attribute's value is its items" {
+    let d = html_to_docx.docx_document.new(html_to_docx.js.Heap.new(), .Undefined, .Undefined, "")
+    let at = d.w_fragment()?
+    let a = d.w_ele(at, "a")?
+    let list = d.heap.list([.Num(1.0), .Num(2.0)])
+    d.w_att(a, "v", list)?
+    let w = html_to_docx.namespaces.W
+    assert d.xml.to_string(at)? == "<a xmlns=\"$w\" xmlns:ns1=\"$w\" ns1:v=\"1,2\"/>"
+}

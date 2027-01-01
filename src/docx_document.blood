@@ -43,7 +43,11 @@ pub fn Docx.w_fragment(mut d: Docx) -> html_to_docx.xml.Node fails { html_to_doc
 pub fn Docx.w_ele(mut d: Docx, at: html_to_docx.xml.Node, name: str) -> html_to_docx.xml.Node fails { html_to_docx.Error } { d.xml.ele_ns(at, "@w", name)? }
 
 /// `at.att('@w', name, value)`
-pub fn Docx.w_att(mut d: Docx, at: html_to_docx.xml.Node, name: str, value: html_to_docx.js.Val) fails { html_to_docx.Error } { let _ = d.xml.att_ns(at, "@w", name, value)? }
+pub fn Docx.w_att(mut d: Docx, at: html_to_docx.xml.Node, name: str, value: html_to_docx.js.Val) fails { html_to_docx.Error } {
+    // Only the heap has a list's items.
+    if value is .List { .. } { return d.w_att_str(at, name, d.heap.text(value))? }
+    let _ = d.xml.att_ns(at, "@w", name, value)?
+}
 
 /// `at.att('@w', name, value)` for a text
 pub fn Docx.w_att_str(mut d: Docx, at: html_to_docx.xml.Node, name: str, value: str) fails { html_to_docx.Error } { let _ = d.xml.att_ns(at, "@w", name, .Str(value.clone()))? }
