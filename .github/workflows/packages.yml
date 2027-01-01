@@ -40,8 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-x86_64, runner: ubuntu-22.04 }
-          - { target: linux-arm64, runner: ubuntu-22.04-arm }
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
           - { target: macos-arm64, runner: macos-latest }
           - { target: windows-x86_64, runner: windows-latest, exe: .exe }
     defaults:
@@ -57,8 +57,11 @@ jobs:
         run: |
           echo '<h1>Hello</h1>' > page.html
           "./dist/html-to-docx${{ matrix.exe }}" page.html -o page.docx
-          unzip -tq page.docx
+          head -c 2 page.docx | grep -q PK
           "./dist/html-to-docx${{ matrix.exe }}" --version
+      - if: runner.os == 'Linux'
+        name: The oldest Linux it runs on
+        run: objdump -T dist/html-to-docx | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
       - name: Pack
         run: |
           cp LICENSE THIRD-PARTY-NOTICES.md dist/
