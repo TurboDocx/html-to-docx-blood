@@ -252,6 +252,14 @@ pub fn text_number(s: str) -> f64 {
     decimal(t)
 }
 
+/// `parseInt(text, 10)`
+pub fn parse_int(s: str) -> f64 {
+    let t = trim_start(s)
+    let from: u64 = if t.len() > 0 && (t.byte(0) == 43 || t.byte(0) == 45) { 1 } else { 0 }
+    let end = digits_end(t, from)
+    if end == from { std.f64.NAN } else { text_number(t[0..end]) }
+}
+
 /// `parseFloat(s)`
 pub fn parse_float(s: str) -> f64 {
     let t = trim_start(s)

@@ -5,6 +5,10 @@ pub fn call_builder_cell(name: str, args: std.json.Value) -> Called needs { html
     let _ = html_to_docx.Host.now_ms()
     let b = bench(args)
     match name {
+        "helpers/xml-builder.declaredColumnSpanOf" => b.value(html_to_docx.xml_builder.declared_column_span_of(b.d.heap, b.arg(0)), args),
+        "helpers/xml-builder.columnSpanOf" => b.value(.Num(html_to_docx.xml_builder.column_span_of(b.d.heap, b.arg(0))), args),
+        "helpers/xml-builder.gridColumnCountOfRow" => b.value(.Num(html_to_docx.xml_builder.grid_column_count_of_row(b.d.heap, b.arg(0))), args),
+        "helpers/xml-builder.isEmptyTableRow" => b.value(.Bool(html_to_docx.xml_builder.is_empty_table_row(b.d.heap, b.arg(0))), args),
         _ => fail .NotImplemented
     }
 }

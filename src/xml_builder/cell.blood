@@ -4,12 +4,38 @@ namespace html_to_docx.xml_builder
 /// The left and right margin every table gives its cells, in TWIPs; top and bottom get half.
 pub const DEFAULT_TABLE_CELL_MARGIN: f64 = 160.0
 
-pub fn declared_column_span_of(h: html_to_docx.js.Heap, cell_vnode: html_to_docx.js.Val) -> html_to_docx.js.Val { .Undefined }
+pub fn declared_column_span_of(h: html_to_docx.js.Heap, cell_vnode: html_to_docx.js.Val) -> html_to_docx.js.Val {
+    let properties = h.get(cell_vnode, "properties")
+    let span = h.get(properties, "colSpan")
+    if span.truthy() { return span }
+    let style = h.get(properties, "style")
+    if style.truthy() { h.get(style, "column-span") } else { style }
+}
 
-pub fn column_span_of(h: html_to_docx.js.Heap, cell_vnode: html_to_docx.js.Val) -> f64 { 0.0 }
+/// How many grid columns a cell spans.
+pub fn column_span_of(h: html_to_docx.js.Heap, cell_vnode: html_to_docx.js.Val) -> f64 {
+    let span = declared_column_span_of(h, cell_vnode)
+    if span.truthy() { html_to_docx.js.parse_int(h.text(span)) } else { 1.0 }
+}
 
-pub fn grid_column_count_of_row(h: html_to_docx.js.Heap, row_vnode: html_to_docx.js.Val) -> f64 { 0.0 }
+priv fn is_cell(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> bool {
+    let tag = h.get(v_node, "tagName").as_str() ?? ""
+    tag == "td" || tag == "th"
+}
 
-pub fn is_empty_table_row(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> bool { false }
+/// How many grid columns a row lays its cells over. HTML that was not minified has white space between them.
+pub fn grid_column_count_of_row(h: html_to_docx.js.Heap, row_vnode: html_to_docx.js.Val) -> f64 {
+    let count: f64 = 0.0
+    for child in h.items(h.get(row_vnode, "children")) {
+        if html_to_docx.vdom.is_vnode(h, child) && is_cell(h, child) { count += column_span_of(h, child) }
+    }
+    count
+}
+
+/// Whether a row has no cells.
+pub fn is_empty_table_row(h: html_to_docx.js.Heap, v_node: html_to_docx.js.Val) -> bool {
+    for child in h.items(h.get(v_node, "children")) { if is_cell(h, child) { return false } }
+    true
+}
 
 pub fn build_table_row(mut d: html_to_docx.docx_document.Docx, v_node: html_to_docx.js.Val, attributes: html_to_docx.js.Val, row_span_map: html_to_docx.js.Val, row_index_equivalent: str) -> Option<html_to_docx.xml.Node> needs { html_to_docx.Host } fails { html_to_docx.Error } { let _ = html_to_docx.Host.now_ms(); fail .NotImplemented }
