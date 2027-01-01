@@ -1,0 +1,35 @@
+/// What the review of src/xml.blood found: cases the recordings do not hold. Every expected value is the answer
+/// of xmlbuilder2 2.1.2.
+namespace html_to_docx.xml_review
+
+priv const XHTML: str = "http://www.w3.org/1999/xhtml"
+
+priv fn printed(markup: str, pretty: bool = false) -> str {
+    let x = html_to_docx.xml.Xml.new()
+    try {
+        let at = html_to_docx.xml.Xml.fragment(mut x, [], "", markup)?
+        html_to_docx.xml.Xml.to_string(x, at, pretty)?
+    } catch {
+        html_to_docx.Error.Failed { message } => "THROWS $message",
+        _ => "other error",
+    }
+}
+
+test "xml-review: a processing instruction's target ends before a `?` that a space follows" {
+    assert printed("<a><?pi? x?></a>") == "<a><?pi ? x?></a>"
+    assert printed("<a><?pi? ?></a>") == "<a><?pi ? ?></a>"
+    assert printed("<a><?pi?x y?></a>") == "THROWS The string contains invalid characters. "
+}
+
+test "xml-review: an HTML template is printed without what it holds" {
+    assert printed("<template xmlns=\"$XHTML\"><b>x</b></template>") == "<template xmlns=\"$XHTML\"></template>"
+    assert printed("<d xmlns=\"$XHTML\"><template><b/></template><i/></d>", true) == "<d xmlns=\"$XHTML\">\n  <template>\n  </template>\n  <i/>\n</d>"
+}
+
+test "xml-review: markup put in a document without namespaces loses its prefixes" {
+    let x = html_to_docx.xml.Xml.new()
+    let at = html_to_docx.xml.Xml.fragment(mut x)?
+    let r = html_to_docx.xml.Xml.ele(mut x, at, "r")?
+    let _ = html_to_docx.xml.Xml.ele(mut x, r, "<a xmlns:p=\"u\" p:b=\"1\"><p:c/></a>")?
+    assert html_to_docx.xml.Xml.to_string(x, at)? == "<r><a p=\"u\" b=\"1\"><c/></a></r>"
+}

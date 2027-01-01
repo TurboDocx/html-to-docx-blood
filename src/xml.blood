@@ -1181,6 +1181,10 @@ priv fn lex_take_until_starts(mut l: Lexer, needle: str, space: bool) -> str {
         if lex_matches_at(l, l.pos, needle) {
             return l.text[start..l.pos].clone()
         }
+        // The original meets the space while it compares: `<?a? b?>` has the target `a`.
+        if space && l.text.byte(l.pos) == needle.byte(0) && l.pos + 1 < l.len && lex_space_byte(l.text.byte(l.pos + 1)) {
+            return l.text[start..l.pos].clone()
+        }
         l.pos += d.len
         l.u16 += if d.c > 0xffff { 2 } else { 1 }
     }
@@ -1967,9 +1971,8 @@ priv fn ser_open_fast(mut w: Writer, x: Xml, node: u64) -> (str, bool) {
     writer_open_begin(mut w, qname.clone())
     let attrs = x.nodes[node].attrs.clone()
     for i in 0..attrs.len() {
-        let attr = attrs[i].clone()
-        let attr_name = match attr.prefix { .Some(p) => "${p}:${attr.local}", .None => attr.local.clone() }
-        write_attr(mut w, attr_name, attr.value)
+        // The local name only: markup adopted from another document brings prefixes, which the original drops.
+        write_attr(mut w, attrs[i].local, attrs[i].value)
     }
     if x.nodes[node].first_child.is_none() {
         writer_open_tag_end(mut w, x, node, qname.clone(), true, false)
@@ -2113,6 +2116,11 @@ priv fn ser_open_ns(mut w: Writer, mut pm: PrefixMap, x: Xml, node: u64, inherit
         return (qname, inherited, rollback, true)
     }
     writer_open_tag_end(mut w, x, node, qname.clone(), false, false)
+    if is_html && local == "template" {
+        // The original leaves out what an HTML template holds.
+        writer_close_tag(mut w, qname)
+        return (qname, inherited, rollback, true)
+    }
     (qname, inherited, rollback, false)
 }
 
