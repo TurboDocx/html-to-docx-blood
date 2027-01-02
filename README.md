@@ -94,10 +94,14 @@ To measure again: `node tools/bench/run.mjs 3 6000`.
 
 ## What differs
 
-- HTML nested more than 256 levels deep is refused with an error. The original still converts 1,000 levels, and runs
-  out of stack before 2,000.
+The npm package does all that the original does, pictures from the web, `sharp` and `math.converter` included. Two things
+differ:
+
 - An emoji in a long document stays whole. The original can write two replacement characters in its place.
-- The missing-`sharp` notice is logged once per document, not once per process.
+- HTML about as deep as the original takes (1,625 open elements) still converts, up to 2,000.
+
+Elsewhere, what lies outside is up to the program: the Blood package asks its `Host`, and the Python and .NET packages and
+the command line reach nothing. In Blood, `Input.max_depth` is 256 until you raise it and give the thread more stack.
 
 ## How the port stays faithful
 
@@ -113,7 +117,9 @@ request here:
 - every recorded document must come out byte for byte the same;
 - the ported tests must pass, and so must the original's own tests, unchanged, LibreOffice renders included;
 - html-to-docx may have no test that is not mirrored here, and `tests/shared/` must pass on both;
-- 800 new random documents must come out the same from both.
+- 800 new random documents must come out the same from both, and so must those of a minute with the npm package, with
+  downloads, drawings, equations, errors and the log;
+- html-to-docx's own tests must pass on the npm package too, those that mock the network included.
 
 Once a day the same comparison opens an issue when html-to-docx has moved on. [AGENTS.md](AGENTS.md) says how to take a
 change over.

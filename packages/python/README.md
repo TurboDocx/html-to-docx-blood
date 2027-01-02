@@ -19,7 +19,7 @@ Path("hello.docx").write_bytes(html_to_docx("<h1>Hello</h1><p>From <b>HTML</b>.<
 
 - It never downloads anything. Linked pictures are left out: put pictures in the HTML as `data:` addresses.
 - SVGs are not turned into PNGs, and equations are not converted.
-- HTML it refuses, such as more than 256 levels of nesting, raises `ValueError`.
+- HTML it refuses, such as more than 2,000 elements inside each other, raises `ValueError`.
 - Threads can share it; conversions run one at a time.
 
 Blood is young. For anything critical, prefer the original.

@@ -17,7 +17,7 @@ File.WriteAllBytes("hello.docx", HtmlToDocx.Convert("<h1>Hello</h1><p>From <b>HT
 
 - It never downloads anything. Linked pictures are left out: put pictures in the HTML as `data:` addresses.
 - SVGs are not turned into PNGs, and equations are not converted.
-- HTML it refuses, such as more than 256 levels of nesting, throws an `ArgumentException`.
+- HTML it refuses, such as more than 2,000 elements inside each other, throws an `ArgumentException`.
 - Threads can share it; conversions run one at a time.
 
 Blood is young. For anything critical, prefer the original.

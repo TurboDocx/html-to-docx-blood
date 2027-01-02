@@ -49,6 +49,23 @@ jobs:
       - run: sudo apt-get install -y -qq --no-install-recommends libreoffice-writer libreoffice-math ghostscript
       - run: node tools/mirror/run.mjs
 
+  npm-parity:
+    name: The npm package beside html-to-docx
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: ./.github/actions/blood
+      - run: node tools/build.mjs wasm packages/npm/html-to-docx.wasm
+      - run: node tools/mirror/npm.mjs
+      - if: always()
+        env:
+          SEED: ${{ github.run_number }}
+        run: node tools/mirror/side-by-side.mjs "$SEED" 60
+
   lockstep:
     name: In step with html-to-docx
     runs-on: ubuntu-latest

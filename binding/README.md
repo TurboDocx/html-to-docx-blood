@@ -11,6 +11,8 @@ node tools/build.mjs library binding/libhtml_to_docx.so    # a shared library fo
 | Function | |
 |---|---|
 | `html_to_docx_convert(input, length)` → `u64` | Takes UTF-8 JSON: `html`, `header`, `footer`, `options`, and `now` in milliseconds since 1970. Returns a handle, or 0 when out of memory |
+| | `maxDepth` is how many elements may be open at once, 256 if left out. For 2,000, the thread needs a stack of 64 MB, or WebAssembly one of 2 MB |
+| | With `"ask": true` the answer can also be 2 and a list of questions: see `packages/npm/index.js` |
 | | A date, such as the option `createdAt`, is `{"$date": "2027-01-01T00:00:00.000Z"}` |
 | `html_to_docx_size(handle)` → `u64` | How many bytes the answer has |
 | `html_to_docx_take(handle, out, length)` → `u64` | Copies the answer and lets go of the handle |

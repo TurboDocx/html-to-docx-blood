@@ -27,7 +27,7 @@ test "nesting up to the limit converts, and deeper is refused" {
     for options in ["{}", r#"{"browserLayout":true,"css":"p{color:red}"}"#] {
         for (open, close, each) in [("<div>", "</div>", 1u64), ("<span>", "</span>", 1u64), ("<b>", "</b>", 1u64), ("<blockquote>", "</blockquote>", 1u64), ("<ul><li>", "</li></ul>", 2u64), ("<ol><li><div>", "</div></li></ol>", 3u64), ("<table><tr><td>", "</td></tr></table>", 3u64)] {
             assert outcome(nested(open, close, 250 / each), options) == "ok"
-            assert outcome(nested(open, close, 100000), options) == "The HTML is nested more than 256 levels deep"
+            assert outcome(nested(open, close, 100000), options) == "Maximum call stack size exceeded"
         }
     }
 }

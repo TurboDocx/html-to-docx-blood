@@ -13,7 +13,8 @@ pub enum Val { Undefined, Null, Bool { value: bool }, Num { value: f64 }, Str { 
 @derive(Eq)
 pub enum Class { Plain, VNode, VText, Document, Map }
 
-pub struct Heap { priv objects: Vec<std.OrderedMap<str, Val>>, priv classes: Vec<Class>, priv lists: Vec<Vec<Val>> }
+/// `deepest` is `Input.max_depth`.
+pub struct Heap { pub deepest: u64 = 256, priv objects: Vec<std.OrderedMap<str, Val>>, priv classes: Vec<Class>, priv lists: Vec<Vec<Val>> }
 
 pub fn Heap.new() -> Heap { Heap { objects: [], classes: [], lists: [] } }
 
@@ -431,14 +432,6 @@ priv fn ends_word(s: str, at: u64, next: u64) -> bool {
         after += d.len
     }
     true
-}
-
-priv fn is_cased(c: std.text.Char) -> bool { std.text.lower_char(c) != c || std.text.upper_char(c) != c }
-
-/// shortcut: the punctuation and combining marks of Latin and Greek text, not all of Unicode's.
-priv fn is_case_ignorable(c: u32) -> bool {
-    c == 39 || c == 46 || c == 58 || c == 94 || c == 96 || c == 168 || c == 173 || c == 175 || c == 180 || c == 183 || c == 184
-        || (c >= 0x2b0 && c <= 0x36f) || c == 0x387 || (c >= 0x200b && c <= 0x200f) || c == 0x2018 || c == 0x2019 || c == 0x2024 || c == 0x2027 || c == 0xfeff
 }
 
 // ---------------------------------------------------------------- JSON

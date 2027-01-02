@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -10,7 +11,8 @@ public static class HtmlToDocx
 {
     private static readonly object Gate = new();
     private const long Keep = 128 * 1024 * 1024; // WebAssembly memory never shrinks: above this, start a new instance
-    private static readonly Engine Engine = new();
+    // HTML as deep as the original takes needs 2 MB, the most wasmtime allows.
+    private static readonly Engine Engine = new(new Config().WithMaximumStackSize(2 * 1024 * 1024));
     private static readonly JsonSerializerOptions Json = new() { Converters = { new Date(), new DateOffset() } };
     private static readonly Lazy<Module> Module = new(Load);
     private static (Store Store, Instance Instance)? running;
@@ -31,14 +33,32 @@ public static class HtmlToDocx
             ["footer"] = footer,
             ["options"] = options ?? new { },
             ["now"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            ["id"] = Guid.NewGuid().ToString("N"),
+            ["maxDepth"] = 2000,
         }, Json);
-        byte[] answer;
+        byte[] answer = [];
+        ExceptionDispatchInfo? failed = null;
+        // In a thread whose stack has room for what Engine allows: the caller's may not.
+        var thread = new Thread(() =>
+        {
+            try { answer = Converted(given); }
+            catch (Exception error) { failed = ExceptionDispatchInfo.Capture(error); }
+        }, 8 * 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        failed?.Throw();
+        return answer[0] == 0 ? answer[1..] : throw new ArgumentException(Encoding.UTF8.GetString(answer, 1, answer.Length - 1));
+    }
+
+    private static byte[] Converted(byte[] given)
+    {
         lock (Gate)
         {
             try
             {
-                answer = Ask(given);
+                var answer = Ask(given);
                 if (running?.Instance.GetMemory("memory")!.GetLength() > Keep) Stop();
+                return answer;
             }
             catch
             {
@@ -47,7 +67,6 @@ public static class HtmlToDocx
                 throw;
             }
         }
-        return answer[0] == 0 ? answer[1..] : throw new ArgumentException(Encoding.UTF8.GetString(answer, 1, answer.Length - 1));
     }
 
     private static void Stop()

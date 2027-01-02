@@ -4,19 +4,62 @@
 /// what went wrong.
 namespace html_to_docx_binding
 
-/// Nothing outside: linked pictures are left out. Put pictures in the HTML as `data:` addresses.
-layer Inside(now: i64): html_to_docx.Host {
+/// What the document still needs from outside, and how often each question came up. `open`: the last download has no
+/// answer yet, so there is nothing to try again. A question is JSON, and `questions` has each as a JSON string.
+struct Asked { questions: Vec<str>, seen: std.Map<str, u64>, open: bool }
+
+/// The caller's answers, if it takes questions (`"ask": true`). Without, nothing outside is reached: linked pictures are
+/// left out, and SVGs stay as they are.
+layer Outside(now: i64, id: str, given: std.json.Value, asked: view std.sync.Mutex<Asked>): html_to_docx.Host {
     fn now_ms() -> i64 { now }
-    fn media_id(n: u64) -> str { "$n" }
+    fn media_id(n: u64) -> str { if id.is_empty() { "$n" } else { "$id$n" } }
     fn download(request: html_to_docx.Request, attempt: u64) -> html_to_docx.Download fails { html_to_docx.Error } {
-        fail .Failed { message: "linked pictures are not downloaded" }
+        if !takes_questions(given) { fail .Failed { message: "linked pictures are not downloaded" } }
+        if attempt > 1 && asked.with({ mut a => a.open }) { fail .Failed { message: "not answered yet" } }
+        let question = "{\"download\":${quoted(request.url)},\"timeout\":${request.timeout_ms},\"maxSize\":${request.max_bytes},\"allowPrivateNetwork\":${request.allow_private_network},\"attempt\":$attempt}"
+        let found = answer_to(given, asked, question)
+        asked.with({ mut a => a.open = found is .None })
+        html_to_docx.Download { content_type: "", body: bytes_of(found)? }
     }
     fn rasterize(svg: [u8], width: Option<u64>, height: Option<u64>, density: u64) -> Vec<u8> fails { html_to_docx.Error } {
-        fail .Failed { message: "Sharp is not installed" }
+        if !takes_questions(given) { fail .Failed { message: "Sharp is not installed" } }
+        let question = "{\"svg\":\"${std.enc.base64_str(svg, .Standard)}\",\"width\":${number(width)},\"height\":${number(height)},\"density\":$density}"
+        bytes_of(answer_to(given, asked, question))?
     }
     fn math(mathml: str, display: bool) -> std.json.Value fails { html_to_docx.Error } {
-        fail .Failed { message: "no equations" }
+        if !takes_questions(given) { fail .Failed { message: "no equations" } }
+        value_of(answer_to(given, asked, "{\"mathml\":${quoted(mathml)},\"display\":$display}"))?
     }
+}
+
+priv fn takes_questions(given: std.json.Value) -> bool { part(given, "ask") == std.json.Value.Bool { value: true } }
+
+priv fn quoted(text: str) -> str { std.json.encode(std.json.Value.Str { value: text.clone() }) }
+
+priv fn number(n: Option<u64>) -> str { match n { .Some(v) => "$v", .None => "null" } }
+
+/// `answers` has a list for each question: the nth answer is for the nth time it comes up.
+priv fn answer_to(given: std.json.Value, asked: view std.sync.Mutex<Asked>, question: str) -> Option<std.json.Value> {
+    let nth = asked.with({ mut a =>
+        let n = a.seen.get_cloned(question) ?? 0
+        a.seen.insert(question.clone(), n + 1)
+        n
+    })
+    if given.get_view("answers") is .Some(answers) {
+        if answers.get_view(question) is .Some(.List { items }) { if nth < items.len() { return .Some(items[nth].clone()) } }
+    }
+    asked.with({ mut a => a.questions.push(quoted(question)) })
+    .None
+}
+
+priv fn value_of(found: Option<std.json.Value>) -> std.json.Value fails { html_to_docx.Error } {
+    let .Some(answer) = found else { fail .Failed { message: "not answered yet" } }
+    if answer.get_view("error") is .Some(why) { fail .Failed { message: why.as_str() ?? "" } }
+    part(answer, "ok")
+}
+
+priv fn bytes_of(found: Option<std.json.Value>) -> Vec<u8> fails { html_to_docx.Error } {
+    html_to_docx.image.bytes_from_base64(value_of(found)?.as_str() ?? "")
 }
 
 priv fn part(given: std.json.Value, key: str) -> std.json.Value {
@@ -33,17 +76,38 @@ priv fn answer(input: [u8]) -> Vec<u8> {
     let text = std.text.from_utf8_slice(input) catch { _ => return refused("the input is not UTF-8") }
     let given = std.json.decode<std.json.Value>(text) catch { _ => return refused("the input is not JSON") }
     let now = part(given, "now").as_i64() ?? 0
-    provide { Inside(now) } {
-        let made = html_to_docx.convert(html_to_docx.Input {
-            html: part(given, "html"), header: part(given, "header"), options: part(given, "options"), footer: part(given, "footer"),
-        }) catch {
-            html_to_docx.Error.Failed { message } => return refused(message),
-            _ => return refused("not implemented"),
-        }
-        let whole: Vec<u8> = [0]
-        whole.append_move(made.docx)
-        whole
+    let asks = takes_questions(given)
+    let asked = std.sync.Mutex.new(Asked { questions: [], seen: std.Map.new<str, u64>(), open: false })
+    let input = html_to_docx.Input {
+        html: part(given, "html"), header: part(given, "header"), options: part(given, "options"), footer: part(given, "footer"),
+        max_depth: part(given, "maxDepth").as_u64() ?? 256,
     }
+    let logs: Vec<html_to_docx.Log> = []
+    let made: Result<html_to_docx.Converted, str> = provide { Outside(now, part(given, "id").as_str() ?? "", given, asked) } {
+        try { .Ok(html_to_docx.convert_logging(input, mut logs)?) } catch {
+            html_to_docx.Error.Failed { message } => .Err(message),
+            _ => .Err("not implemented"),
+        }
+    }
+    let open = std.sync.Mutex.into_inner(move asked)
+    if !open.questions.is_empty() {
+        let out: Vec<u8> = [2]
+        out.append_move(std.bytes.of_str("[${std.text.join(open.questions, ",")}]"))
+        return out
+    }
+    let whole: Vec<u8> = [if made is .Ok(_) { 0 } else { 1 }]
+    if asks {
+        let lines: Vec<str> = []
+        for log in logs { lines.push("[${quoted(log.level)},${quoted(log.message)}]") }
+        let text = std.bytes.of_str("[${std.text.join(lines, ",")}]")
+        for shift in [0u64, 8, 16, 24] { whole.push(((text.len() >> shift) & 255).to_u8()) }
+        whole.append_move(text)
+    }
+    match made {
+        .Err(why) => whole.append_move(std.bytes.of_str(why)),
+        .Ok(done) => whole.append_move(done.docx),
+    }
+    whole
 }
 
 @export("html_to_docx_convert")

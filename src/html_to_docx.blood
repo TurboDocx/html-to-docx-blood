@@ -21,6 +21,10 @@ pub struct Input {
     pub header: std.json.Value = .Null
     pub options: std.json.Value = .Null
     pub footer: std.json.Value = .Null
+    /// How many elements may be open at once; more fail with "Maximum call stack size exceeded". The JavaScript library
+    /// runs out of stack near 1,650. To match it, pass 2000 and call from a thread with a stack of 64 MB: each level takes
+    /// up to 10 KB of it, and a stack that runs out ends the program.
+    pub max_depth: u64 = 256
 }
 
 /// An image to download. Unless `allow_private_network`, a host must refuse addresses on this
@@ -68,8 +72,15 @@ pub struct Converted { pub docx: Vec<u8>, pub logs: Vec<Log>, pub requests: Vec<
 
 /// Converts the HTML.
 pub fn convert(input: Input) -> Converted needs { Host } fails { Error } {
+    let logs: Vec<Log> = []
+    convert_logging(input, mut logs)?
+}
+
+/// As `convert`, with the log in `logs`, which a conversion that fails fills too.
+pub fn convert_logging(input: Input, mut logs: Vec<Log>) -> Converted needs { Host } fails { Error } {
     let now = iso(Host.now_ms())
     let h = html_to_docx.js.Heap.new()
+    h.deepest = input.max_depth
     let given = html_to_docx.js.from_json(mut h, input.options)
     let options = html_to_docx.options_utils.create_document_options_and_merge_with_defaults(mut h, given, now)?
     let keep_math = h.get(h.get(options, "math"), "converter") is .Function
@@ -102,7 +113,9 @@ pub fn convert(input: Input) -> Converted needs { Host } fails { Error } {
     }
     let first_page = h.get(options, "firstPage")
     let d = html_to_docx.docx_document.new(move h, options, html, now)
-    d.add_files(header, footer, decode_unicode, first_page)?
+    let outcome: Result<(), Error> = try { .Ok(d.add_files(header, footer, decode_unicode, first_page)?) } catch { e => .Err(e) }
+    logs = d.logs.clone()
+    if outcome is .Err(why) { fail why }
 
     // Stored, not deflated, as JSZip writes by default.
     let archive = zip.Archive.new()

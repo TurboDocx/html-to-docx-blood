@@ -21,15 +21,16 @@ pub struct DomNode {
 /// The document arena: node 0 is the root.
 pub struct Dom { pub nodes: Vec<DomNode> }
 
-/// `parseHTML(html)`: the document, or the nesting refusal.
-pub fn parse_document(html: str) -> Dom fails { html_to_docx.Error } {
+/// `parseHTML(html)`: the document. More than `deepest` open elements fail as they do where the original's stack ends.
+pub fn parse_document(html: str, deepest: u64 = 2000) -> Dom fails { html_to_docx.Error } {
     let p = parser_new()
+    p.deepest = deepest
     let t = tokenizer_new(html)
     if !html.is_empty() {
         tokenizer_parse(mut t, mut p)
     }
     if p.failed {
-        fail .Failed { message: "The HTML is nested more than 256 levels deep" }
+        fail .Failed { message: "Maximum call stack size exceeded" }
     }
     tokenizer_finish(mut t, mut p)
     p.dom
@@ -567,6 +568,7 @@ priv struct Parser {
     name_stack: Vec<str>,
     foreign_context: Vec<bool>,
     failed: bool,
+    deepest: u64 = 0,
 }
 
 priv fn parser_new() -> Parser {
@@ -669,7 +671,7 @@ priv fn add_new_node(
 
 priv fn p_add_element(mut p: Parser, name: str, move attribs: std.OrderedMap<str, str>) {
     if p.failed { return }
-    if p.tag_stack.len() > 256 {
+    if p.tag_stack.len() > p.deepest {
         p.failed = true
         return
     }

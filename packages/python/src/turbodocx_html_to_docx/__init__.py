@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import secrets
 import threading
 import time
+from concurrent.futures import Future
 from datetime import date, datetime, timezone
 from importlib.resources import files
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import wasmtime
 
@@ -15,7 +17,10 @@ __all__ = ["html_to_docx"]
 
 _KEEP = 128 * 1024 * 1024  # WebAssembly memory never shrinks: above this, start a new instance
 _lock = threading.Lock()
-_engine = wasmtime.Engine()
+_starting = threading.Lock()
+_config = wasmtime.Config()
+_config.max_wasm_stack = 2 * 1024 * 1024  # HTML as deep as the original takes needs 2 MB, the most wasmtime allows
+_engine = wasmtime.Engine(_config)
 _module: wasmtime.Module | None = None
 _running: tuple[wasmtime.Store, Any] | None = None
 
@@ -27,11 +32,19 @@ def html_to_docx(
     options: Mapping[str, Any] | None = None,
 ) -> bytes:
     """Returns the Word document. `options` are those of @turbodocx/html-to-docx. Raises ValueError for HTML it refuses."""
-    global _module, _running
     given = json.dumps(
-        {"html": html, "header": header, "footer": footer, "options": dict(options or {}), "now": time.time_ns() // 1_000_000},
+        {"html": html, "header": header, "footer": footer, "options": dict(options or {}), "now": time.time_ns() // 1_000_000, "id": secrets.token_urlsafe(15), "maxDepth": 2000},
         default=_plain,
-    ).encode()
+        ensure_ascii=False,
+    ).encode(errors="ignore")  # half an emoji: XML cannot hold it
+    answer = _with_room(lambda: _convert(given))
+    if answer[0] != 0:
+        raise ValueError(answer[1:].decode())
+    return answer[1:]
+
+
+def _convert(given: bytes) -> bytes:
+    global _module, _running
     with _lock:
         if _running is None:
             _module = _module or wasmtime.Module(_engine, files(__package__).joinpath("html-to-docx.wasm").read_bytes())
@@ -45,9 +58,27 @@ def html_to_docx(
             raise
         if exports["memory"].data_len(store) > _KEEP:
             _running = None
-    if answer[0] != 0:
-        raise ValueError(answer[1:].decode())
-    return answer[1:]
+    return answer
+
+
+def _with_room(work: Callable[[], bytes]) -> bytes:
+    """Runs `work` in a thread whose stack has room for what _config allows: those of macOS and Windows may not."""
+    made: Future[bytes] = Future()
+
+    def run() -> None:
+        try:
+            made.set_result(work())
+        except BaseException as error:  # the caller gets it
+            made.set_exception(error)
+
+    with _starting:
+        before = threading.stack_size(8 * 1024 * 1024)
+        try:
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+        finally:
+            threading.stack_size(before)
+    return made.result()
 
 
 def _plain(value: object) -> dict[str, str]:
