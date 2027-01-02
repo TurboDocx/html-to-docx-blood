@@ -1,4 +1,5 @@
-# Builds and tests the packages and the command line. A tag vX.Y.Z also makes the release that publish.yml takes them from.
+# Builds and tests the packages and the command line. A tag vX.Y.Z also runs all other tests, makes the release, and
+# starts publish.yml for each registry. TurboDocx/homebrew-tap takes the new release by itself.
 name: Packages
 
 on:
@@ -78,12 +79,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: 'cli-${{ matrix.target }}', path: 'html-to-docx-*', if-no-files-found: error }
 
+  tests:
+    name: All tests
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/test.yml
+
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [packages, cli]
+    needs: [packages, cli, tests]
     runs-on: ubuntu-latest
-    permissions: { contents: write }
+    permissions: { contents: write, actions: write }
     steps:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
@@ -91,6 +97,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          case "$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)" in
+            identical|behind) ;;
+            *) echo "::error::$TAG is not on main"; exit 1 ;;
+          esac
           cd dist
+          test -f "turbodocx-html-to-docx-blood-${TAG#v}.tgz" || { echo "::error::The packages do not have the version of $TAG"; exit 1; }
           sha256sum * | tee /tmp/SHA256SUMS.txt
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "The documents of \`@turbodocx/html-to-docx\` ${TAG#v}, byte for byte." * /tmp/SHA256SUMS.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          for registry in npm pypi nuget; do
+            gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG" -f to="$registry"
+          done

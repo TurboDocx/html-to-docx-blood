@@ -22,9 +22,12 @@ for the difference to `tests/shared/`, and fix the side that is wrong.
 
 ## Releasing
 
-The version is in `package.blood`, `binding/`, `cli/` (also in `cli.blood`) and the three of `packages/`; the tag that `binding/`, `cli/`
-and `examples/blood/` depend on is the same. After the merge, push the tag `vX.Y.Z`: `packages.yml` makes the release. Then start
-`publish.yml` once for each registry, and give the formula in `TurboDocx/homebrew-tap` the new version and checksums.
+The version is in `package.blood`, `binding/`, `cli/` (also in `cli.blood`) and the three of `packages/`. The tag that `binding/`,
+`cli/` and `examples/blood/` depend on is the same.
+
+After the merge, push the tag `vX.Y.Z` on `main`. `packages.yml` then runs every test, makes the release and starts `publish.yml` for
+npm, PyPI and NuGet. The formula in `TurboDocx/homebrew-tap` follows within six hours. If a registry fails, start `publish.yml`
+again for that one.
 
 ## Order of work
 
