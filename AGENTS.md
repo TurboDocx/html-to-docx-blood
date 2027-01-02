@@ -90,6 +90,6 @@ name the library, its version, its licence and its copyright holder there too.
   port, hang it, or make it reach an address that the host did not allow. So: no work that grows with the
   square of the input where the original's does not, no index or arithmetic that can trap (`u64` must not go
   below zero, `to_u32` must fit), and no recursion as deep as the input unless its depth is limited. HTML
-  deeper than 256 levels is refused by the parser; text that is parsed before or besides that needs a loop.
+  deeper than `Input.max_depth` is refused by the parser; text that is parsed before or besides that needs a loop.
 - **Libraries.** `.deps/node_modules` may hold the JavaScript libraries the original uses. Read them there, and
   run them with Node when you wonder what they answer. Nothing may depend on that folder.

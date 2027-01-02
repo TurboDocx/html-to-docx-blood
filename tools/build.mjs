@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(import.meta.dirname);
 const KINDS = {
-  // The stack has room for HTML of 256 levels, the most the parser takes.
-  wasm: { from: 'binding', args: ['.', '--release', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '--wasm-stack-size', '16777216'] },
+  // Room for 2,000 open elements. An engine's own stack may run out first, which it reports as an error.
+  wasm: { from: 'binding', args: ['.', '--release', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '--wasm-stack-size', '33554432'] },
   library: { from: 'binding', args: ['.', '--release', '--emit', 'cdylib'] },
   cli: { from: 'cli', args: ['html_to_docx_cli.main', '--release'] },
 };

@@ -15,12 +15,17 @@ class Convert(unittest.TestCase):
         self.assertEqual(html_to_docx("<p>x</p>", "<p>top</p>", "<p>end</p>", {"header": True, "footer": True})[:2], b"PK")
 
     def test_refuses_and_goes_on(self):
-        with self.assertRaisesRegex(ValueError, "nested more than 256"):
+        with self.assertRaisesRegex(ValueError, "Maximum call stack size exceeded"):
             html_to_docx("<div>" * 5000)
         self.assertEqual(html_to_docx("<p>again</p>")[:2], b"PK")
 
-    def test_nesting_up_to_the_limit(self):
-        self.assertEqual(html_to_docx("<table><tr><td>" * 84 + "x" + "</td></tr></table>" * 84)[:2], b"PK")
+    def test_nesting_as_deep_as_the_original(self):
+        for opening, closing, levels in (("<table><tr><td>", "</td></tr></table>", 515), ('<span style="color:red">', "</span>", 1625), ("<ul><li>", "</li></ul>", 826)):
+            self.assertEqual(html_to_docx(opening * levels + "x" + closing * levels)[:2], b"PK")
+
+    def test_half_an_emoji(self):
+        made = html_to_docx("<p>a\ud83db</p>")
+        self.assertIn(b">ab<", zipfile.ZipFile(io.BytesIO(made)).read("word/document.xml"))
 
     def test_goes_on_after_a_crash(self):
         with mock.patch.object(package, "_ask", side_effect=RuntimeError("trap")), self.assertRaises(RuntimeError):

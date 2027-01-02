@@ -16,6 +16,7 @@ for (const [name, source] of [['npm', '.'], ['python', 'src/turbodocx_html_to_do
   copyFileSync(wasm, path.join(dir, source, 'html-to-docx.wasm'));
   for (const file of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) copyFileSync(path.join(ROOT, file), path.join(dir, file));
 }
+run('npm', ['install', '--no-package-lock', '--no-audit', '--no-fund', '--silent'], 'npm');
 run('npm', ['test'], 'npm');
 run('npm', ['pack', '--pack-destination', DIST], 'npm');
 run('python3', ['-m', 'pip', 'install', '--quiet', 'build', 'wasmtime'], 'python');

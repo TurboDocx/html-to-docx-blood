@@ -6,7 +6,7 @@ priv fn nest(open: str, close: str, count: u64, inside: str) -> str {
 }
 
 test "256 nested elements parse" {
-    let dom = html_to_docx.htmlparser2.parse_document(nest("<div>", "</div>", 256, "x"))?
+    let dom = html_to_docx.htmlparser2.parse_document(nest("<div>", "</div>", 256, "x"), 256)?
     assert dom.nodes.len() == 258
     assert dom.nodes[0].kind == .Root
     assert dom.nodes[0].children.len() == 1
@@ -23,13 +23,13 @@ test "256 nested elements parse" {
 test "257 nested elements fail" {
     let html = nest("<div>", "</div>", 257, "x")
     let message = try {
-        let _ = html_to_docx.htmlparser2.parse_document(html)?
+        let _ = html_to_docx.htmlparser2.parse_document(html, 256)?
         "parsed"
     } catch {
         html_to_docx.Error.Failed { message } => message.clone(),
         _ => "other",
     }
-    assert message == "The HTML is nested more than 256 levels deep"
+    assert message == "Maximum call stack size exceeded"
 }
 
 test "100000 nested elements fail" {
@@ -41,7 +41,7 @@ test "100000 nested elements fail" {
         html_to_docx.Error.Failed { message } => message.clone(),
         _ => "other",
     }
-    assert message == "The HTML is nested more than 256 levels deep"
+    assert message == "Maximum call stack size exceeded"
 }
 
 priv fn kind_char(k: html_to_docx.htmlparser2.DomNodeKind) -> str {
@@ -173,4 +173,10 @@ test "tag names are lowered as toLowerCase does" {
     assert dom.nodes[1].name == "ai\u{307}"
     assert dom.nodes[2].name == "xας"
     assert dom.nodes[3].name == "xσα"
+}
+
+test "a capital sigma ends a word as in JavaScript, whatever stands beside it" {
+    for (text, lowered) in [("ΑΣ", "ας"), ("ΑΣΑ", "ασα"), ("Σ", "σ"), ("ΑΣ\u{5f4}", "ας\u{5f4}"), ("ΑΣ\u{5f4}Α", "ασ\u{5f4}α"), ("Α\u{1f3fb}Σ", "α\u{1f3fb}ς"), ("ªΣ", "ªς")] {
+        assert html_to_docx.js.lower(text) == lowered
+    }
 }

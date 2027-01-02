@@ -16,6 +16,7 @@ await inFolder((dir) => {
   checkout(js, VERSION);
   run('patch', ['-s', '-p1', '-i', path.join(ROOT, 'tools/oracle/recorder.patch')], js);
   copyFileSync(path.join(ROOT, 'tools/oracle/fuzz.test.js'), path.join(js, 'tests/fuzz.test.js'));
+  copyFileSync(path.join(ROOT, 'tools/oracle/documents.js'), path.join(js, 'tests/documents.js'));
   // Its structural check has known faults to report in random documents, and that is not the question here.
   writeFileSync(path.join(js, 'tests/helpers/check-every-document.js'), '');
   const inputs = Object.keys(manifest).flatMap((s) => recordings(s)?.cases ?? []).map((c) => c.input);

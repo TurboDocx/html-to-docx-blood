@@ -381,7 +381,7 @@ pub fn convert_html(
         fail .NotImplemented
     }
     let browser_layout = h.get(opts, "browserLayout").truthy()
-    let dom = html_to_docx.htmlparser2.parse_document(html_string)?
+    let dom = html_to_docx.htmlparser2.parse_document(html_string, h.deepest)?
     if h.get(opts, "css") is .Str(css_text) {
         html_to_docx.css_resolver.apply_stylesheet(mut dom, css_text.clone())
     }
